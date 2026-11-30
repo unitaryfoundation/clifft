@@ -53,16 +53,13 @@ architecture cannot support it:
 - **Deterministic RNG:** Prefer `Xoshiro256PlusPlus::next_double()` in
   `src/clifft/util/xoshiro.h` for uniform draws in `[0, 1)`. Do not use
   `std::uniform_real_distribution`; its output is implementation-defined.
-- **No runtime topology planning in compiled executors:** The compiler or planner
-  must precompute coordinate changes, Pauli pairings, phase behavior,
-  active-width transitions, and symbolic dependencies. The executor may apply
-  compiler-precomputed multi-coordinate active-Pauli actions directly, but
-  runtime code must not perform tableau evolution, commutation analysis,
-  localization, or dependency discovery. The explicitly selected
-  noncomputational online backend is a separate mode: it may evolve its
-  Clifford frame and active coordinates at runtime. Its ordinary dispatch
-  remains allocation-free and exception-free; coefficient storage may grow only
-  after suspension at an explicit activation boundary.
+- **Keep planning and analysis at compile time:** Push coordinate planning,
+  dependency discovery, and circuit analysis to compilation so hot per-shot
+  execution stays simple, predictable, and independent of total qubit count
+  wherever possible. Do not introduce or expand runtime tableau evolution,
+  commutation checks, localization, or dynamic frame tracking in executors
+  without explicit human approval; keep any approved runtime frame strictly
+  bounded by the compiler or isolated to an explicitly opted-in mode.
 
 ## Code Simplicity, Prose, and Test Rules
 
