@@ -229,6 +229,20 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
             Program::compile(parse("H 0\nM 0\n"), trace(parse("H 0\nM 0\n")), false, true, {}, true)
                 .runtime_frame_fallback_reason());
 
+        // A reduced plan without a frame runs on every executor, so it is
+        // kept however little it saves. Here one qubit gets the second T.
+        const Circuit one_pair = parse("H" + std::string(" 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15") +
+                                       "\nT 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\nT 0\n"
+                                       "H 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\n"
+                                       "M 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\n");
+        const HirModule one_pair_hir = trace(one_pair);
+        REQUIRE(Program::compile(one_pair, one_pair_hir, false).original().peak_active_width() ==
+                16);
+        const Program one_fewer =
+            Program::compile(one_pair, one_pair_hir, false, true, {}, runtime_frame);
+        REQUIRE_FALSE(one_fewer.original().uses_runtime_frame());
+        REQUIRE(one_fewer.original().peak_active_width() == 15);
+
         // The reduced plan is the only one a dense state can hold.
         const Circuit wide = circuit(kDenseActiveWidthLimit + 5);
         const HirModule wide_hir = trace(wide);
@@ -295,6 +309,49 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
         REQUIRE(requested.sampling_plan(keep_records).uses_runtime_frame());
         REQUIRE_FALSE(automatic.sampling_plan(keep_records).uses_runtime_frame());
         REQUIRE(automatic.sampling_plan(keep_records).peak_active_width() == 1);
+    }
+
+    // No shot of this frame plan needs an active qubit: every pair only has
+    // its signed T pair, and each check is a product over seven pairs. A
+    // reconstruction of those overlapping checks is narrower than 16 but
+    // holds active qubits, so the frame plan samples under both settings.
+    constexpr uint32_t kChecked = 28;
+    std::string overlapping;
+    for (uint32_t p = 0; p < kChecked; ++p) {
+        const std::string a = std::to_string(2 * p);
+        const std::string b = std::to_string(2 * p + 1);
+        overlapping += "H " + a + "\nCX " + a + " " + b + "\nX_ERROR(0.01) " + a + "\nT " + a +
+                       "\nT_DAG " + b + "\n";
+    }
+    for (uint32_t check = 0; check < 24; ++check) {
+        std::string product;
+        for (const uint32_t offset : {0u, 1u, 2u, 5u, 8u, 13u, 17u}) {
+            const uint32_t p = (check + offset) % kChecked;
+            product += (product.empty() ? "" : "*") + ("X" + std::to_string(2 * p)) + "*X" +
+                       std::to_string(2 * p + 1);
+        }
+        overlapping += "MPP " + product + "\nDETECTOR rec[-1]\n";
+    }
+    const Circuit checked = parse(overlapping);
+    const HirModule checked_hir = trace(checked);
+    const Program without_frame = Program::compile(checked, checked_hir);
+    for (bool keep_records : {false, true}) {
+        CAPTURE(keep_records);
+        const uint32_t reconstructed =
+            without_frame.sampling_plan(keep_records).peak_active_width();
+        REQUIRE(reconstructed != 0);
+        REQUIRE(reconstructed < 16);
+    }
+    for (const std::optional<bool> setting : {std::optional(true), std::optional<bool>()}) {
+        CAPTURE(setting.has_value());
+        const Program program =
+            Program::compile(checked, checked_hir, std::nullopt, true, {}, setting);
+        REQUIRE(program.original().uses_runtime_frame());
+        REQUIRE(program.original().peak_active_width() == 0);
+        for (bool keep_records : {false, true}) {
+            CAPTURE(keep_records);
+            REQUIRE(&program.sampling_plan(keep_records) == &program.original());
+        }
     }
 }
 

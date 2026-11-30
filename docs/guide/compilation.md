@@ -271,7 +271,8 @@ Things to know when choosing it:
 - Reconstruction still applies. A reconstructed plan replaces the frame plan
   for sampling when it is no wider than the width every shot of the frame
   plan reaches. With `"auto"` it also does when it is narrower than 16, the
-  width below which `"auto"` prefers an ordinary plan to a frame.
+  width below which `"auto"` prefers an ordinary plan to a frame, and no wider
+  than the frame plan's bound.
   `program.sampling_plan(keep_records=...)` shows which plan runs.
 - A frame ends once measurements or resets have fixed the state of every
   qubit it covers, and the next T region starts a new one. A factory repeated

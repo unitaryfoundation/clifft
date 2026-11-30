@@ -168,13 +168,16 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     // work. Between the two widths the frame plan's shots may run narrower
     // than the reconstruction, so the frame plan stays. The automatic choice
     // also takes a reconstruction below the width at which it prefers a frame
-    // to an ordinary plan.
+    // to an ordinary plan, unless that is wider than any shot of the frame
+    // plan can get.
     const bool frame_original = data->original && data->original->uses_runtime_frame();
     const uint32_t frame_limit =
         !frame_original
             ? 0
             : std::max(data->original->initial_capacity_width(),
-                       runtime_frame.has_value() ? 0 : kMinOrdinaryWidthForRuntimeFrame - 1);
+                       runtime_frame.has_value() ? 0
+                                                 : std::min(kMinOrdinaryWidthForRuntimeFrame - 1,
+                                                            data->original->peak_active_width()));
     const uint32_t width_limit = frame_original   ? frame_limit
                                  : data->original ? data->original->peak_active_width()
                                                   : kDenseActiveWidthLimit;
