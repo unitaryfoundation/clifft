@@ -1,4 +1,4 @@
-"""Regenerate the schematic figures for the theoretical overview.
+"""Regenerate the schematic figures for the theory documentation.
 
 Run with Matplotlib:
     uv run --with matplotlib python tools/plot_theory_overview.py
@@ -6,6 +6,7 @@ Run with Matplotlib:
 Generates light and dark SVG pairs in docs/assets/theory/:
   - symbolic-factorization-{light,dark}.svg
   - coordinate-partition-{light,dark}.svg
+  - compiler-pipeline-{light,dark}.svg
 """
 
 from __future__ import annotations
@@ -658,6 +659,143 @@ def draw_coordinate_partition(pal: Palette, output_dir: Path, preview_dir: Path 
     plt.close(fig)
 
 
+def draw_compiler_pipeline(pal: Palette, output_dir: Path, preview_dir: Path | None) -> None:
+    fig, ax = plt.subplots(figsize=(10.8, 2.25))
+    fig.subplots_adjust(left=0.0, right=1.0, bottom=0.0, top=1.0)
+    ax.set_xlim(0.0, 10.8)
+    ax.set_ylim(0.0, 2.25)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    box_y = 0.48
+    box_h = 0.84
+    mid_y = box_y + box_h / 2
+
+    stages = [
+        (0.12, 1.20, "Circuit", "Stim or QASM", pal.dormant_fill, pal.dormant_stroke, ""),
+        (1.62, 1.62, "Heisenberg IR", "Trace & passes", pal.green_fill, pal.green_stroke, ""),
+        (
+            3.54,
+            1.78,
+            "SamplingPlan",
+            "Coords & sign parities",
+            pal.blue_fill,
+            pal.blue_stroke,
+            "target-independent",
+        ),
+        (
+            5.62,
+            1.78,
+            "ExecutablePlan",
+            "Kernels & tables",
+            pal.blue_fill,
+            pal.blue_stroke,
+            "immutable (Program)",
+        ),
+        (
+            7.92,
+            1.48,
+            "Executor",
+            "Preallocated state",
+            pal.purple_fill,
+            pal.purple_stroke,
+            "reused across shots",
+        ),
+        (9.68, 1.00, "Results", "Samples", pal.dormant_fill, pal.dormant_stroke, ""),
+    ]
+
+    for x, w, title, subtitle, fill, stroke, note in stages:
+        _rounded_box(ax, x, box_y, w, box_h, facecolor=fill, edgecolor=stroke)
+        ax.text(
+            x + w / 2,
+            box_y + 0.54,
+            title,
+            fontsize=9.6,
+            fontweight="bold",
+            color=pal.fg,
+            ha="center",
+            va="center",
+            zorder=4,
+        )
+        ax.text(
+            x + w / 2,
+            box_y + 0.25,
+            subtitle,
+            fontsize=8.3,
+            color=pal.muted,
+            ha="center",
+            va="center",
+            zorder=4,
+        )
+        if note:
+            ax.text(
+                x + w / 2,
+                0.21,
+                note,
+                fontsize=8.2,
+                color=pal.muted,
+                ha="center",
+                va="center",
+            )
+
+    # Arrows between stages
+    arrow_pairs = [
+        (0.12 + 1.20, 1.62),
+        (1.62 + 1.62, 3.54),
+        (3.54 + 1.78, 5.62),
+        (5.62 + 1.78, 7.92),
+        (7.92 + 1.48, 9.68),
+    ]
+    for x0, x1 in arrow_pairs:
+        ax.add_patch(
+            FancyArrowPatch(
+                (x0 + 0.03, mid_y),
+                (x1 - 0.03, mid_y),
+                arrowstyle="-|>,head_length=5,head_width=3.2",
+                color=pal.muted,
+                lw=1.4,
+            )
+        )
+
+    # Dashed compile / runtime boundary
+    bx = 7.66
+    ax.plot([bx, bx], [0.16, 1.98], color=pal.muted, lw=1.2, linestyle=(0, (3.5, 2.5)), zorder=1)
+
+    # Top phase brackets
+    br_y = 1.56
+    ax.plot([0.16, 7.36], [br_y, br_y], color=pal.blue_stroke, lw=1.3)
+    ax.plot([0.16, 0.16], [br_y - 0.07, br_y], color=pal.blue_stroke, lw=1.3)
+    ax.plot([7.36, 7.36], [br_y - 0.07, br_y], color=pal.blue_stroke, lw=1.3)
+    ax.text(
+        (0.16 + 7.36) / 2,
+        1.84,
+        "Compile once per circuit",
+        fontsize=9.6,
+        fontweight="bold",
+        color=pal.blue_stroke,
+        ha="center",
+        va="center",
+    )
+
+    ax.plot([7.96, 10.64], [br_y, br_y], color=pal.purple_stroke, lw=1.3)
+    ax.plot([7.96, 7.96], [br_y - 0.07, br_y], color=pal.purple_stroke, lw=1.3)
+    ax.plot([10.64, 10.64], [br_y - 0.07, br_y], color=pal.purple_stroke, lw=1.3)
+    ax.text(
+        (7.96 + 10.64) / 2,
+        1.84,
+        "Repeated shot execution",
+        fontsize=9.6,
+        fontweight="bold",
+        color=pal.purple_stroke,
+        ha="center",
+        va="center",
+    )
+
+    target = output_dir / f"compiler-pipeline-{pal.name}.svg"
+    _save_clean_svg(fig, target, preview_dir, pal.preview_bg)
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -682,7 +820,8 @@ def main() -> None:
     for pal in PALETTES:
         draw_symbolic_factorization(pal, output_dir, args.preview_dir)
         draw_coordinate_partition(pal, output_dir, args.preview_dir)
-        print(f"Generated {pal.name} overview figures in {output_dir}")
+        draw_compiler_pipeline(pal, output_dir, args.preview_dir)
+        print(f"Generated {pal.name} theory figures in {output_dir}")
 
 
 if __name__ == "__main__":

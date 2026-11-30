@@ -219,7 +219,7 @@ reconstructed plan can produce different rows for the same seed than
 
 See [the reconstruction theory](../theory/stabilizer-optimization.md#closed-output-global-reconstruction)
 for the transformation, eligibility, and cost guard, and
-[program architecture](../theory/architecture.md#python-bindings) for plan ownership
+[program architecture](../theory/architecture.md#program-and-plan-selection) for plan ownership
 and execution paths.
 
 ## Runtime Clifford frame for noisy T regions

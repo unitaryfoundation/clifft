@@ -143,14 +143,13 @@ hundreds of physical qubits.
 
 ## Bounded Runtime Clifford Frames
 
-A static coordinate map $C_j$ suffices whenever trajectories differ only by
-Pauli operators. When Pauli faults, readout flips on feedback, or random
-measurement outcomes flip the signs of $T$-family rotations
-($R_P(\pm\pi/4) = \exp(\mp i\tfrac{\pi}{8} P)$), however, reversing the sign
-turns $T$ into $T^\dagger = S^\dagger T$: trajectories diverge by **Clifford**
-phase gates rather than Paulis. Under a single static $C_j$, every rotation
-whose sign varies across shots must promote a dormant coordinate into the dense
-statevector, even if those rotations cancel in the noiseless circuit.
+A static coordinate map $C_j$ suffices whenever shots differ only by Pauli
+operators. That changes when noise or random measurement outcomes flip the sign
+of a $T$ gate. Because $T^\dagger = S^\dagger T$, a sign flip changes the
+trajectory by a **Clifford** phase gate rather than a Pauli. Under a single
+static $C_j$, every rotation whose sign varies across shots must promote a
+dormant coordinate into the dense statevector, even when those rotations cancel
+in the noiseless circuit.
 
 Compiling with a [runtime Clifford frame](runtime-clifford-frame.md) isolates
 the $r_j$ coordinates where trajectories diverge by Cliffords and introduces a
@@ -178,15 +177,14 @@ with $0 \le k_j(s_{\le j}) \le r_j \le n$.
 ![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-light.svg#only-light)
 ![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-dark.svg#only-dark)
 
-Outside the frame, the $n - r_j$ coordinates in $D_j^{\mathrm{static}}$ stay
-fixed in $|0\rangle$ with no per-shot tableau work. Inside the frame, each shot
-tracks $R_j(s_{\le j})$ as a $2r_j$-row stabilizer tableau ($O(r_j^2)$ bits),
-absorbing conditional Clifford corrections without promoting the
-$r_j - k_j(s_{\le j})$ dormant frame coordinates into the dense array. Only the
-$k_j(s_{\le j})$ coordinates carrying genuine non-Clifford interference occupy
-$|\phi_j\rangle_{A_j(s_{\le j})}$, keeping per-shot work independent of the
-total qubit count $n$. As measurements or resets pin frame coordinates back to
-known stabilizers, the frame releases them or retires completely; see
+In short, $C_j$ is the trajectory-independent Clifford frame, while
+$R_j(s_{\le j})$ tracks trajectory-specific conditional Cliffords on a bounded
+subset of $r_j$ coordinates. Compilation resolves $C_j$, selects the $r_j$ frame
+coordinates, and reduces the noiseless $T$ core once for the circuit; during
+sampling, shots never apply $C_j$ and only update the small $2r_j$-row tableau
+for $R_j(s_{\le j})$, keeping per-shot work independent of the total qubit count
+$n$. As measurements or resets pin frame coordinates back to known stabilizers,
+the frame releases them or retires completely; see
 [Runtime Clifford Frames](runtime-clifford-frame.md).
 
 ## Circuit Optimization and Width Reduction
@@ -202,9 +200,13 @@ operation past Pauli noise updates its Boolean sign parity from its original
 circuit position, preserving the exact outcome distribution for every noise
 realization.
 
-When a caller needs only classical measurement records, detectors, observables,
-or postselection statistics, global reconstruction can rewrite the circuit as a
-whole into an equivalent sampling plan with a smaller peak active width. See
+When a [runtime Clifford frame](runtime-clifford-frame.md) is enabled, frame
+planning runs before measurement-reordering passes so squeezing does not split
+commuting $T$ regions before their fixed-sign core is reduced. When a caller
+needs only classical measurement records, detectors, observables, or
+postselection statistics, global reconstruction also runs independently and
+replaces the static or runtime-frame plan whenever its rewritten circuit
+achieves a small enough active width. See
 [Optimization for Simulation](stabilizer-optimization.md) and
 [Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options).
 
