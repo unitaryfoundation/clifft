@@ -6,8 +6,9 @@ and CUDA sampler construction cases. Both use Google Benchmark.
 
 ## CPU canary
 
-The PR canary runs every benchmark registered in `clifft_benchmarks.cc`.
-Add a useful workload by implementing and registering it there, using a name
+The PR canary runs every benchmark registered under `benchmarks/cpu/`
+(`optimizer.cc`, `sampling.cc`, and `noncomp.cc`).
+Add a useful workload in the matching file, using a name
 containing only lowercase letters, digits, and underscores. `DISPLAY_NAMES`
 in `tools/ci/benchmark_canary.py` provides optional report labels; workloads
 without a label appear under their registered name.

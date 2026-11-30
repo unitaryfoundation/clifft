@@ -33,7 +33,11 @@ BENCHMARK_SHA = "4" * 40
 
 
 def _registered_workloads() -> list[str]:
-    return re.findall(r'->Name\("([^"]+)"\)', benchmark_canary.BENCHMARK_SOURCE.read_text())
+    return [
+        name
+        for path in benchmark_canary._benchmark_source_files()
+        for name in re.findall(r'->Name\("([^"]+)"\)', path.read_text())
+    ]
 
 
 def _write_results(
@@ -240,45 +244,80 @@ def test_inconclusive_summary_retains_improvements() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "label", "rationale"),
+    ("name", "label", "rel_path", "rationale"),
     [
-        ("squeeze_parallel_t_8192", "Squeeze 8192 T gates", "// Expansion-only suffixes"),
+        (
+            "squeeze_parallel_t_8192",
+            "Squeeze 8192 T gates",
+            "benchmarks/cpu/optimizer.cc",
+            "// Expansion-only suffixes",
+        ),
         (
             "phase_measurement_barriers_4096",
             "Phase pass, 4,096 measurement barriers",
+            "benchmarks/cpu/optimizer.cc",
             "// Unsupported observers",
         ),
         (
             "phase_clifford_regions_4096",
             "Phase pass, 4,096 Clifford regions",
+            "benchmarks/cpu/optimizer.cc",
             "// Repeated Clifford extraction",
         ),
         (
             "phase_rank_limited_region_32000",
             "Phase pass, 32,000 rank-limited rotations",
+            "benchmarks/cpu/optimizer.cc",
             "// Forty independent axes",
         ),
         (
             "phase_postselection_4096",
             "Phase pass, 4,096 postselected lookahead regions",
+            "benchmarks/cpu/optimizer.cc",
             "// Postselection lookahead must stop",
+        ),
+        (
+            "sample_native_surface_d7_packed_syndromes_65536_shots",
+            "sample_native_surface_d7_packed_syndromes_65536_shots",
+            "benchmarks/cpu/sampling.cc",
+            "// Width-zero calls spend their time",
+        ),
+        (
+            "sample_shared_cultivation_d3_compact_grouped_65536_shots",
+            "sample_shared_cultivation_d3_compact_grouped_65536_shots",
+            "benchmarks/cpu/sampling.cc",
+            "// Pinned shared-execution configurations",
+        ),
+        (
+            "external_inputs_surface_d7_scalar_256_shots",
+            "external_inputs_surface_d7_scalar_256_shots",
+            "benchmarks/cpu/noncomp.cc",
+            "// Isolate reusable quantum execution",
         ),
     ],
 )
 def test_report_links_workload_name_to_source_rationale(
-    monkeypatch: pytest.MonkeyPatch, name: str, label: str, rationale: str
+    monkeypatch: pytest.MonkeyPatch, name: str, label: str, rel_path: str, rationale: str
 ) -> None:
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.example")
     monkeypatch.setenv("GITHUB_REPOSITORY", "unitaryfoundation/clifft")
-    source_lines = benchmark_canary.BENCHMARK_SOURCE.read_text().splitlines()
+    source_lines_by_path = {
+        path.relative_to(benchmark_canary.REPO_ROOT).as_posix(): path.read_text().splitlines()
+        for path in benchmark_canary._benchmark_source_files()
+    }
     rationale_line = next(
-        index for index, line in enumerate(source_lines, start=1) if line.startswith(rationale)
+        index
+        for index, line in enumerate(source_lines_by_path[rel_path], start=1)
+        if line.startswith(rationale)
     )
     source_links = benchmark_canary._benchmark_source_links("abcdef0")
+    assert set(_registered_workloads()) == set(source_links.keys())
     assert benchmark_canary.DISPLAY_NAMES.keys() <= source_links.keys()
+    prefix = "https://github.example/unitaryfoundation/clifft/blob/abcdef0/"
     for source_link in source_links.values():
-        linked_line = int(source_link.rsplit("#L", 1)[1])
-        assert source_lines[linked_line - 1].startswith("//")
+        assert source_link.startswith(prefix)
+        linked_rel_path, line_str = source_link.removeprefix(prefix).rsplit("#L", 1)
+        assert source_lines_by_path[linked_rel_path][int(line_str) - 1].startswith("//")
     comparison = benchmark_canary.Comparison(
         name=name,
         base_ns=100.0,
@@ -303,10 +342,7 @@ def test_report_links_workload_name_to_source_rationale(
         compiler="compiler",
     )
 
-    expected_link = (
-        "https://github.example/unitaryfoundation/clifft/blob/abcdef0/"
-        f"benchmarks/clifft_benchmarks.cc#L{rationale_line}"
-    )
+    expected_link = f"{prefix}{rel_path}#L{rationale_line}"
     assert "<summary>View 1 benchmark result</summary>" in report
     assert f"| [{label}]({expected_link}) |" in report
 
@@ -553,7 +589,8 @@ def test_fork_report_validates_evidence_and_uses_base_workloads(
         f"**Possible regression detected:** {workload_count} of {workload_count} "
         "benchmarks were at least 10% slower." in report
     )
-    assert f"/{REPOSITORY}/blob/{BENCHMARK_SHA}/benchmarks/clifft_benchmarks.cc#L" in report
+    for filename in ("optimizer.cc", "sampling.cc", "noncomp.cc"):
+        assert f"/{REPOSITORY}/blob/{BENCHMARK_SHA}/benchmarks/cpu/{filename}#L" in report
     assert f"/blob/{BASE_SHA}/" not in report
     assert f"/blob/{HEAD_SHA}/" not in report
     assert "Runner CPU: ` Example CPU `" in report

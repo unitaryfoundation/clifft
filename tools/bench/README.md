@@ -43,7 +43,7 @@ other Clifford workload coverage.
 
 ## Fixtures
 
-The native canary in `benchmarks/clifft_benchmarks.cc` samples the coherent-QEC
+The native canary in `benchmarks/cpu/sampling.cc` samples the coherent-QEC
 fixture using raw detector and observable parities. Its intended ideal surface
 code has all-zero reference parities, so no normalization is needed. The
 fixture's `R_Z` rotations are injected coherent errors; automatic reference

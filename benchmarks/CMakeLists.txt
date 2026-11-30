@@ -16,7 +16,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FetchGoogleBenchmark.cmake")
 endif()
 
-add_executable(clifft_benchmarks clifft_benchmarks.cc)
+add_executable(clifft_benchmarks
+    cpu/noncomp.cc
+    cpu/optimizer.cc
+    cpu/sampling.cc
+)
 target_link_libraries(clifft_benchmarks PRIVATE clifft_core benchmark::benchmark_main)
 target_compile_features(clifft_benchmarks PRIVATE cxx_std_20)
 get_filename_component(
