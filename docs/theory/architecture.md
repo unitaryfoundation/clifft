@@ -1,8 +1,12 @@
 # Software Architecture
 
-Clifft's compiled modes separate circuit analysis from repeated execution. Compilation does
-the tableau, coordinate, and dependency work once. Sampling then executes a
-fixed symbolic-coordinate program using preallocated state.
+Clifft's compiled modes separate circuit analysis from repeated execution. On
+the default static path, compilation does all tableau, coordinate, and
+dependency work once, and sampling executes a fixed symbolic-coordinate program
+using preallocated state. When compiled with a
+[runtime Clifford frame](runtime-clifford-frame.md), the planner isolates a
+bounded subset of $r$ coordinates whose per-shot Clifford tableau updates run
+alongside the static plan.
 
 The main pipeline is:
 
@@ -15,10 +19,10 @@ These boundaries have different responsibilities:
 | Stage | Decides or owns | Deliberately excludes |
 |---|---|---|
 | HIR | Circuit operations expressed in the Heisenberg frame | Active-coordinate and kernel choices |
-| `SamplingPlan` | Symbols, affine dependencies, active-coordinate actions, width transitions, and outputs | CPU instruction-set selection, descriptor layout, and target-specific fusion |
+| `SamplingPlan` | Symbols, affine dependencies, active-coordinate and bounded runtime-frame actions, width transitions, and outputs | CPU instruction-set selection, descriptor layout, and target-specific fusion |
 | `ExecutablePlan` | Immutable descriptors, dependency tables, fused actions, and kernels prepared for one execution target | Per-shot state and runtime topology analysis |
-| `Program` | Original CPU executable and optional reconstructed sampling plans with and without measurement records | Per-shot state and runtime compilation |
-| `Executor` | Mutable coefficients, symbols, expression registers, records, outputs, scratch space, and RNG state | Tableau evolution, coordinate planning, and dependency discovery |
+| `Program` | Original CPU executable (static or runtime-frame) and optional reconstructed sampling plans with and without measurement records | Per-shot state and runtime compilation |
+| `Executor` | Mutable coefficients, optional bounded frame tableau, symbols, expression registers, records, outputs, scratch space, and RNG state | Full-circuit tableau evolution, static coordinate planning, and dependency discovery |
 
 The [Theoretical Overview](overview.md) explains the state factorization and
 symbolic-coordinate method. This page focuses on how the implementation
@@ -90,9 +94,15 @@ see [HIP Backend](../development/hip-backend.md) and
 [CUDA Backend](../development/cuda-backend.md).
 
 !!! important "Planning boundary"
-    Compiled executors and their kernels do not evolve tableaus, localize Paulis, analyze
-    commutation, choose coordinates, or discover symbolic dependencies. Those
-    decisions belong to compilation and executable preparation.
+    Static compiled executors and their kernels do not evolve tableaus,
+    localize Paulis, analyze commutation, choose coordinates, or discover
+    symbolic dependencies; those decisions belong to compilation and executable
+    preparation. Runtime Clifford frames are explicitly isolated to two modes:
+    a compiler-bounded [runtime Clifford frame](runtime-clifford-frame.md)
+    acting only on $r$ selected coordinates (with per-action work independent
+    of the total qubit count $n$), and `clifft.noncomp`
+    [`execution="online"`](#online-noncomputational-execution) for
+    leakage/loss models whose gate topology changes per shot.
 
 ## Execution and Memory
 
@@ -100,17 +110,21 @@ An `Executor` combines an `ExecutablePlan` with the mutable state of one shot.
 The sampling drivers reset and reuse it across shots, while collecting records,
 detectors, observables, expectation values, or survivor statistics.
 
-The executor allocates its coefficient array for the plan's maximum active
-width. Record storage, symbol values, expression accumulators, and scratch
-buffers are also prepared before ordinary dispatch. Ordinary actions and
-kernels are allocation-free and exception-free; construction validates
-external and compiler-produced inputs, while Debug assertions protect internal
-hot-path invariants.
+For a static plan, the executor allocates its coefficient array for the plan's
+maximum active width. For a runtime-frame plan, `peak_active_width` is an upper
+bound across shots, so the scalar executor starts at the plan's initial
+active-width capacity and grows coefficient storage only at explicit activation
+boundaries when a shot promotes beyond that capacity. Record storage, symbol
+values, expression accumulators, optional frame-tableau storage, and scratch
+buffers are prepared before ordinary dispatch. Ordinary actions and kernels are
+allocation-free and exception-free; construction validates external and
+compiler-produced inputs, while Debug assertions protect internal hot-path
+invariants.
 
 The coefficient array contains $2^k$ complex amplitudes for the current active
 coordinates, not one amplitude per physical-qubit basis state. Clifford
 structure outside that active space remains encoded by the prepared coordinate
-description.
+description (and, on frame plans, by the bounded $2r$-row frame tableau).
 
 In shared-trajectory execution, each shot keeps its own
 packed classical values while shots on identical quantum branches share a
@@ -122,6 +136,14 @@ upfront grouping separates shots by their effects on future rotation signs,
 which can split groups earlier.
 Dormant measurements and sparse symmetric readout use packed random draws.
 Active measurements and all other readout keep per-shot RNG streams.
+
+On runtime-frame plans, shared-trajectory execution also shares frame tableaus
+across shots in a group. Because Clifford conjugation updates depend only on
+row Pauli bodies and not on row signs, each shot keeps one packed sign bit per
+tableau row and groups split tableaus only where a conditional quarter turn or
+measurement diverges. Shared workers reserve slot capacity up to the plan's
+active-width bound while leaving untouched amplitudes uninitialized until a
+group widens into them.
 
 Plan preparation also extracts **entrance checks**: noise-only necessary
 conditions evaluated before quantum evolution. Eliminating unknown measurement
@@ -157,13 +179,16 @@ coefficients, records, symbols, or RNG position. See
 
 ## Online Noncomputational Execution
 
-Most Clifft execution modes resolve the Clifford frame ahead of time. In some
-noncomputational simulations, leakage or loss changes downstream operations:
-for example, a two-qubit gate is skipped when one target is lost. Trajectory
-execution recompiles the remaining circuit to account for these changes. When
-many sites can leak or be lost, recompilation can dominate sampling time.
-Users can instead select `execution="online"`, which updates the Clifford frame
-during sampling and handles these changes as they occur. See
+Most Clifft execution modes resolve the static Clifford frame ahead of time,
+and compiled [runtime Clifford frames](runtime-clifford-frame.md) restrict
+per-shot tableau updates to a compiler-bounded $r$-coordinate subspace inside a
+fixed circuit topology. In some noncomputational simulations, leakage or loss
+changes downstream operations themselves: for example, a two-qubit gate is
+skipped when one target is lost. Trajectory execution recompiles the remaining
+circuit to account for these changes. When many sites can leak or be lost,
+recompilation can dominate sampling time. Users can instead select
+`execution="online"`, which updates a full $n$-qubit Clifford frame during
+sampling and handles topology changes as they occur. See
 [Online execution](../guide/leakage-and-loss.md#online-execution) for usage and
 performance tradeoffs.
 
@@ -186,10 +211,13 @@ browser sampling consumes the prepared scalar executable.
 ## Python Bindings
 
 `clifft.compile()` returns a `Program` owning the original `ExecutablePlan`
-when it fits.
+when it fits. When `runtime_frame=True` or `runtime_frame="auto"` selects a
+runtime-frame plan, that plan replaces the original executable so sampling,
+exact queries, replay, and fixed-fault sampling all run through it, and
+reconstruction compares against its active-width bound.
 `clifft.sample()`, survivor sampling, fixed-fault sampling, and exact queries
-all consume that same type. One compiled program can be reused for many calls
-and shot counts.
+all consume that same `Program` type. One compiled program can be reused for
+many calls and shot counts.
 
 With `reconstruction="auto"` (the default) or `reconstruction=True`, a
 `Program` can own separate plans for sampling with and without measurement
@@ -201,9 +229,12 @@ Because the reconstructed plans preserve only the classical output distribution
 and postselection acceptance probability, state and exact-probability queries,
 replay, and fixed-fault sampling require the original plan, exposed through
 `program.original_plan`. `Program.peak_active_width`, `num_actions`, and
-inspection describe the full-output sampling plan.
+inspection describe the full-output sampling plan (an upper bound when the
+selected plan uses a runtime Clifford frame).
 `program.sampling_plan(keep_records=...)` returns a read-only `PlanView` with
-metrics, inspection, and reconstruction diagnostics for the chosen output mode.
+metrics, inspection, `uses_runtime_frame`, and reconstruction diagnostics for
+the chosen output mode, while `program.runtime_frame_fallback_reason` reports
+why a requested frame plan was not used.
 Views retain the owning program and refer to its immutable executables. Circuit
 counts and noise-site probabilities continue to describe the original program.
 Experimental GPU and WebAssembly paths prepare a single executable.

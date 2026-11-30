@@ -45,12 +45,15 @@ noise, feedback, and output metadata.
 ## Sampling Plan Actions
 
 The planner compiles optimized HIR into a target-independent `SamplingPlan`: a
-fixed sequence of semantic actions in which every Clifford has been absorbed
-and every stochastic event appears as a Boolean **symbol**. The Playground's
-Sampling Plan panel displays this representation. Before repeated sampling,
-Clifft prepares a target-specific `ExecutablePlan` containing the compact
-descriptors, dependency tables, fused actions, and kernel selections consumed
-by the executor.
+fixed sequence of semantic actions in which static Cliffords have been absorbed
+and every stochastic event appears as a Boolean **symbol**. Plans compiled with
+a [runtime Clifford frame](../theory/runtime-clifford-frame.md) also emit frame
+actions (`CONDITIONAL_CLIFFORD`, `ROTATE_FRAME`, `MEASURE_FRAME`,
+`RETIRE_FRAME`, `RELEASE_FRAME`) over a bounded subset of coordinates. The
+Playground's Sampling Plan panel displays this representation. Before repeated
+sampling, Clifft prepares a target-specific `ExecutablePlan` containing the
+compact descriptors, dependency tables, fused actions, and kernel selections
+consumed by the executor.
 
 See [Software Architecture](../theory/architecture.md) for the responsibilities
 of HIR, `SamplingPlan`, `ExecutablePlan`, and the executor.
@@ -63,11 +66,13 @@ w1->0 MEASURE_ACTIVE Z0 pivot=0 branch=s3 outcome=s0^s1^s3 record=r0 passes=2
 
 * **`w<k>` / `w<k>-><k'>`** — the active width before (and, when it changes,
   after) the action. The dense coefficient state holds $2^k$ amplitudes for
-  the currently active stabilizer coordinates.
-* **Pauli products** such as `Z0` or `X0*Z1` are written over **active
-  stabilizer coordinates, not physical qubits**. The planner's coordinate
-  frame tracks the mapping between physical qubits and those packed
-  coordinates.
+  the currently active stabilizer coordinates. Once a runtime Clifford frame is
+  active, `w<k>` is an upper bound on the active width across shots.
+* **Pauli products** such as `Z0` or `X0*Z1` are written over **stabilizer
+  coordinates, not physical qubits**—specifically, active stabilizer
+  coordinates on static actions, or frame coordinates on runtime-frame actions.
+  The planner's coordinate frame tracks the mapping between physical qubits and
+  those packed coordinates.
 * **Affine expressions** such as `1^s0^s3` are XORs of Boolean symbols, with
   a leading `1` for the affine constant. Symbols are sampled noise outcomes,
   measurement branches, or derived parities. The Playground's compact view

@@ -129,6 +129,7 @@ nav:
     - Overview: theory/overview.md
     - Architecture: theory/architecture.md
     - Optimization for Simulation: theory/stabilizer-optimization.md
+    - Runtime Clifford Frames: theory/runtime-clifford-frame.md
     - Basis-State Probabilities: theory/basis_probabilities.md
     - Noncomputational States: theory/noncomputational.md
   - Reference:
