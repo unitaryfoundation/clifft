@@ -977,9 +977,73 @@ TEST_CASE("Leading commuting conditional Cliffords skip the frame map",
     REQUIRE(uses_support(0));
     REQUIRE(uses_support(1));
     REQUIRE(uses_support(2));
+    // Only the first Pauli comes before any Z factor.
+    const auto adds_x_words_only = [&](size_t action) {
+        return executable.inspect_action(action).find("kernel=support_x") != std::string::npos;
+    };
+    REQUIRE(adds_x_words_only(0));
+    REQUIRE_FALSE(adds_x_words_only(1));
+    REQUIRE_FALSE(adds_x_words_only(2));
     REQUIRE_FALSE(uses_support(3));
     REQUIRE_FALSE(uses_support(4));
     REQUIRE_FALSE(uses_support(6));
+
+    // Two products of X lead, so both only add X words. Y0*Y1 commutes with
+    // them and leaves images of Z that are no longer Z times X factors, so
+    // the same two products after it take the general support kernel.
+    FrameProgram latched;
+    latched.num_qubits = 3;
+    latched.noise_probabilities = {0.3, 0.4, 0.2};
+    latched.steps = {rotate(0b011, 0, 0.5, {}, {0}),
+                     rotate(0b100, 0, 1.5, {}, {1}),
+                     rotate(0b011, 0b011, 0.5, {}, {2}),
+                     rotate(0b011, 0, 1.5, {}, {1}),
+                     rotate(0b100, 0, 0.5, {}, {0, 2}),
+                     measure(0b001, 0b010),
+                     measure(0b010, 0b001),
+                     measure(0b100, 0)};
+    check_frame_program(latched);
+    const sampling::ExecutablePlan latched_plan(build_frame_plan(latched));
+    const auto kernel = [&](size_t action) {
+        const std::string text = latched_plan.inspect_action(action);
+        const size_t at = text.find("kernel=");
+        REQUIRE(at != std::string::npos);
+        return text.substr(at + 7, text.find(' ', at) - at - 7);
+    };
+    REQUIRE(kernel(0) == "support_x");
+    REQUIRE(kernel(1) == "support_x");
+    REQUIRE(kernel(2) == "support");
+    REQUIRE(kernel(3) == "support");
+    REQUIRE(kernel(4) == "support");
+}
+
+TEST_CASE("Rotations about X products from the identity only add X words",
+          "[runtime_frame][sampling]") {
+    // A frame over 70 coordinates, so rows span two words. Random products of
+    // X commute, and from the identity each one's image is itself.
+    constexpr uint32_t kCoordinates = 70;
+    Xoshiro256PlusPlus rng(0x5EED);
+    for (uint32_t trial = 0; trial < 20; ++trial) {
+        CAPTURE(trial);
+        sampling::OnlineFrame general(kCoordinates);
+        sampling::OnlineFrame x_only(kCoordinates);
+        for (uint32_t step = 0; step < 40; ++step) {
+            PauliString pauli(kCoordinates);
+            const uint32_t factors = 1 + static_cast<uint32_t>(rng() % 6);
+            for (uint32_t i = 0; i < factors; ++i) {
+                pauli.set_pauli(static_cast<uint32_t>(rng() % kCoordinates), true, false);
+            }
+            constexpr CliffordRotation kRotations[] = {
+                CliffordRotation::SQRT, CliffordRotation::PAULI, CliffordRotation::SQRT_DAG};
+            const CliffordRotation rotation = kRotations[rng() % 3];
+            general.rotate_clifford(pauli.view(), rotation);
+            x_only.rotate_fixed_x_clifford(pauli.x(), rotation);
+        }
+        for (uint32_t row = 0; row < 2 * kCoordinates; ++row) {
+            CAPTURE(row);
+            REQUIRE(PauliString(x_only.row(row)) == PauliString(general.row(row)));
+        }
+    }
 }
 
 TEST_CASE("Random frame programs match dense evolution", "[runtime_frame][sampling]") {
