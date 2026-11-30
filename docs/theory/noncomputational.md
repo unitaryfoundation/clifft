@@ -324,7 +324,7 @@ capacity selection and calibration costs.
 
 With the default exact damping policy, the simulation is exact for this hybrid
 quantum-classical model. Most transition positions do not increase the
-[active width](overview.md#symbolic-clifford-coordinates). A source
+[active width](overview.md#stabilizer-coordinates-and-active-width). A source
 already in the active state uses its existing array axis. A definite dormant
 source is determined entirely from the Clifford and Pauli frames.
 

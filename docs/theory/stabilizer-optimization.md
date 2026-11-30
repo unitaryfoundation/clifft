@@ -10,7 +10,7 @@ effort can therefore pay off over many shots.
 Clifft stores non-Clifford interference in a dense array of $2^k$ amplitudes,
 where **active width** $k$ counts active stabilizer coordinates, not physical
 qubits. Clifford structure stays outside this array; measurements can shrink it.
-See the [state factorization](overview.md#symbolic-clifford-coordinates) for
+See the [state factorization](overview.md#stabilizer-coordinates-and-active-width) for
 the underlying representation.
 
 Peak width sets the exponential coefficient-storage cost, $O(2^{k_{\max}})$.

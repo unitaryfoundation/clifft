@@ -1,315 +1,279 @@
 # Theoretical Overview
 
-Clifft is a compiler and execution engine for exact simulation of universal
-quantum circuits. For circuits where non-Clifford effects remain localized,
-it confines exponential work to an active-state dimension of $2^k$, set by the
-dynamic active width $k$, instead of the total physical-qubit count.
+Fault-tolerant and near-Clifford quantum circuits combine many physical qubits,
+Clifford gates, stochastic noise, mid-circuit Pauli measurements, and classical
+feedback with a smaller number of non-Clifford rotations. Pure stabilizer
+simulators cannot represent the non-Clifford operations, while evolving a full
+$n$-qubit statevector or density matrix scales exponentially with the physical
+qubit count $n$.
 
-## Method Provenance
+Clifft simulates universal noisy circuits exactly by sampling pure quantum
+trajectories in an adaptive stabilizer basis. Clifford structure and Pauli noise
+are separated from non-Clifford interference ahead of time, confining
+exponential work to a dense statevector of $2^k$ amplitudes over $k$ **active
+stabilizer coordinates** rather than all $n$ physical qubits.
 
-The original Clifft design established the factored active-state model,
-described by Bradley A. Chase and Farrokh Labib in the
-[Clifft paper](https://arxiv.org/abs/2604.27058).
+## Quantum Trajectories and Symbolic Factorization
 
-[SymFT](https://arxiv.org/abs/2607.28600), by Wang Fang, Huazhe Lou, and Riling
-Li, describes itself as the second-generation successor to
-[SOFT](https://arxiv.org/abs/2512.23037). Its planner builds on SOFT's
-generalized-stabilizer simulation and Clifft's dense active-state
-representation. SymFT adds symbolic Clifford-Pauli-frame factorization,
-adaptive stabilizer-coordinate planning, and direct multi-coordinate kernels.
+A circuit with stochastic noise or mid-circuit measurements prepares a mixed
+state $\rho$ equal to the ensemble of pure trajectories over all random
+outcomes:
 
-The current Clifft sampler adopts these SymFT developments. `SamplingPlan`,
-host-specific executable preparation, instruments and continuations, and the
-executor organization remain Clifft-specific implementation choices.
+$$
+\rho = \mathbb{E}_{s}\!\left[\,|\psi(s)\rangle\langle\psi(s)|\,\right].
+$$
 
-See [Symbolic Sampling in Clifft](../updates/symbolic-sampling.md) for the
-release-oriented migration history and matched performance comparison.
-See [Acknowledgments and references](../acknowledgments.md) for the broader
-research and software contributions to Clifft.
+Rather than constructing $\rho$, Clifft simulates one pure trajectory per shot.
+Each random realization along a shot—selecting a Pauli error from a noise
+channel, flipping a noisy readout bit, or choosing a random measurement
+outcome—is represented by Boolean outcome bits in $s = (s_0, s_1, \dots)$, with
+multi-branch Pauli channels expanded into equivalent Boolean fault choices.
 
-## Symbolic Clifford Coordinates
+Following the symbolic frame factorization of
+[Fang, Lou, and Li (2026)](https://arxiv.org/abs/2607.28600), Clifft exploits
+two properties of the Pauli group to pull non-Clifford rotations and
+measurements past Clifford gates, Pauli noise, and Pauli feedback:
 
-Sampling a circuit with noise or mid-circuit measurements produces a
-trajectory. After planned step $j$, let $s_{\le j}$ denote the Boolean outcomes
-sampled so far. The resulting pure state has the factorization
+1. **Clifford conjugation maps Paulis to Paulis:** For any Clifford unitary $C$
+   and Pauli product $Q$, $C^\dagger Q C$ is another Pauli product $Q'$.
+2. **Pauli conjugation flips only signs:** Conjugating $Q$ by an accumulated
+   Pauli frame $P(s)$ leaves the operator body unchanged and multiplies it by
+   $(-1)^{\ell_Q(s)}$, where the affine Boolean parity $\ell_Q(s)$ counts how
+   many realized faults or feedback terms in $P(s)$ anticommute with $Q$:
+
+$$
+P(s)^\dagger Q P(s) = (-1)^{\ell_Q(s)} Q,
+\qquad
+\ell_Q(s) = c \oplus \bigoplus_{i \in I_Q} s_i.
+$$
+
+Traversing an $n$-qubit circuit initialized in $|0\rangle^{\otimes n}$ once in
+execution order pulls every Pauli rotation $R_Q(\theta) = \exp(-i\theta Q / 2)$
+and projective Pauli measurement $\Pi_{Q,m} = \tfrac{1}{2}(I + (-1)^m Q)$ back
+to the front of the circuit, accumulating Clifford gates in $C$ and stochastic
+Pauli faults and feedback in $P(s)$:
+
+![Symbolic Clifford-Pauli factorization of a two-qubit noisy circuit into pulled-back signed Pauli operations followed by residual Pauli and Clifford frames, adapted from Fang, Lou, and Li (SymFT, Figure 1).](../assets/theory/symbolic-factorization-light.svg#only-light)
+![Symbolic Clifford-Pauli factorization of a two-qubit noisy circuit into pulled-back signed Pauli operations followed by residual Pauli and Clifford frames, adapted from Fang, Lou, and Li (SymFT, Figure 1).](../assets/theory/symbolic-factorization-dark.svg#only-dark)
+
+In this example (adapted from Figure 1 of
+[SymFT](https://arxiv.org/abs/2607.28600)), pulling $R_Z(\theta)$ on $q_1$ and
+$M_X$ on $q_0$ back through the entangling prefix $C = \mathrm{CNOT}_{0\to 1} H_0$
+maps their axes to $C^\dagger Z_1 C = X_0 Z_1$ and $C^\dagger X_0 C = Z_0 X_1$,
+while the single-qubit Pauli noise channels $\mathcal{E}$ contribute the Boolean
+sign parities $\ell_1(s)$ and $\ell_2(s)$. Measurement-controlled feedback
+$Z^m$ and the Clifford gates remain at the end in the residual frames $P(s)$
+and $C$.
+
+Because $C\,P(s)$ is unitary for every outcome assignment $s$, it cancels out of
+Born-rule measurement probabilities. During sampling, a shot never replays
+Clifford gates or updates an $n$-qubit Pauli frame after each fault; it only
+evaluates the precomputed Boolean parities $\ell_Q(s)$ as outcomes in $s$ become
+available and applies the signed rotations and measurements.
+
+## Stabilizer Coordinates and Active Width
+
+Pulling operations through $C$ and $P(s)$ leaves a sequence of signed Pauli
+rotations and measurements acting on $|0\rangle^{\otimes n}$. To evolve that
+state without $2^n$ amplitudes, Clifft works in an adaptive
+stabilizer-destabilizer coordinate basis—equivalently, $n$ virtual qubits
+related to the physical qubits by a Clifford unitary.
+
+After step $j$ along a trajectory with outcomes $s_{\le j}$ sampled so far, the
+pure state in Clifft's default static plan has the factored form
 
 $$
 |\psi_j(s_{\le j})\rangle
 \sim
 C_j\,
 P_j(s_{\le j})\,
-\Big(
+\Bigl(
 |\phi_j(s_{\le j})\rangle_{A_j}
 \otimes
 |0\rangle_{D_j}
-\Big).
+\Bigr),
 $$
 
-Here $\sim$ denotes equality up to global phase. The represented state and the
-active coefficient array are normalized.
+where $\sim$ denotes equality up to global phase and both the trajectory state
+and $|\phi_j\rangle_{A_j}$ are normalized:
 
-The factors have distinct roles:
+- **$C_j$ (Clifford coordinate map):** An $n$-qubit Clifford unitary mapping the
+  current stabilizer coordinates into the physical qubit basis. Because $C_j$
+  is determined by the circuit's Clifford gates and planned coordinate changes,
+  it is identical across all shots and requires no per-shot tableau accounting.
+- **$P_j(s_{\le j})$ (symbolic Pauli frame):** The trajectory's accumulated
+  Pauli corrections from noise, measurement outcomes, and Pauli feedback. Its
+  sign effects on later operations are already encoded by the Boolean parities
+  $\ell(s_{\le j})$, so shots do not store or update an $n$-qubit Pauli string.
+- **$A_j$ and $D_j$ (active and dormant coordinates):** A partition of the $n$
+  stabilizer coordinates into $k_j$ **active** coordinates and $n - k_j$
+  **dormant** coordinates. Every dormant coordinate is stabilized in
+  $|0\rangle$ in this basis and carries no non-Clifford superposition.
+- **$|\phi_j(s_{\le j})\rangle_{A_j}$ (active statevector):** A dense vector of
+  $2^{k_j}$ complex amplitudes holding all non-Clifford superposition and
+  entanglement on the active coordinates.
 
-- **$C_j$ (Clifford coordinate map):** Maps the current stabilizer coordinates
-  into the physical qubit basis. The front end and planner determine its
-  evolution before sampling; a shot performs no tableau operations.
+Stabilizer coordinates are basis elements rather than fixed physical qubits:
+after entangling Clifford gates, a single coordinate can correspond to a
+multi-qubit physical Pauli product without changing the size of the dense
+array. Throughout these docs, **active width** $k_j$ means the number of active
+stabilizer coordinates, and **active-state dimension** $2^{k_j}$ is the number
+of amplitudes in $|\phi_j\rangle_{A_j}$.
 
-- **$P_j(s_{\le j})$ (Pauli frame):** Represents branch-dependent Pauli
-  corrections from noise, measurement outcomes, and classical feedback. It is
-  a mathematical component of the trajectory state, but the sampling executor
-  does not materialize it as a mutable $n$-qubit runtime frame.
+### How Operations Change Active Width
 
-- **$A_j$ and $D_j$ (active and dormant coordinates):** Partition the current
-  stabilizer coordinates into an ordered active prefix of width $k_j$ and
-  $n-k_j$ dormant coordinates. Dormant coordinates are stabilized in the
-  computational zero state in this basis.
+During compilation, Clifft decomposes each pulled-back Pauli operator into its
+active and dormant coordinate components ([Fang, Lou, and Li, 2026](https://arxiv.org/abs/2607.28600))
+and resolves how the coordinate partition evolves:
 
-- **$|\phi_j\rangle_{A_j}$ (active coefficient state):** A dense complex array
-  of size $2^{k_j}$ containing the non-Clifford interference. Ordinary sampling
-  keeps this coefficient state normalized up to floating-point drift.
-
-Active and dormant coordinates are basis elements, not subsets of physical
-qubits. After Clifford gates change the basis, one coordinate may represent a
-different, possibly multi-qubit, physical Pauli without changing the size of
-the active array. Throughout these docs, **active width** $k_j$ means the number
-of stabilizer coordinates represented in the dense coefficient array. The
-corresponding **active-state dimension** is $2^{k_j}$, the number of amplitudes
-in that array. Neither is the number of physical qubits touched by the circuit.
-
-For a normalized physical circuit, the unconditional noisy state is the
-ensemble over trajectories,
-
-$$
-\rho_j
-=
-\mathbb{E}_{s_{\le j}}
-\left[
-|\psi_j(s_{\le j})\rangle
-\langle\psi_j(s_{\le j})|
-\right].
-$$
-
-Clifft samples members of this ensemble rather than materializing the full
-density matrix.
-
-### Why the Factorization Matters
-
-The dense active array is the only state component with exponential size. If
-$k_{\max}$ is the largest active width reached by a plan, coefficient and
-scratch storage scale as $O(2^{k_{\max}})$ instead of $O(2^n)$. Frequent
-measurements can return coordinates to the dormant set, so fault-tolerant
-circuits may retain a small $k_{\max}$ even when they contain hundreds of
-physical qubits.
-
-## Planning Pauli-Frame Effects as Symbolic Signs
-
-The main symbolic idea is to resolve the branch-dependent Pauli frame during
-planning instead of updating it after every event in every shot. Following the
-symbolic-frame strategy introduced by
-[Fang, Lou, and Li](https://arxiv.org/abs/2607.28600), the planner expresses
-each relevant dependence as an affine formula of Boolean symbols and attaches
-the resulting sign to the affected operation.
-
-Each stochastic event needed later in a shot receives a Boolean symbol. A
-symbol may represent a presampled Pauli fault, a sampled measurement branch, a
-readout flip, or an [instrument outcome](noncomputational.md). These effects
-are represented as affine Boolean expressions,
-
-$$
-\ell(s) = c \oplus \bigoplus_{r \in R} s_r.
-$$
-
-For any Pauli observable or operation $Q$, conjugation by the trajectory's
-Pauli frame can change only its sign:
-
-$$
-P_j(s)^\dagger Q P_j(s)
-=
-(-1)^{\ell_Q(s)} Q.
-$$
-
-The planner computes $\ell_Q$ once and maps the unsigned body of $Q$ into the
-current stabilizer coordinates. An operation that needs coefficient work is
-therefore represented by an active-coordinate Pauli and an affine sign, rather
-than by a physical Pauli string plus a mutable runtime frame.
-
-As a result, a shot does not carry and update an $n$-qubit Pauli frame after
-each fault or measurement. It evaluates the prepared expressions as their
-symbols become available and uses the realized signs when applying rotations,
-measurements, and output actions.
-
-## Adaptive Stabilizer Coordinates
-
-The planner maintains a stabilizer-destabilizer basis in which the first
-$k_j$ coordinates are active and the remainder are dormant. In this basis,
-each dormant coordinate is in $|0\rangle$ and has $Z$ as its stabilizer. A
-promotion moves a dormant coordinate into the dense state when it must carry
-coherent amplitudes; a planned measurement and collapse can return an active
-coordinate to the dormant set.
-
-The planner resolves these changes once for all shots. Some representative
-cases are:
-
-| Situation | Example | Planned state action | Width |
+| Operation in stabilizer coordinates | Physical example | Effect on trajectory state | Active width |
 |---|---|---|---|
-| Rotation already supported on active coordinates | A mapped $Z$ rotation that touches only active coordinates | Rotate the active Pauli directly | $k \to k$ |
-| Rotation requiring dormant coherent support | An $X$-axis pi/4 rotation on a dormant $\lvert 0\rangle$ coordinate | Promote the coordinate, then rotate | $k \to k+1$ |
-| Measurement with active support | A mapped $Z$ measurement that touches the active state | Sample and collapse, then remove the chosen coordinate | $k \to k-1$ |
-| Random measurement in dormant space | An $X$ measurement of a dormant $\lvert 0\rangle$ coordinate | Replace its stabilizer and define the sampled branch | $k \to k$ |
-| Classical result | A deterministic $Z$ record or a detector parity of earlier records | Update only symbols, records, or outputs | $k \to k$ |
+| **Rotation on active coordinates** | $Z$ or $X$ rotation supported only on $A_j$ | Updates the $2^k$ active statevector directly | $k \to k$ |
+| **Rotation touching a dormant coordinate** | Non-Clifford $R_X(\pi/4)$ on a dormant $\lvert 0\rangle$ coordinate | Aligns one dormant coordinate with the axis, promotes it into $A_j$, then rotates | $k \to k + 1$ |
+| **Measurement touching active coordinates** | $Z$ measurement coupled to $A_j$ | Samples Born probabilities, projects and normalizes $\lvert\phi_j\rangle$, and returns one coordinate to $\lvert 0\rangle$ | $k \to k - 1$ |
+| **Random dormant measurement** | $X$ measurement on a dormant $\lvert 0\rangle$ coordinate | Draws an unbiased bit, updates the stabilizer coordinate, and records a symbolic Pauli correction | $k \to k$ |
+| **Deterministic dormant measurement** | $Z$ measurement on a dormant $\lvert 0\rangle$ coordinate | Evaluates the outcome bit directly from its Boolean parity $\ell(s)$ | $k \to k$ |
 
-This is Clifft's adaptation of SymFT's adaptive stabilizer-coordinate planning.
-For an active measurement, the planner chooses a basis and array dimension that
-can be removed after collapse. A random dormant measurement changes the
-stabilizer description and symbolic correction without traversing the dense
-coefficient array.
+The active statevector is the only state component with exponential size. If
+$k_{\max}$ is the peak active width reached across the circuit, amplitude and
+scratch memory scale as $O(2^{k_{\max}})$ instead of $O(2^n)$. Because mid-circuit
+syndrome and ancilla measurements repeatedly collapse active coordinates back to
+$|0\rangle$, fault-tolerant protocols often maintain a small $k_{\max}$ across
+hundreds of physical qubits.
 
-[Transition instruments](noncomputational.md) use the same state model. They
-may act classically, filter or collapse the active state, promote a coordinate,
-or stop execution so that a trajectory-specific continuation can be prepared.
+## Bounded Runtime Clifford Frames
 
-## From a Circuit to Samples
+A static coordinate map $C_j$ suffices whenever trajectories differ only by
+Pauli operators. When Pauli faults, readout flips on feedback, or random
+measurement outcomes flip the signs of $T$-family rotations
+($R_P(\pm\pi/4) = \exp(\mp i\tfrac{\pi}{8} P)$), however, reversing the sign
+turns $T$ into $T^\dagger = S^\dagger T$: trajectories diverge by **Clifford**
+phase gates rather than Paulis. Under a single static $C_j$, every rotation
+whose sign varies across shots must promote a dormant coordinate into the dense
+statevector, even if those rotations cancel in the noiseless circuit.
 
-The boxes below name the main compiler and runtime objects. The text between
-them describes the work that prepares or consumes each object.
+Compiling with a [runtime Clifford frame](runtime-clifford-frame.md) isolates
+the $r_j$ coordinates where trajectories diverge by Cliffords and introduces a
+shot-dependent Clifford $R_j(s_{\le j})$ acting only on that bounded subspace:
 
-```text
-[Circuit text]
-      |
-      | Parse and absorb Clifford gates
-      v
-[Heisenberg IR]
-      |
-      | Fuse, cancel, and simplify Pauli operations
-      v
-[Optimized HIR]
-      |
-      | Choose coordinates and derive symbolic dependencies
-      v
-[SamplingPlan]
-      |
-      | Prepare fixed storage, fusion, and scalar or SIMD kernels
-      v
-[ExecutablePlan]
-      |
-      | Allocate reusable shot state
-      v
-[Executor]
-      |
-      | Run shots and collect outputs
-      v
-[Records, detectors, observables, and other results]
-```
+$$
+|\psi_j(s_{\le j})\rangle
+\sim
+C_j\,
+P_j(s_{\le j})\,
+\Bigl[\,
+R_j(s_{\le j})\,
+\bigl(
+|\phi_j(s_{\le j})\rangle_{A_j(s_{\le j})}
+\otimes
+|0\rangle_{D_j^{\mathrm{frame}}(s_{\le j})}
+\bigr)
+\otimes
+|0\rangle_{D_j^{\mathrm{static}}}
+\,\Bigr],
+$$
 
-### Clifford Trace
+with $0 \le k_j(s_{\le j}) \le r_j \le n$.
 
-The front end turns circuit text into the operations Clifft needs to simulate.
-It absorbs physical Clifford gates into an offline tableau and maps rotations,
-measurements, noise, feedback, detectors, and observables into the Heisenberg
-basis. These operations form the Heisenberg IR, or HIR.
+![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-light.svg#only-light)
+![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-dark.svg#only-dark)
 
-### HIR Optimization
+Outside the frame, the $n - r_j$ coordinates in $D_j^{\mathrm{static}}$ stay
+fixed in $|0\rangle$ with no per-shot tableau work. Inside the frame, each shot
+tracks $R_j(s_{\le j})$ as a $2r_j$-row stabilizer tableau ($O(r_j^2)$ bits),
+absorbing conditional Clifford corrections without promoting the
+$r_j - k_j(s_{\le j})$ dormant frame coordinates into the dense array. Only the
+$k_j(s_{\le j})$ coordinates carrying genuine non-Clifford interference occupy
+$|\phi_j\rangle_{A_j(s_{\le j})}$, keeping per-shot work independent of the
+total qubit count $n$. As measurements or resets pin frame coordinates back to
+known stabilizers, the frame releases them or retires completely; see
+[Runtime Clifford Frames](runtime-clifford-frame.md).
 
-HIR passes use Pauli algebra and dataflow to fuse or cancel operations and,
-when safe, shorten how long coordinates must remain active. This reduces the
-work handed to the planner without fixing a runtime representation.
+## Circuit Optimization and Width Reduction
 
-For an $n$-qubit circuit, the dormant stabilizer subspace $S$ determines the
-structural active width $k = n - \dim S$. A non-Clifford rotation can increase
-$k$; a measurement can return an active coordinate to the dormant state.
-Moving a measurement earlier or delaying a commuting rotation can therefore
-reduce the size of the active array between them. This model predicts width
-without simulating amplitudes, but does not discover extra stabilizers arising
-from particular amplitudes or rotation angles.
+For an $n$-qubit trajectory state whose dormant stabilizer group $S$ has rank
+$\dim S$, the structural active width is $k = n - \dim S$. Because dense-state
+work scales as $2^k$, Clifft rewrites the pulled-back Pauli representation
+before coordinate planning to keep $k$ small and short-lived. Passes fuse or
+cancel commuting rotations, reduce commuting $T$-family regions using phase
+polynomials over known stabilizers, and move measurements earlier or
+non-Clifford rotations later where classical dependencies allow. Moving an
+operation past Pauli noise updates its Boolean sign parity from its original
+circuit position, preserving the exact outcome distribution for every noise
+realization.
 
-Reordering must preserve classical dependencies and instrument boundaries.
-Moving operations across Pauli noise also requires correcting their symbolic
-signs from their original positions relative to the noise. These corrections
-preserve the sampling distribution for each fixed noise realization.
+When a caller needs only classical measurement records, detectors, observables,
+or postselection statistics, global reconstruction can rewrite the circuit as a
+whole into an equivalent sampling plan with a smaller peak active width. See
+[Optimization for Simulation](stabilizer-optimization.md) and
+[Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options).
 
-See [Active-width scheduling](../guide/compilation.md#active-width-scheduling)
-for the optional search pass and its compilation tradeoff.
+## Leakage, Loss, and Noncomputational States
 
-### Coordinate Planning
+Physical leakage or atom loss moves a site outside the computational
+$\{|0\rangle, |1\rangle\}$ subspace, which can change whether later gates act
+quantum mechanically on that site. Clifft represents such trajectories as hybrid
+states pairing classical site status with the factored quantum state on the
+remaining computational sites. When a transition instrument samples a jump that
+alters downstream gates, execution can stop at a prepared boundary, compile a
+continuation for that trajectory's site occupancy while preserving live
+amplitudes and stabilizer coordinates, and resume—or evolve an online frame when
+gate topology changes frequently. See
+[Noncomputational States](noncomputational.md).
 
-The symbolic-coordinate planner decides which coordinates are active at each
-step. It also resolves basis changes, Pauli support, measurement collapse, and
-the symbolic signs described above. The result is a `SamplingPlan` that gives
-every shot the same semantic sequence of possible actions.
+## Exact Statevectors and Probabilities
 
-`SamplingPlan` is the executor-independent semantic boundary. It describes
-symbols, affine expressions, active-coordinate actions, width transitions,
-records, outputs, noise sites, instruments, and continuation boundaries. It
-does not select an ISA, SIMD kernel, descriptor layout, or target-specific
-fusion.
+Sampling drops the trailing unitaries $C_j$ and $P_j(s)$ because they leave
+branch probabilities unchanged. For eligible pure-state circuits, Clifft retains
+the final Clifford coordinate map $C$ so the $2^k$ active statevector can be
+mapped back to physical computational-basis states on demand.
 
-### Executable-Plan Preparation
+[`clifft.basis_probabilities()`](basis_probabilities.md) evaluates selected
+$n$-qubit computational-basis probabilities directly from this factored state
+in $O(2^k)$ exponential time without expanding all $2^n$ amplitudes, while
+`clifft.record_probabilities()` computes exact measurement-record probabilities
+without sampling. See [Basis-State Probabilities](basis_probabilities.md) and
+the [Exact Probabilities guide](../guide/strong-simulation.md).
 
-Preparation turns the semantic plan into fixed storage for the selected
-executor backend. It arranges symbolic dependencies for incremental
-evaluation, combines supported rotation runs, and selects scalar or
-architecture-specific kernels. On x86 builds with runtime dispatch, this
-selects the scalar, AVX2, or AVX-512 backend once for the plan. Apple arm64
-builds use NEON kernels; other CPU and WebAssembly builds use the scalar
-backend. The experimental HIP and CUDA backends instead prepare a
-backend-private GPU executable from the same semantic plan.
+## From Model to Compiled Execution
 
-### Sampling
+Clifft compiles a circuit once so that repeated shots execute minimal per-shot
+work. Compilation traces Clifford gates into a Heisenberg representation, runs
+Pauli and stabilizer optimizations, plans coordinate transitions and Boolean
+sign dependencies into a target-independent sampling plan, and lowers that plan
+to scalar, SIMD, shared-trajectory, or GPU kernels operating on preallocated
+buffers. See [Software Architecture](architecture.md) for the compiler pipeline,
+intermediate representations, and execution backends.
 
-The executor allocates coefficient, scratch, symbol, record, output, and RNG
-storage before the hot loop, then reuses the prepared plan and that storage for
-every shot. It samples fault and measurement symbols, evaluates the affected
-expressions, and applies prepared active-state actions. It performs no tableau
-evolution, commutation analysis, Pauli localization, coordinate selection, or
-dependency discovery.
+## Provenance and References
 
-## Continuations and Noncomputational Trajectories
+Clifft's factored active-state model—isolating non-Clifford superposition into a
+dynamically sized $2^k$ dense statevector—was introduced by Chase and Labib in
+the [Clifft paper](https://arxiv.org/abs/2604.27058).
+[SymFT](https://arxiv.org/abs/2607.28600), developed by Fang, Lou, and Li as the
+second-generation successor to [SOFT](https://arxiv.org/abs/2512.23037),
+combined generalized-stabilizer coordinates with Clifft's dense active state and
+introduced symbolic Clifford-Pauli frame factorization, adaptive
+stabilizer-coordinate planning, and direct multi-coordinate kernels without
+runtime localization.
 
-A noncomputational transition, such as leakage or loss, can change whether
-later gates still act quantum mechanically on a site. Clifft therefore places
-explicit boundaries after relevant instruments. A boundary is a prepared point
-where ordinary execution may stop so that the remaining circuit can be
-rewritten for that trajectory's sampled site status.
-
-Clifft then plans a continuation and resumes. The continuation preserves the
-live coefficients, coordinate meaning and order, active width, symbol and
-record values, and RNG position. The same factored trajectory state therefore
-spans the boundary even though the replacement suffix is planned later.
-
-See [Noncomputational States](noncomputational.md) for the hybrid
-quantum-classical model.
-
-## Final-State Queries
-
-For eligible pure-state plans, Clifft retains the final Clifford coordinate map
-needed to relate the active coefficient state back to physical qubits. This
-metadata is not read by ordinary sampling dispatch. It supports exact queries
-such as dense statevector expansion and sparse computational-basis
-probabilities.
-
-Dense statevectors preserve relative amplitudes and phases but are defined
-only up to global phase. Basis and record probabilities are exact and are
-invariant under that choice of statevector representative.
-
-[`clifft.basis_probabilities()`](basis_probabilities.md) computes selected
-full-register probabilities without expanding the full $2^n$ statevector. Its
-exponential component scales as $2^k$: exponentially in the active width $k$,
-or linearly in the active-state dimension.
-
-For pure-state programs whose only stochastic events and outputs are visible
-measurements, and which do not use postselection,
-`clifft.record_probabilities()` evaluates selected records exactly without
-sampling.
-
-See [Basis-State Probabilities](basis_probabilities.md) and the
-[Exact Probabilities guide](../guide/strong-simulation.md).
-
-## References
+Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation
+and extends it with bounded [runtime Clifford frames](runtime-clifford-frame.md)
+for noisy $T$ regions, output-preserving
+[global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction),
+shared-trajectory execution, and
+[noncomputational leakage and loss models](noncomputational.md). See
+[Symbolic Sampling in Clifft](../updates/symbolic-sampling.md) for the v0.8
+architecture migration and
+[Acknowledgments and References](../acknowledgments.md) for the broader research
+and software contributions to Clifft.
 
 - Bradley A. Chase and Farrokh Labib, "Clifft: Fast Exact Simulation of
-  Near-Clifford Quantum Circuits," [arXiv:2604.27058](https://arxiv.org/abs/2604.27058),
-  2026.
+  Near-Clifford Quantum Circuits,"
+  [arXiv:2604.27058](https://arxiv.org/abs/2604.27058), 2026.
 - Wang Fang, Huazhe Lou, and Riling Li, "SymFT: Universal Fault-Tolerant
   Quantum Circuit Simulation via Symbolic Clifford-Pauli Frames and Stabilizer
-  Coordinates," [arXiv:2607.28600](https://arxiv.org/abs/2607.28600)
-  (quant-ph), 2026.
+  Coordinates," [arXiv:2607.28600](https://arxiv.org/abs/2607.28600), 2026.
+- Riling Li et al., "SOFT: A High-Performance Simulator for Universal
+  Fault-Tolerant Quantum Circuits,"
+  [arXiv:2512.23037](https://arxiv.org/abs/2512.23037), 2025.

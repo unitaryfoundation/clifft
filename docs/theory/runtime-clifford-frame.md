@@ -24,7 +24,7 @@ For user-facing options, defaults, and selection thresholds, see
 ## Bounded Frame State Model
 
 When a runtime Clifford frame is active after planned step $j$, the factored
-trajectory state from the [Theoretical Overview](overview.md#symbolic-clifford-coordinates)
+trajectory state from the [Theoretical Overview](overview.md#stabilizer-coordinates-and-active-width)
 gains an inner shot-dependent Clifford $R_j(s_{\le j})$ acting on a
 compiler-bounded subset of $r_j$ coordinates:
 

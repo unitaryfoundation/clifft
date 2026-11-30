@@ -152,7 +152,7 @@ random seed.
 
 See [Optimization Passes](../reference/passes.md#activewidthschedulepass) for
 options, result statistics, and search-budget limits, and the
-[theoretical overview](../theory/overview.md#hir-optimization)
+[theoretical overview](../theory/overview.md#circuit-optimization-and-width-reduction)
 for why ordering affects active width.
 
 ## Global reconstruction for sampling
