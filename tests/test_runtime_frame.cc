@@ -987,6 +987,34 @@ TEST_CASE("Leading commuting conditional Cliffords skip the frame map",
     REQUIRE_FALSE(uses_support(3));
     REQUIRE_FALSE(uses_support(4));
     REQUIRE_FALSE(uses_support(6));
+
+    // Two products of X lead, so both only add X words. Y0*Y1 commutes with
+    // them and leaves images of Z that are no longer Z times X factors, so
+    // the same two products after it take the general support kernel.
+    FrameProgram latched;
+    latched.num_qubits = 3;
+    latched.noise_probabilities = {0.3, 0.4, 0.2};
+    latched.steps = {rotate(0b011, 0, 0.5, {}, {0}),
+                     rotate(0b100, 0, 1.5, {}, {1}),
+                     rotate(0b011, 0b011, 0.5, {}, {2}),
+                     rotate(0b011, 0, 1.5, {}, {1}),
+                     rotate(0b100, 0, 0.5, {}, {0, 2}),
+                     measure(0b001, 0b010),
+                     measure(0b010, 0b001),
+                     measure(0b100, 0)};
+    check_frame_program(latched);
+    const sampling::ExecutablePlan latched_plan(build_frame_plan(latched));
+    const auto kernel = [&](size_t action) {
+        const std::string text = latched_plan.inspect_action(action);
+        const size_t at = text.find("kernel=");
+        REQUIRE(at != std::string::npos);
+        return text.substr(at + 7, text.find(' ', at) - at - 7);
+    };
+    REQUIRE(kernel(0) == "support_x");
+    REQUIRE(kernel(1) == "support_x");
+    REQUIRE(kernel(2) == "support");
+    REQUIRE(kernel(3) == "support");
+    REQUIRE(kernel(4) == "support");
 }
 
 TEST_CASE("Rotations about X products from the identity only add X words",

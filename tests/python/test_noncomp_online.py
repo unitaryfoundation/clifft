@@ -9,28 +9,37 @@ from utils_qiskit import qiskit_statevector, stim_to_qiskit_noiseless
 from clifft import noncomp
 
 
-@pytest.mark.parametrize("seed", range(12))
-def test_online_rotations_and_compaction_match_aer(seed):
+# A stride of 65 puts every qubit in its own word of the frame's rows.
+@pytest.mark.parametrize(
+    ("seed", "stride"), [(seed, 1) for seed in range(12)] + [(seed, 65) for seed in (3, 7, 11)]
+)
+def test_online_rotations_and_compaction_match_aer(seed, stride):
     rng = np.random.default_rng(seed + 713)
     n = 1 + seed % 4
-    lines = [f"H {q}" for q in range(n)] + [f"T {q}" for q in range(n)]
+    operations: list[tuple[str, tuple[int, ...]]] = [("H", (q,)) for q in range(n)]
+    operations += [("T", (q,)) for q in range(n)]
     for _ in range(30):
         if n > 1 and rng.random() < 0.4:
             a, b = rng.choice(n, 2, replace=False)
             name = rng.choice(["CX", "CY", "CZ", "R_XX", "R_YY", "R_ZZ"])
             args = f"({rng.uniform(-2, 2)})" if name.startswith("R_") else ""
-            lines.append(f"{name}{args} {a} {b}")
+            operations.append((f"{name}{args}", (a, b)))
         else:
             q = rng.integers(n)
             name = rng.choice(["H", "S", "S_DAG", "T", "T_DAG", "R_X", "R_Y", "R_Z"])
             args = f"({rng.uniform(-2, 2)})" if name.startswith("R_") else ""
-            lines.append(f"{name}{args} {q}")
-    text = "\n".join(lines)
-    expected = abs(qiskit_statevector(stim_to_qiskit_noiseless(text))) ** 2
+            operations.append((f"{name}{args}", (q,)))
+
+    def render(step: int) -> str:
+        return "\n".join(
+            f"{name} " + " ".join(str(step * q) for q in qubits) for name, qubits in operations
+        )
+
+    expected = abs(qiskit_statevector(stim_to_qiskit_noiseless(render(1)))) ** 2
     # Sequential measurements exercise removal of active coordinates in different orders.
     order = rng.permutation(n)
     result = noncomp.sample(
-        text + "\nM " + " ".join(map(str, order)),
+        render(stride) + "\nM " + " ".join(str(stride * q) for q in order),
         noncomp.Model(),
         shots=20000,
         seed=seed + 101,
@@ -76,6 +85,30 @@ def test_online_named_cliffords_match_stim(gate):
             max_active_width=0,
         )
         assert_joint_distribution(result.measurements, expected)
+
+
+@pytest.mark.parametrize(
+    "gate", [name for name in CLIFFORDS if stim.gate_data(name).is_two_qubit_gate]
+)
+def test_online_two_qubit_cliffords_cross_word_boundaries(gate):
+    """A gate on qubits 0 and 128 gives the distribution it gives on qubits 0 and 1."""
+
+    def circuit(other: int) -> str:
+        return f"H {other}\nH 0\nS 0\n{gate} 0 {other}\nCX {other} 0\nS {other}\nH 0 {other}"
+
+    reference = stim.TableauSimulator()
+    reference.do(stim.Circuit(circuit(1)))
+    expected = abs(reference.state_vector(endian="little").astype(np.complex128)) ** 2
+    expected /= expected.sum()
+    result = noncomp.sample(
+        circuit(128) + "\nM 0 128",
+        noncomp.Model(),
+        shots=4096,
+        seed=53,
+        execution="online",
+        max_active_width=0,
+    )
+    assert_joint_distribution(result.measurements, expected)
 
 
 @pytest.mark.parametrize("n", [63, 64, 65, 129])
