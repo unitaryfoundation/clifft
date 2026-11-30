@@ -1921,6 +1921,34 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
         REQUIRE(peak_groups > 1);
         REQUIRE(peak_groups <= 4);
     }
+    SECTION("turns about one Pauli with Z factors in a run") {
+        // Three quarter turns about Y0 under different noise bits. A shot
+        // that fires all three is left with one turn and the Pauli Y0, which
+        // negates the image of X0 as well as that of Z0: it reads X0 as one,
+        // where a shot that fires a single turn reads zero.
+        FrameProgram thrice;
+        thrice.num_qubits = 2;
+        thrice.noise_probabilities = {0.3, 0.4, 0.5};
+        thrice.steps = {rotate(0b01, 0b01, 0.5, {}, {0}), rotate(0b01, 0b01, 0.5, {}, {1}),
+                        rotate(0b01, 0b01, 0.5, {}, {2}), measure(0b01, 0), measure(0, 0b01)};
+        check(thrice);
+        // X0*X1 and Y0*Y1 commute, so the frame fixes all four turns. The
+        // second turn about X0*X1 follows a Pauli with Z factors and joins the
+        // first, which the X-only kernel applies before the turn about Y0*Y1.
+        for (bool y_first : {true, false}) {
+            FrameProgram program;
+            program.num_qubits = 2;
+            program.noise_probabilities = {0.3, 0.4, 0.5, 0.35};
+            program.steps = {rotate(0b11, 0, 0.5, {}, {0}), rotate(0b11, 0b11, 0.5, {}, {1}),
+                             rotate(0b11, 0b11, 0.5, {}, {2}), rotate(0b11, 0, 1.5, {}, {3})};
+            for (uint64_t qubit : {uint64_t{0b01}, uint64_t{0b10}}) {
+                program.steps.push_back(measure(y_first ? qubit : 0, qubit));
+                program.steps.push_back(measure(y_first ? 0 : qubit, qubit));
+            }
+            check(program);
+        }
+        REQUIRE(peak_groups > 1);
+    }
     SECTION("releasing a stabilizer on two coordinates") {
         // Coordinate b is the frame's last, and the stabilizer on a and b is
         // released with either as pivot, which leaves the other in place a.

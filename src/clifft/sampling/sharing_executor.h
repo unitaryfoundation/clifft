@@ -60,7 +60,7 @@ class SharingKey;
 // Largest lane capacity, up to kMaxAutoSharedBatchShots, that one worker can
 // run within max_worker_state_bytes when every lane keeps its own state and
 // within the classical buffer bound. Zero when the budget cannot hold a state.
-// A frame plan is sized for the width where its frame begins.
+// A frame plan is sized for its width bound, which its shots may not reach.
 [[nodiscard]] uint32_t max_safe_shared_capacity(
     const ExecutablePlan& plan, const PreparedBatchNoise& noise, const SharingKey* key,
     uint64_t max_worker_state_bytes,
