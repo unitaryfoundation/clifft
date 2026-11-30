@@ -32,7 +32,6 @@ MAX_MANIFEST_BYTES = 16 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
 MAX_BENCHMARK_FILES = 100
 MAX_BENCHMARK_ROWS = 100
-BENCHMARK_SOURCE = Path(__file__).resolve().parents[2] / "benchmarks" / "clifft_benchmarks.cc"
 
 # Optional labels; benchmark registration determines which workloads run.
 DISPLAY_NAMES = {
@@ -328,42 +327,6 @@ def _append_micro(summary: str, count: int) -> str:
     )
 
 
-def _benchmark_source_links(head_sha: str) -> dict[str, str]:
-    server = os.environ.get("GITHUB_SERVER_URL")
-    repository = os.environ.get("GITHUB_REPOSITORY")
-    if not server or not repository or not BENCHMARK_SOURCE.is_file():
-        return {}
-
-    lines = BENCHMARK_SOURCE.read_text().splitlines()
-    function_lines = {}
-    function_pattern = re.compile(r"^void ([a-z0-9_]+)\(benchmark::State& state(?:, [^)]*)?\) \{$")
-    for index, line in enumerate(lines):
-        match = function_pattern.match(line)
-        if not match:
-            continue
-        source_line = index + 1
-        comment_index = index - 1
-        while comment_index >= 0 and lines[comment_index].startswith("//"):
-            source_line = comment_index + 1
-            comment_index -= 1
-        function_lines[match.group(1)] = source_line
-
-    registration_pattern = re.compile(
-        r'^BENCHMARK(?:_CAPTURE)?\(([a-z0-9_]+)(?:, [^)]*)?\)->Name\("([^"]+)"\);$'
-    )
-    links = {}
-    for line in lines:
-        match = registration_pattern.match(line)
-        if not match or match.group(1) not in function_lines:
-            continue
-        function, benchmark_name = match.groups()
-        links[benchmark_name] = (
-            f"{server.rstrip('/')}/{repository}/blob/{head_sha}/"
-            f"benchmarks/clifft_benchmarks.cc#L{function_lines[function]}"
-        )
-    return links
-
-
 def _environment_value(override: str | None, kind: str) -> str:
     if override:
         return override
@@ -475,11 +438,8 @@ def render_report(
             "|---|---:|---:|---:|---|",
         ]
     )
-    source_links = _benchmark_source_links(benchmark_sha or head_sha)
     for comparison in comparisons:
         name = DISPLAY_NAMES.get(comparison.name, comparison.name).replace("|", "\\|")
-        if comparison.name in source_links:
-            name = f"[{name}]({source_links[comparison.name]})"
         lines.append(
             f"| {name} | {format_duration(comparison.base_ns)} | "
             f"{format_duration(comparison.head_ns)} | "
