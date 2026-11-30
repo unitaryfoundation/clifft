@@ -1181,6 +1181,9 @@ class FrameRegions {
     // Clifford correction, and conditional Cliffords, and returns the pending
     // rotations that consumed, in order. None leaves the plan unchanged.
     std::vector<size_t> lower_region() {
+        // A region starts with every known stabilizer settled, and no
+        // measurement adds one while it is held back.
+        assert(known_.empty());
         const uint32_t n = hir_.num_qubits;
         // Coordinates below first_dormant hold the active state before a frame
         // starts and the frame afterwards. The rest are dormant |0>.
@@ -1207,6 +1210,9 @@ class FrameRegions {
             signed_axes.push_back(coordinates_.to_initial(axis));
             axis.set_sign(axis.sign() ^ reference_sign(rotation));
             rotations.push_back({std::move(axis), rotation.half_turns < 0});
+        }
+        if (rotations.empty()) {
+            return {};
         }
         // The reference state is stabilized by Z on each dormant coordinate
         // and by nothing known on the others.
@@ -1283,9 +1289,6 @@ class FrameRegions {
                 continue;
             }
             const Pauli axis = coordinates_.to_current(phase.axis);
-            // The correction is a gate, so it changes any known stabilizer
-            // that anticommutes with one of its rotations.
-            disturb(axis);
             if (phase.clifford == 4) {
                 correction.prepend_pauli(axis.view());
             } else {
@@ -1376,7 +1379,6 @@ class FrameRegions {
                 symbolic_frame_.apply(coordinates_.to_initial(turn.body), condition);
                 continue;
             }
-            disturb(turn.body);
             std::vector<uint32_t> lines;
             if (plan_.source_map.has_value()) {
                 for (size_t i : turn.rotations) {

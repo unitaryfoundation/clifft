@@ -374,11 +374,8 @@ class OnlineFrame {
         const uint32_t image = 2 * n + kBodyRow;
         const uint32_t conjugate = 2 * n + kScratchRow;
         std::fill_n(x_words(image), size_t{2} * words_, uint64_t{0});
-        phases_[image] = 0;
-        unsigned y_count = 0;
         bool diagonal = true;
         for (uint32_t w = 0; w < words_; ++w) {
-            y_count += static_cast<unsigned>(std::popcount(x.words[w] & z.words[w]));
             diagonal = diagonal && x.words[w] == 0;
             for (uint64_t bits = x.words[w] | z.words[w]; bits != 0; bits &= bits - 1) {
                 const uint32_t q = 64 * w + static_cast<uint32_t>(std::countr_zero(bits));
@@ -388,7 +385,6 @@ class OnlineFrame {
                     multiply(image, n + q);
             }
         }
-        add_phase(image, y_count & 3U);
         copy_row(conjugate, diagonal ? pivot : n + pivot);
         // The generators the plan multiplied by the pivot's conjugate.
         for (uint32_t w = 0; w < words_; ++w) {
