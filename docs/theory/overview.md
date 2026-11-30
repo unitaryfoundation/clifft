@@ -123,16 +123,20 @@ of amplitudes in $|\phi_j\rangle_{A_j}$.
 ### How Operations Change Active Width
 
 During compilation, Clifft decomposes each pulled-back Pauli operator into its
-active and dormant coordinate components ([Fang, Lou, and Li, 2026](https://arxiv.org/abs/2607.28600))
-and resolves how the coordinate partition evolves:
+active and dormant coordinate components ([Fang, Lou, and Li, 2026](https://arxiv.org/abs/2607.28600)).
+First, check whether the operator has $X$ or $Y$ support on any dormant
+coordinate (anticommuting with its $|0\rangle$ stabilizer): if so, a
+non-Clifford rotation promotes one coordinate and a Pauli measurement draws a
+uniformly random bit. Otherwise, the dormant component acts diagonally on
+$|0\rangle$ and only the active component determines the state update:
 
 | Operation in stabilizer coordinates | Physical example | Effect on trajectory state | Active width |
 |---|---|---|---|
-| **Rotation on active coordinates** | $Z$ or $X$ rotation supported only on $A_j$ | Updates the $2^k$ active statevector directly | $k \to k$ |
-| **Rotation touching a dormant coordinate** | Non-Clifford $R_X(\pi/4)$ on a dormant $\lvert 0\rangle$ coordinate | Aligns one dormant coordinate with the axis, promotes it into $A_j$, then rotates | $k \to k + 1$ |
-| **Measurement touching active coordinates** | $Z$ measurement coupled to $A_j$ | Samples Born probabilities, projects and normalizes $\lvert\phi_j\rangle$, and returns one coordinate to $\lvert 0\rangle$ | $k \to k - 1$ |
-| **Random dormant measurement** | $X$ measurement on a dormant $\lvert 0\rangle$ coordinate | Draws an unbiased bit, updates the stabilizer coordinate, and records a symbolic Pauli correction | $k \to k$ |
-| **Deterministic dormant measurement** | $Z$ measurement on a dormant $\lvert 0\rangle$ coordinate | Evaluates the outcome bit directly from its Boolean parity $\ell(s)$ | $k \to k$ |
+| **Rotation commuting with dormant stabilizers** | $Z$ or $X$ rotation supported on $A_j$ (plus optional $Z$ on $D_j$) | Updates the $2^k$ active statevector directly (or global phase if $A_j$ support is trivial) | $k \to k$ |
+| **Rotation with dormant $X$ or $Y$ support** | Non-Clifford $R_X(\pi/4)$ on a dormant $\lvert 0\rangle$ coordinate | Aligns one dormant coordinate with the axis, promotes it into $A_j$, then rotates | $k \to k + 1$ |
+| **Active measurement (no dormant $X$ or $Y$)** | $Z$ measurement supported on $A_j$ | Samples Born probabilities, projects and normalizes $\lvert\phi_j\rangle$, and returns one coordinate to $\lvert 0\rangle$ | $k \to k - 1$ |
+| **Measurement with dormant $X$ or $Y$ support** | $X$ measurement on a dormant $\lvert 0\rangle$ coordinate | Draws an unbiased bit, updates the stabilizer coordinate, and records a symbolic Pauli correction | $k \to k$ |
+| **Deterministic dormant measurement** | $Z$ measurement supported only on $D_j$ | Evaluates the outcome bit directly from its Boolean parity $\ell(s)$ | $k \to k$ |
 
 The active statevector is the only state component with exponential size. If
 $k_{\max}$ is the peak active width reached across the circuit, amplitude and
@@ -143,13 +147,14 @@ hundreds of physical qubits.
 
 ## Bounded Runtime Clifford Frames
 
-A static coordinate map $C_j$ suffices whenever shots differ only by Pauli
-operators. That changes when noise or random measurement outcomes flip the sign
-of a $T$ gate. Because $T^\dagger = S^\dagger T$, a sign flip changes the
-trajectory by a **Clifford** phase gate rather than a Pauli. Under a single
-static $C_j$, every rotation whose sign varies across shots must promote a
-dormant coordinate into the dense statevector, even when those rotations cancel
-in the noiseless circuit.
+In a static plan, all shots share the same Clifford coordinate map $C_j$ while
+carrying their own Pauli parities and active amplitudes. That changes when noise
+or random measurement outcomes flip the sign of a $T$ gate. Because
+$T^\dagger = S^\dagger T$, a sign flip changes the trajectory by a **Clifford**
+phase gate rather than a Pauli. Under a single static $C_j$, static rewrites
+cannot cancel or merge a rotation whose sign varies across shots, so wide noisy
+$T$ regions retain uncancelled rotations that promote dormant coordinates into
+the dense statevector even when the noiseless circuit cancels them.
 
 Compiling with a [runtime Clifford frame](runtime-clifford-frame.md) isolates
 the $r_j$ coordinates where trajectories diverge by Cliffords and introduces a
@@ -200,13 +205,13 @@ operation past Pauli noise updates its Boolean sign parity from its original
 circuit position, preserving the exact outcome distribution for every noise
 realization.
 
-When a [runtime Clifford frame](runtime-clifford-frame.md) is enabled, frame
-planning runs before measurement-reordering passes so squeezing does not split
-commuting $T$ regions before their fixed-sign core is reduced. When a caller
-needs only classical measurement records, detectors, observables, or
-postselection statistics, global reconstruction also runs independently and
-replaces the static or runtime-frame plan whenever its rewritten circuit
-achieves a small enough active width. See
+A [runtime Clifford frame](runtime-clifford-frame.md) plan is built directly
+from the traced circuit without running the HIR pass pipeline, because moving
+measurements earlier splits the commuting $T$ regions whose fixed-sign cores it
+reduces. When a caller needs only classical measurement records, detectors,
+observables, or postselection statistics, global reconstruction still runs
+independently and replaces the static or runtime-frame plan whenever its
+rewritten circuit achieves a small enough active width. See
 [Optimization for Simulation](stabilizer-optimization.md) and
 [Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options).
 
@@ -260,11 +265,12 @@ stabilizer-coordinate planning, and direct multi-coordinate kernels without
 runtime localization.
 
 Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation
-and extends it with bounded [runtime Clifford frames](runtime-clifford-frame.md)
-for noisy $T$ regions, output-preserving
-[global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction),
-shared-trajectory execution, and
-[noncomputational leakage and loss models](noncomputational.md). See
+and adds bounded [runtime Clifford frames](runtime-clifford-frame.md) for noisy
+$T$ regions and [noncomputational leakage and loss models](noncomputational.md).
+Its output-preserving
+[global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction)
+and shared-trajectory execution were informed by
+[Tsim](https://arxiv.org/abs/2604.01059). See
 [Symbolic Sampling in Clifft](../updates/symbolic-sampling.md) for the v0.8
 architecture migration and
 [Acknowledgments and References](../acknowledgments.md) for the broader research
@@ -276,6 +282,9 @@ and software contributions to Clifft.
 - Wang Fang, Huazhe Lou, and Riling Li, "SymFT: Universal Fault-Tolerant
   Quantum Circuit Simulation via Symbolic Clifford-Pauli Frames and Stabilizer
   Coordinates," [arXiv:2607.28600](https://arxiv.org/abs/2607.28600), 2026.
+- Rafael Haenel, Xiuzhe Luo, and Chen Zhao, "Tsim: Fast Universal Simulator for
+  Quantum Error Correction,"
+  [arXiv:2604.01059](https://arxiv.org/abs/2604.01059), 2026.
 - Riling Li et al., "SOFT: A High-Performance Simulator for Universal
   Fault-Tolerant Quantum Circuits,"
   [arXiv:2512.23037](https://arxiv.org/abs/2512.23037), 2025.

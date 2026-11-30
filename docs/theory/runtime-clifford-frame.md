@@ -1,13 +1,14 @@
 # Runtime Clifford Frames
 
-In Clifft's default compiled path, the Clifford coordinate map $C_j$ is fixed at
-compile time and shots differ only through the symbolic Pauli frame
-$P_j(s_{\le j})$. That changes when noise or random measurement outcomes flip
-the sign of a $T$ gate: because $T^\dagger = S^\dagger T$, trajectories diverge
-by **Clifford** operations rather than Paulis. Under a frozen coordinate map,
-every rotation with a shot-dependent sign must promote a dormant coordinate into
-the dense statevector, even when those rotations cancel in the noiseless
-circuit.
+In Clifft's default static plan, all shots share the same Clifford coordinate
+map $C_j$ while carrying their own symbolic Pauli parities and active
+amplitudes. That changes when noise or random measurement outcomes flip the sign
+of a $T$ gate: because $T^\dagger = S^\dagger T$, trajectories diverge by
+**Clifford** operations rather than Paulis. Under a single static $C_j$, static
+rewrites cannot cancel or merge a rotation whose sign varies between shots, so
+wide noisy $T$ regions retain uncancelled rotations that promote dormant
+coordinates into the dense statevector even when the noiseless circuit cancels
+them.
 
 A **runtime Clifford frame** resolves that bottleneck without evolving an
 $n$-qubit tableau. Compilation isolates the $r$ coordinates where trajectories
@@ -116,23 +117,23 @@ statically.
 
 ## Limitations and Tradeoffs
 
-- **$T$-family rotations only (third level of the Clifford hierarchy):**
-  Doubling the $\pi/8$ exponent yields a Clifford $\pi/4$ rotation. Flipping the
-  sign of a generic continuous rotation $\exp(-i\theta P / 2)$ leaves
-  $\exp(+i\theta f P)$, which is non-Clifford and cannot be absorbed into a
-  stabilizer tableau.
-- **Clean entry vs. stacked non-commuting $T$ layers:** Phase-polynomial
-  reduction requires incoming trajectories on the region's coordinates to differ
-  by at most Paulis. Operations overlapping coordinates that still carry live
+- **$T$-family rotations only:** Doubling the $\pi/8$ exponent yields a Clifford
+  $\pi/4$ rotation. Flipping the sign of a generic continuous rotation
+  $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which is non-Clifford and
+  cannot be absorbed into a stabilizer tableau.
+- **Later rotations on live frame coordinates:** Phase-polynomial reduction
+  requires incoming trajectories on the region's coordinates to differ by at
+  most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **Pass ordering and upper-bound width:** Frame planning runs before
-  measurement-reordering HIR passes so squeezing does not break up commuting $T$
-  regions, and circuits with transition instruments or expectation-value probes
-  keep their static plan. Once a frame starts, active width $k_j(s)$ varies by
-  shot, so `peak_active_width` reports a cross-shot upper bound (with the scalar
-  executor growing its coefficient buffer lazily only if a shot promotes that
-  far).
+- **No HIR passes, instruments, or `EXP_VAL`:** Frame plans are built directly
+  from the traced circuit without the HIR pass pipeline (moving measurements
+  earlier splits commuting $T$ regions), and circuits with transition
+  instruments or expectation-value probes keep their static plan.
+- **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
+  varies by shot, so `peak_active_width` reports a cross-shot upper bound (with
+  the scalar executor growing its coefficient buffer lazily only if a shot
+  promotes that far).
 - **Tableau overhead vs. dense-state savings:** Updating a $2r$-row tableau
   costs $O(r^2)$ bit operations per frame action. On narrow circuits, that
   overhead exceeds the cost of updating a small dense vector; on wide noisy $T$

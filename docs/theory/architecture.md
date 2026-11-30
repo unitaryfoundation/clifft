@@ -70,7 +70,7 @@ per action.
     Static compiled executors and their kernels do not evolve tableaus,
     localize Paulis, analyze commutation, choose coordinates, or discover
     symbolic dependencies; those decisions belong to compilation and executable
-    preparation. Runtime Clifford frames are isolated to two explicit modes: a
+    preparation. Runtime tableau evolution is limited to two opt-in modes: a
     compiler-bounded [runtime Clifford frame](runtime-clifford-frame.md) on $r$
     selected coordinates (with per-action work independent of total qubit count
     $n$), and `clifft.noncomp`

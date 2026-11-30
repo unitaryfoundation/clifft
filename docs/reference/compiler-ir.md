@@ -48,12 +48,12 @@ The planner compiles optimized HIR into a target-independent `SamplingPlan`: a
 fixed sequence of semantic actions in which static Cliffords have been absorbed
 and every stochastic event appears as a Boolean **symbol**. Plans compiled with
 a [runtime Clifford frame](../theory/runtime-clifford-frame.md) also emit frame
-actions (`CONDITIONAL_CLIFFORD`, `ROTATE_FRAME`, `MEASURE_FRAME`,
-`RETIRE_FRAME`, `RELEASE_FRAME`) over a bounded subset of coordinates. The
-Playground's Sampling Plan panel displays this representation. Before repeated
-sampling, Clifft prepares a target-specific `ExecutablePlan` containing the
-compact descriptors, dependency tables, fused actions, and kernel selections
-consumed by the executor.
+actions over a bounded subset of coordinates (listed under
+[Semantic action types](#semantic-action-types) below). The Playground's
+Sampling Plan panel displays this representation. Before repeated sampling,
+Clifft prepares a target-specific `ExecutablePlan` containing the compact
+descriptors, dependency tables, fused actions, and kernel selections consumed by
+the executor.
 
 See [Software Architecture](../theory/architecture.md) for the responsibilities
 of HIR, `SamplingPlan`, `ExecutablePlan`, and the executor.

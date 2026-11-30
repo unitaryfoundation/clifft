@@ -290,12 +290,12 @@ def draw_symbolic_factorization(pal: Palette, output_dir: Path, preview_dir: Pat
     box_h = (y0 + 0.26) - box_y
 
     # Pulled-back rotation
-    _rounded_box(ax, 6.00, box_y, 1.56, box_h, facecolor=pal.blue_fill, edgecolor=pal.blue_stroke)
+    _rounded_box(ax, 5.96, box_y, 1.62, box_h, facecolor=pal.blue_fill, edgecolor=pal.blue_stroke)
     ax.text(
-        6.78,
+        6.77,
         1.29,
         r"$R_{X_0 Z_1}\!\left((-1)^{\ell_1(s)}\theta\right)$",
-        fontsize=9.6,
+        fontsize=10.5,
         color=pal.fg,
         ha="center",
         va="center",
@@ -304,13 +304,13 @@ def draw_symbolic_factorization(pal: Palette, output_dir: Path, preview_dir: Pat
 
     # Pulled-back measurement projector
     _rounded_box(
-        ax, 7.68, box_y, 1.46, box_h, facecolor=pal.purple_fill, edgecolor=pal.purple_stroke
+        ax, 7.68, box_y, 1.48, box_h, facecolor=pal.purple_fill, edgecolor=pal.purple_stroke
     )
     ax.text(
-        8.41,
+        8.42,
         1.29,
         r"$\Pi_{Z_0 X_1,\, m \oplus \ell_2(s)}$",
-        fontsize=9.8,
+        fontsize=10.6,
         color=pal.fg,
         ha="center",
         va="center",
@@ -424,7 +424,7 @@ def draw_coordinate_partition(pal: Palette, output_dir: Path, preview_dir: Path 
     ax.text(
         0.20,
         r1_y + 0.19,
-        "Shots differ only by Paulis ($r = 0$)",
+        "Fixed Clifford map ($r = 0$)",
         fontsize=8.8,
         color=pal.muted,
         ha="left",
@@ -502,7 +502,7 @@ def draw_coordinate_partition(pal: Palette, output_dir: Path, preview_dir: Path 
     r2_h = 0.74
     ax.text(
         0.20,
-        r2_y + 0.67,
+        r2_y + 0.56,
         "Runtime Clifford frame",
         fontsize=10.8,
         fontweight="bold",
@@ -512,18 +512,9 @@ def draw_coordinate_partition(pal: Palette, output_dir: Path, preview_dir: Path 
     )
     ax.text(
         0.20,
-        r2_y + 0.36,
-        "Shots differ by Cliffords",
-        fontsize=8.8,
-        color=pal.muted,
-        ha="left",
-        va="center",
-    )
-    ax.text(
-        0.20,
-        r2_y + 0.12,
-        r"($0 \leq k_j(s) \leq r_j \leq n$)",
-        fontsize=8.8,
+        r2_y + 0.25,
+        r"Bounded frame ($0 \leq k_j(s) \leq r_j \leq n$)",
+        fontsize=8.7,
         color=pal.muted,
         ha="left",
         va="center",
