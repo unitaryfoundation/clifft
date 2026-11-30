@@ -1242,26 +1242,70 @@ TEST_CASE("Fixed-fault sampling on a frame plan follows the static plan",
     }
 }
 
+// Rotations that promote three coordinates one at a time, each with a noise
+// bit in its sign, so a shot that starts without storage grows it three times.
+FrameProgram growing_frame_program(std::vector<double> noise_probabilities) {
+    FrameProgram program;
+    program.num_qubits = 3;
+    program.noise_probabilities = std::move(noise_probabilities);
+    program.steps = {rotate(0b001, 0, 0.137, {}, {0}),
+                     rotate(0b010, 0, 0.3, {}, {1}),
+                     rotate(0b110, 0b001, 0.25, {}, {2}),
+                     measure(0b011, 0b100),
+                     rotate(0b100, 0, 0.21, {}, {3}),
+                     measure(0b100, 0b100),
+                     rotate(0b001, 0b010, 0.137, {}, {0, 1}),
+                     measure(0, 0b001),
+                     measure(0b010, 0)};
+    return program;
+}
+
+TEST_CASE("Growing coefficient storage does not change a frame shot with external inputs",
+          "[runtime_frame][sampling]") {
+    // The driver of a fixed leakage or loss program chooses the noise bits of
+    // a shot and hands them to the executor. A shot that outgrows its storage
+    // runs again and has to read the same bits.
+    const SamplingPlan lazy = build_frame_plan(growing_frame_program(std::vector<double>(4, 0.2)));
+    const sampling::ExecutablePlan lazy_executable(lazy);
+    const sampling::ExecutablePlan eager_executable(with_storage_from_the_start(lazy, 3));
+    REQUIRE(lazy_executable.initial_capacity_width() == 0);
+    REQUIRE(eager_executable.initial_capacity_width() == 3);
+    REQUIRE(lazy_executable.num_presampled_symbols() == 4);
+    REQUIRE(lazy_executable.num_readout_noise_sites() == 0);
+
+    bool saw_one = false;
+    bool noise_changed_a_record = false;
+    for (uint8_t bits = 0; bits < 16; ++bits) {
+        const std::array<uint8_t, 4> noise{
+            static_cast<uint8_t>(bits & 1), static_cast<uint8_t>((bits >> 1) & 1),
+            static_cast<uint8_t>((bits >> 2) & 1), static_cast<uint8_t>((bits >> 3) & 1)};
+        for (uint64_t seed = 0; seed < 8; ++seed) {
+            CAPTURE(int{bits}, seed);
+            // New executors, so the first one grows its storage in this shot.
+            sampling::Executor grown(lazy_executable, seed);
+            sampling::Executor eager(eager_executable, seed);
+            sampling::Executor quiet(eager_executable, seed);
+            grown.run_frame_shot(noise, {});
+            eager.run_frame_shot(noise, {});
+            quiet.run_frame_shot(std::array<uint8_t, 4>{}, {});
+            REQUIRE(std::ranges::equal(grown.visible_records(), eager.visible_records()));
+            saw_one |= std::ranges::count(grown.visible_records(), uint8_t{1}) != 0;
+            noise_changed_a_record |=
+                !std::ranges::equal(eager.visible_records(), quiet.visible_records());
+        }
+    }
+    REQUIRE(saw_one);
+    REQUIRE(noise_changed_a_record);
+}
+
 TEST_CASE("Growing coefficient storage does not change a seeded fixed-fault frame shot",
           "[runtime_frame][sampling]") {
-    // Every rotation sign reads a noise bit, so the faults a shot selects
-    // decide which promotions it needs. Equal probabilities select sites from
-    // a shuffled pool and unequal ones from a table.
+    // The faults a shot selects decide its rotation signs. Equal
+    // probabilities select sites from a shuffled pool and unequal ones from a
+    // table.
     for (const std::vector<double>& probabilities :
          {std::vector<double>(4, 0.2), std::vector<double>{0.2, 0.3, 0.1, 0.25}}) {
-        FrameProgram program;
-        program.num_qubits = 3;
-        program.noise_probabilities = probabilities;
-        program.steps = {rotate(0b001, 0, 0.137, {}, {0}),
-                         rotate(0b010, 0, 0.3, {}, {1}),
-                         rotate(0b110, 0b001, 0.25, {}, {2}),
-                         measure(0b011, 0b100),
-                         rotate(0b100, 0, 0.21, {}, {3}),
-                         measure(0b100, 0b100),
-                         rotate(0b001, 0b010, 0.137, {}, {0, 1}),
-                         measure(0, 0b001),
-                         measure(0b010, 0)};
-        const SamplingPlan lazy = build_frame_plan(program);
+        const SamplingPlan lazy = build_frame_plan(growing_frame_program(probabilities));
         const sampling::ExecutablePlan lazy_executable(lazy);
         const sampling::ExecutablePlan eager_executable(with_storage_from_the_start(lazy, 3));
         REQUIRE(lazy_executable.initial_capacity_width() == 0);
