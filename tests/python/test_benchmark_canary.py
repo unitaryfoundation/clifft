@@ -33,9 +33,10 @@ BENCHMARK_SHA = "4" * 40
 
 
 def _registered_workloads() -> list[str]:
+    benchmark_dir = Path(__file__).parents[2] / "benchmarks" / "cpu"
     return [
         name
-        for path in benchmark_canary._benchmark_source_files()
+        for path in sorted(benchmark_dir.glob("*.cc"))
         for name in re.findall(r'->Name\("([^"]+)"\)', path.read_text())
     ]
 
@@ -241,110 +242,6 @@ def test_inconclusive_summary_retains_improvements() -> None:
     assert "**No confirmed regressions detected.**" in summary
     assert "1 benchmark showed an improvement of at least 5%." in summary
     assert "1 benchmark comparison was inconclusive." in summary
-
-
-@pytest.mark.parametrize(
-    ("name", "label", "rel_path", "rationale"),
-    [
-        (
-            "squeeze_parallel_t_8192",
-            "Squeeze 8192 T gates",
-            "benchmarks/cpu/optimizer.cc",
-            "// Expansion-only suffixes",
-        ),
-        (
-            "phase_measurement_barriers_4096",
-            "Phase pass, 4,096 measurement barriers",
-            "benchmarks/cpu/optimizer.cc",
-            "// Unsupported observers",
-        ),
-        (
-            "phase_clifford_regions_4096",
-            "Phase pass, 4,096 Clifford regions",
-            "benchmarks/cpu/optimizer.cc",
-            "// Repeated Clifford extraction",
-        ),
-        (
-            "phase_rank_limited_region_32000",
-            "Phase pass, 32,000 rank-limited rotations",
-            "benchmarks/cpu/optimizer.cc",
-            "// Forty independent axes",
-        ),
-        (
-            "phase_postselection_4096",
-            "Phase pass, 4,096 postselected lookahead regions",
-            "benchmarks/cpu/optimizer.cc",
-            "// Postselection lookahead must stop",
-        ),
-        (
-            "sample_native_surface_d7_packed_syndromes_65536_shots",
-            "sample_native_surface_d7_packed_syndromes_65536_shots",
-            "benchmarks/cpu/sampling.cc",
-            "// Width-zero calls spend their time",
-        ),
-        (
-            "sample_shared_cultivation_d3_compact_grouped_65536_shots",
-            "sample_shared_cultivation_d3_compact_grouped_65536_shots",
-            "benchmarks/cpu/sampling.cc",
-            "// Pinned shared-execution configurations",
-        ),
-        (
-            "external_inputs_surface_d7_scalar_256_shots",
-            "external_inputs_surface_d7_scalar_256_shots",
-            "benchmarks/cpu/noncomp.cc",
-            "// Isolate reusable quantum execution",
-        ),
-    ],
-)
-def test_report_links_workload_name_to_source_rationale(
-    monkeypatch: pytest.MonkeyPatch, name: str, label: str, rel_path: str, rationale: str
-) -> None:
-    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.example")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "unitaryfoundation/clifft")
-    source_lines_by_path = {
-        path.relative_to(benchmark_canary.REPO_ROOT).as_posix(): path.read_text().splitlines()
-        for path in benchmark_canary._benchmark_source_files()
-    }
-    rationale_line = next(
-        index
-        for index, line in enumerate(source_lines_by_path[rel_path], start=1)
-        if line.startswith(rationale)
-    )
-    source_links = benchmark_canary._benchmark_source_links("abcdef0")
-    assert set(_registered_workloads()) == set(source_links.keys())
-    assert benchmark_canary.DISPLAY_NAMES.keys() <= source_links.keys()
-    prefix = "https://github.example/unitaryfoundation/clifft/blob/abcdef0/"
-    for source_link in source_links.values():
-        assert source_link.startswith(prefix)
-        linked_rel_path, line_str = source_link.removeprefix(prefix).rsplit("#L", 1)
-        assert source_lines_by_path[linked_rel_path][int(line_str) - 1].startswith("//")
-    comparison = benchmark_canary.Comparison(
-        name=name,
-        base_ns=100.0,
-        head_ns=100.0,
-        change=0.0,
-        first_change=0.0,
-        second_change=0.0,
-        max_relative_stddev=0.0,
-    )
-
-    report = benchmark_canary.render_report(
-        [comparison],
-        base_label="main",
-        base_sha="1234567",
-        head_sha="abcdef0",
-        repetitions=3,
-        min_time=0.5,
-        warmup_time=0.2,
-        added=[],
-        removed=[],
-        cpu="CPU",
-        compiler="compiler",
-    )
-
-    expected_link = f"{prefix}{rel_path}#L{rationale_line}"
-    assert "<summary>View 1 benchmark result</summary>" in report
-    assert f"| [{label}]({expected_link}) |" in report
 
 
 def test_failure_report_uses_succinct_heading() -> None:
@@ -564,12 +461,8 @@ def test_parser_combines_one_benchmark_per_file(tmp_path: Path) -> None:
     assert set(benchmark_canary.parse_google_benchmarks(directory)) == {"one", "two"}
 
 
-def test_fork_report_validates_evidence_and_uses_base_workloads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_fork_report_validates_evidence_and_uses_base_workloads(tmp_path: Path) -> None:
     evidence = _write_fork_evidence(tmp_path / "evidence")
-    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.example")
-    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
 
     report = benchmark_canary.render_fork_report(
         evidence,
@@ -589,10 +482,6 @@ def test_fork_report_validates_evidence_and_uses_base_workloads(
         f"**Possible regression detected:** {workload_count} of {workload_count} "
         "benchmarks were at least 10% slower." in report
     )
-    for filename in ("optimizer.cc", "sampling.cc", "noncomp.cc"):
-        assert f"/{REPOSITORY}/blob/{BENCHMARK_SHA}/benchmarks/cpu/{filename}#L" in report
-    assert f"/blob/{BASE_SHA}/" not in report
-    assert f"/blob/{HEAD_SHA}/" not in report
     assert "Runner CPU: ` Example CPU `" in report
     assert "Workloads and fixtures come from the base revision for fork isolation." in report
     assert "[View workflow run](https://github.example/run/456)" in report
@@ -601,7 +490,7 @@ def test_fork_report_validates_evidence_and_uses_base_workloads(
         "Phase pass, 4,096 Clifford regions",
         "Phase pass, 32,000 rank-limited rotations",
     ):
-        assert f"| [{label}](" in report
+        assert f"| {label} |" in report
 
 
 def test_fork_report_rejects_invalid_benchmark_revision(tmp_path: Path) -> None:

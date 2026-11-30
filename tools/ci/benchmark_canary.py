@@ -32,8 +32,6 @@ MAX_MANIFEST_BYTES = 16 * 1024
 MAX_RESULT_BYTES = 1024 * 1024
 MAX_BENCHMARK_FILES = 100
 MAX_BENCHMARK_ROWS = 100
-REPO_ROOT = Path(__file__).resolve().parents[2]
-BENCHMARK_SOURCE_DIR = REPO_ROOT / "benchmarks" / "cpu"
 
 # Optional labels; benchmark registration determines which workloads run.
 DISPLAY_NAMES = {
@@ -329,52 +327,6 @@ def _append_micro(summary: str, count: int) -> str:
     )
 
 
-def _benchmark_source_files() -> list[Path]:
-    if not BENCHMARK_SOURCE_DIR.is_dir():
-        return []
-    return sorted(BENCHMARK_SOURCE_DIR.glob("*.cc"))
-
-
-def _benchmark_source_links(head_sha: str) -> dict[str, str]:
-    server = os.environ.get("GITHUB_SERVER_URL")
-    repository = os.environ.get("GITHUB_REPOSITORY")
-    source_files = _benchmark_source_files()
-    if not server or not repository or not source_files:
-        return {}
-
-    function_pattern = re.compile(r"^void ([a-z0-9_]+)\(benchmark::State& state(?:[,)])")
-    registration_pattern = re.compile(
-        r'\bBENCHMARK(?:_CAPTURE)?\(\s*([a-z0-9_]+)(?:<[^>]+>)?\b[^;]*?->Name\("([^"]+)"\);',
-        re.DOTALL,
-    )
-    links = {}
-    base_url = f"{server.rstrip('/')}/{repository}/blob/{head_sha}"
-    for source_path in source_files:
-        text = source_path.read_text()
-        lines = text.splitlines()
-        function_lines = {}
-        for index, line in enumerate(lines):
-            match = function_pattern.match(line)
-            if not match:
-                continue
-            source_line = index + 1
-            comment_index = index - 1
-            if comment_index >= 0 and lines[comment_index].startswith("template <"):
-                comment_index -= 1
-            while comment_index >= 0 and lines[comment_index].startswith("//"):
-                source_line = comment_index + 1
-                comment_index -= 1
-            function_lines[match.group(1)] = source_line
-
-        rel_path = source_path.relative_to(REPO_ROOT).as_posix()
-        for match in registration_pattern.finditer(text):
-            function, benchmark_name = match.groups()
-            if function not in function_lines:
-                continue
-            links[benchmark_name] = f"{base_url}/{rel_path}#L{function_lines[function]}"
-    return links
-
-
 def _environment_value(override: str | None, kind: str) -> str:
     if override:
         return override
@@ -486,11 +438,8 @@ def render_report(
             "|---|---:|---:|---:|---|",
         ]
     )
-    source_links = _benchmark_source_links(benchmark_sha or head_sha)
     for comparison in comparisons:
         name = DISPLAY_NAMES.get(comparison.name, comparison.name).replace("|", "\\|")
-        if comparison.name in source_links:
-            name = f"[{name}]({source_links[comparison.name]})"
         lines.append(
             f"| {name} | {format_duration(comparison.base_ns)} | "
             f"{format_duration(comparison.head_ns)} | "
