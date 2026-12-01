@@ -429,6 +429,9 @@ automatically.
 [conditioned gate](#conditioned-gates) requires. The flag is not stored on the
 `HirModule`, and `lower()` plans the HIR once, without the `"auto"` comparison
 that `clifft.compile()` makes against an ordinary plan.
+HIR passes can split a $T$ region that a frame would reduce, so
+`clifft.compile()` plans its frame from the trace before passes; lower that
+trace to get the same plan.
 `clifft.trace(..., normalize_syndromes=True)` and
 `clifft.compute_reference_syndrome()` take the same flag for their reference
 shot.
