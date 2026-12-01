@@ -87,7 +87,7 @@
       "summary": "Classical feedback: apply a Pauli-product quarter turn conditioned on a measurement.",
       "detail": "When the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) for the rewound signed Pauli product P (negating P gives the inverse rotation). The parser decomposes non-Pauli conditioned Clifford gates such as CS or CCZ into these quarter turns plus Pauli feedback. Because a shot-dependent Clifford cannot be absorbed into the static Clifford frame, HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
       "display": [
-        "SPP"
+        "CSPP"
       ]
     },
     "RECORD_PARITY": {

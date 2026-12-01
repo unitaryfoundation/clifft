@@ -66,7 +66,7 @@ export const hirLanguage: languages.IMonarchLanguage = {
   tokenizer: {
     root: [
       // Op-type keywords at line start
-      [/^(T_DAG|T|S_DAG|S|MEASURE|IF|THEN|NOISE|READOUT_NOISE|DETECTOR|OBSERVABLE|RECORD_PARITY)\b/, "keyword"],
+      [/^(T_DAG|T|S_DAG|S|MEASURE|IF|THEN|NOISE|READOUT_NOISE|DETECTOR|OBSERVABLE|CSPP|RECORD_PARITY)\b/, "keyword"],
       // Pauli terms: +X0, -Z3, +I, -Y12*Z3
       [/[+-]/, "operator"],
       [/[XYZI]\d*/, "type"],

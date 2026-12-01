@@ -102,7 +102,7 @@ std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> m
                << " site=" << static_cast<uint32_t>(op.instrument_site_idx());
             break;
         case OpType::CONDITIONAL_CLIFFORD:
-            ss << "IF rec[" << static_cast<uint32_t>(op.controlling_meas()) << "] THEN SPP "
+            ss << "CSPP rec[" << static_cast<uint32_t>(op.controlling_meas()) << "] "
                << format_pauli_mask(*mask);
             break;
         case OpType::RECORD_PARITY:
