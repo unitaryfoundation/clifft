@@ -18,6 +18,11 @@ dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
 superposition. For user-facing options and selection thresholds, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
+Feed-forward diverges the same way. A
+[conditioned gate](../reference/gates.md#conditioned-gates) applies a Clifford
+in the shots where a measurement record is 1, and the frame holds it as
+described [below](#conditioned-clifford-gates).
+
 ## Bounded Frame State Model
 
 When a runtime Clifford frame is active after planned step $j$, the factored
@@ -89,6 +94,47 @@ enter without prior shot-dependent Clifford divergence, the planner:
    symbolic Pauli frame or cancelling them—and applies the remaining conditional
    Cliffords to the $r$-coordinate frame $R_j(s)$.
 
+## Conditioned Clifford Gates
+
+A circuit can also ask for a Clifford that differs between shots. The `S`
+correction of a `T` teleportation, `CS rec[-1] q`, applies $S$ exactly where a
+measurement record $m$ reads 1. No static coordinate map holds a gate that
+only some shots apply, so each conditioned gate becomes conditional Clifford
+actions on the frame.
+
+Every Clifford gate is, up to global phase, a product of quarter turns
+$S_P = \exp(-i\tfrac{\pi}{4} P)$ about Pauli products followed by a Pauli. For
+example $S = S_Z$, $H = Z\,S_Y$, and $CZ$ is three commuting turns about $Z_a$,
+$Z_b$, and $Z_a Z_b$. Clifft derives the shortest such product for each gate
+from its tableau: a quarter turn permutes unsigned Paulis as a transvection,
+so a breadth-first search over the Clifford group of one or two qubits finds
+it. A phase conditioned on a classical bit cannot be observed, so the gate
+under a record is each of its turns and its Pauli under that record. The Pauli
+joins $P_j(s)$ like any Pauli feedback.
+
+A conditioned turn about the rewound Pauli $P$ acts on the frame's coordinates
+as $S_Q^{\,m}$, where $Q$ is $P$ in current coordinates. Its sign depends on
+the shot through the symbolic Pauli frame: with fixed direction $A = S_{\pm Q}$
+and flip parity $f(s)$, the shot applies $A$ where $f = 0$ and $A^\dagger$
+where $f = 1$. Counting quarter turns of $A$,
+
+$$
+m\,(1 - 2f) = (m \oplus f) - f,
+$$
+
+so the planner emits $A$ under the condition $m \oplus f$ and $A^\dagger$ under
+$f$, and only the first when no fault or outcome can flip the axis. Both are
+the conditional Clifford actions that sign-splitting uses. As for a region,
+inert $Z$ factors on dormant coordinates are dropped from $f$ first.
+
+The gate starts a frame when none is live and adds one dormant coordinate
+where $Q$ has $X$ support outside it. A turn that acts only as $Z$ on dormant
+$|0\rangle$ coordinates is a phase and is dropped, and a record whose value the
+plan knows gives an ordinary Clifford that $C_j$ absorbs. Stabilizers that
+measurements left on the frame and that anticommute with $Q$ no longer hold in
+every shot, so the planner forgets them until later measurements restore them.
+The dense width never grows: a conditioned gate adds tableau work only.
+
 ## Evolving and Retiring the Frame
 
 Once a frame is live, rotations, measurements, and expectation-value probes
@@ -126,6 +172,9 @@ statically.
   $\pi/4$ rotation. Flipping the sign of a generic continuous rotation
   $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which is non-Clifford and
   cannot be absorbed into a stabilizer tableau.
+- **Conditioned gates are Clifford:** A conditioned $T$ gate or rotation would
+  promote a coordinate in some shots only, which the frame's actions do not
+  express. The parser rejects it.
 - **Later rotations on live frame coordinates:** Phase-polynomial reduction
   requires incoming trajectories on the region's coordinates to differ by at
   most Paulis. Operations overlapping coordinates that still carry live

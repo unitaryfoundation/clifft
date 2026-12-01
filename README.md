@@ -163,6 +163,9 @@ Clifft has benefited from the following research and software:
   the importance-sampling approach used in cultivation analysis.
 - [Magic-state cultivation](https://github.com/Strilanc/magic-state-cultivation)
   for protocols, circuits, data, and analysis tools used in examples and benchmarks.
+- [Magna](https://arxiv.org/abs/2610.22315) for the spelling of conditioned gates.
+- [Fold-transversal S circuits](https://github.com/Zihan-Chen-PhMA/Dynamical-S-gate-decoding)
+  for a surface-code circuit that validates conditioned gates.
 - [xoshiro256++](https://prng.di.unimi.it/) for the sampling random-number generator.
 
 See [Acknowledgments and references](https://unitaryfoundation.github.io/clifft/stable/acknowledgments/)

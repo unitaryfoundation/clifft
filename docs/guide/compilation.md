@@ -118,7 +118,7 @@ noisy or random-sign $T$ regions dominate active width:
 |---|---|---|---|
 | **[HIR passes and scheduling](#active-width-scheduling)** | Static gate cancellation, phase-polynomial reduction, and operation ordering on the original plan | On (`default_hir_pass_manager`) | Cannot cancel $T$ rotations whose signs vary across shots |
 | **[Global reconstruction](#global-reconstruction-for-sampling)** | Output-specific circuit rewriting for closed-output sampling (`sample()`, `sample_detectors()`, `sample_survivors()`) | `reconstruction="auto"` | Adds compile time; does not apply to exact queries, replay, or fixed-fault sampling |
-| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
+| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes; required by [conditioned gates](#conditioned-gates) | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
 
 ## Active-width scheduling
 
@@ -270,6 +270,35 @@ the leftover Clifford to its frame instead.
   limits the ordinary plan samples faster: updating the frame costs more per
   shot than the coefficients it saves.
 - `runtime_frame=False` never uses a frame.
+
+### Conditioned gates
+
+A [conditioned gate](../reference/gates.md#conditioned-gates) such as
+`CS rec[-1] 0` applies a Clifford gate in some shots only, so no plan can
+absorb it ahead of time. The frame applies it per shot at the cost of a
+tableau update, and the active width stays what the rest of the circuit needs.
+A circuit with a conditioned gate other than a Pauli therefore always takes the
+frame plan under `runtime_frame=True` or `"auto"`, whatever its width, and
+`runtime_frame=False`, the default, raises an error that names the option.
+Conditioned Paulis and `MPARITY` need no frame.
+
+```python
+import clifft
+
+teleport = """
+H 0 1
+T 0
+CX 1 0
+M 0
+CS rec[-1] 1
+"""
+program = clifft.compile(teleport, runtime_frame="auto")
+assert program.original_plan.uses_runtime_frame
+assert program.original_plan.peak_active_width == 1
+```
+
+Global reconstruction declines circuits with conditioned gates or `MPARITY`,
+and `clifft.noncomp` rejects them.
 
 The frame plan replaces the original plan, so sampling, exact queries, replay,
 and fixed-fault sampling all use it, and reconstruction is selected against

@@ -88,6 +88,9 @@ distinct frontend, planner, or executor gate types.
 | `CCZ` | `CCZ a b c` | Controlled-controlled-Z; rewritten to 7 `T`/`T_DAG` gates and 6 `CX` gates |
 | `CCX` | `CCX a b t` | Toffoli gate; rewritten as `H t; CCZ a b t; H t` |
 
+With a measurement record as the first target these names are
+[conditioned Clifford gates](#conditioned-gates) instead.
+
 ### Continuous Rotations
 
 Clifft extends the Stim gate set with arbitrary-angle rotation gates. All angle
@@ -160,13 +163,81 @@ applies the same rule to HIR rotations produced directly or by fusion.
 
 Two-qubit Cliffords are also absorbed at compile time.
 
-`CX rec[-k] q` and `CZ rec[-k] q` apply X or Z to qubit `q` when the referenced
-measurement bit is 1. Since CZ is symmetric, `CZ q rec[-k]` has the same meaning.
-`CZ rec[-a] rec[-b]` is a no-op: both operands are classical and the gate changes
-only an unobservable phase within that measurement branch. The record references
-must point to distinct existing measurements. CX requires a qubit as its second
-operand; targeting a measurement record is rejected. These rules also apply to
-the aliases `CNOT`, `ZCX`, and `ZCZ`.
+## Conditioned Gates
+
+Feed-forward applies a gate only in the shots where an earlier measurement
+read 1: a Pauli fix after a parity check, or the `S` correction that completes
+a `T` gate teleportation. A gate named `C` plus the name of a Clifford gate is
+that gate conditioned on a measurement record, which is the first target of
+each group:
+
+| Instruction | Applies, where the record is 1 |
+|-------------|--------------------------------|
+| `CX rec[-1] 0` | `X` on qubit 0. `CY` and `CZ` give `Y` and `Z` |
+| `CS rec[-1] 0` | `S` on qubit 0 |
+| `CH rec[-2] 3` | `H` on qubit 3 |
+| `CSQRT_X_DAG rec[-1] 0` | `SQRT_X_DAG` on qubit 0 |
+| `CCZ rec[-1] 1 2` | `CZ` on qubits 1 and 2 |
+| `CSWAP rec[-1] 1 2` | `SWAP` on qubits 1 and 2 |
+| `CSPP rec[-1] Z0*Z1*Z2` | `SPP` about the product. `CSPP_DAG` gives `SPP_DAG` |
+
+- Every Clifford gate in the tables above has a conditioned form, under its
+  name or an alias: the Paulis, the one- and two-qubit Cliffords, `SPP`, and
+  `SPP_DAG`. A non-Clifford gate cannot be conditioned: `CT rec[-1] 0` is an
+  error.
+- A group is the record followed by the gate's usual targets, so a gate on many
+  qubits repeats the record: `CS rec[-1] 0 rec[-1] 1 rec[-1] 2`.
+- `!rec[-k]` applies the gate where the record is 0.
+- The gate reads the recorded bit, after any `READOUT_NOISE` on it.
+- A gate takes one record. To condition on several, combine them into one bit
+  with [`MPARITY`](#computed-record-bits).
+- With a qubit as the first target, only the gates that exist with a qubit
+  control are accepted, with their usual meaning: `CX`, `CY`, `CZ`, `CH`,
+  `CCX`, and `CCZ`. `CS 0 1` is an error. Since CZ is symmetric, `CZ q rec[-k]`
+  means `CZ rec[-k] q`, and `CZ rec[-a] rec[-b]` is a no-op between two
+  distinct records: both operands are classical and the gate changes only an
+  unobservable phase within that measurement branch.
+
+Conditioned Pauli gates compile as ordinary Pauli feedback. Any other
+conditioned gate needs a
+[runtime Clifford frame](../guide/compilation.md#conditioned-gates): compile
+with `runtime_frame=True` or `runtime_frame="auto"`.
+
+```
+H 0 1
+T 0             # the gate to teleport, held by a magic state on qubit 0
+CX 1 0
+M 0             # leaves T or T_DAG on qubit 1
+CS rec[-1] 1    # S turns T_DAG into T
+```
+
+The parser rewrites a conditioned gate into `CSPP` and `CSPP_DAG` gates and
+Pauli feedback under the same record, so those are the forms that later stages
+see. `CS rec[-1] 0` is `CSPP rec[-1] Z0`, and `CH rec[-1] 0` is
+`CSPP rec[-1] Y0` followed by a conditioned Pauli.
+
+Stim accepts `CX`, `CY`, and `CZ` with a plain record and rejects every other
+form here, so a circuit that uses them cannot run in Stim by mistake.
+
+### Computed Record Bits
+
+A correction often depends on several measurements, such as the parity of a
+logical readout. `MPARITY` appends the parity of the listed records to the
+measurement record as one new bit:
+
+```
+M 7 8 9
+MPARITY rec[-3] rec[-2] rec[-1]    # the record is now four bits long
+CS rec[-1] 0                       # S where the three outcomes have odd parity
+```
+
+`!` on a record inverts that bit, so `MPARITY !rec[-1]` appends the complement
+of the last record. The new bit is an ordinary record: `num_measurements`
+counts it, sampled measurements include it, and `DETECTOR`,
+`OBSERVABLE_INCLUDE`, `READOUT_NOISE`, a conditioned gate, or another `MPARITY`
+can name it. Under `record_probabilities`, a record that disagrees with a
+computed bit has probability zero. `MPARITY` takes no noise argument; use
+`READOUT_NOISE` on its record.
 
 ## Measurements and Resets
 
@@ -286,6 +357,7 @@ These are accepted for compatibility with Stim circuits but have no effect.
 | `DETECTOR` | QEC detector declaration |
 | `OBSERVABLE_INCLUDE` | Observable accumulator over measurement records |
 | `MPAD` | Measurement-record padding with literal 0/1 bits |
+| `MPARITY` | [Computed record bit](#computed-record-bits): the parity of earlier records |
 | `TICK` | Timing layer marker |
 | `QUBIT_COORDS` | Coordinate annotation (discarded) |
 | `SHIFT_COORDS` | Coordinate shift (discarded) |
