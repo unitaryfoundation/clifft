@@ -7,8 +7,8 @@
 // global phase, every Clifford gate is a product of quarter turns followed by
 // a Pauli, for example
 //
-//   S  = SPP Z                                 H = SPP Y, then Z
-//   CZ = SPP Z0, then SPP Z1, then SPP_DAG Z0*Z1
+//   S  = SPP Z                                 H = SPP Y, then X
+//   CZ = SPP_DAG Z0, then SPP_DAG Z1, then SPP Z0*Z1
 //
 // A gate applied under a classical condition cannot be absorbed into a
 // tableau, but its quarter turns and Pauli can each be applied under that
