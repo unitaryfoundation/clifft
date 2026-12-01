@@ -2,8 +2,11 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/hir_pass_manager.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/sampling/executable_plan.h"
 #include "clifft/sampling/planner.h"
+#include "clifft/sampling/state_queries.h"
 
+#include "dense_circuit_oracle.h"
 #include "instrument_test_helpers.h"
 #include "test_helpers.h"
 
@@ -13,6 +16,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <complex>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -691,4 +695,87 @@ TEST_CASE("Sampling planner target QEC plan characterization") {
     // After verifying that a reported inspection change is intentional, update
     // this digest to the new value shown by the failed assertion.
     REQUIRE(fnv1a64(inspection) == 0xad863e67839d8f4fULL);
+}
+
+TEST_CASE("Sampling planner absorbs symbolic promotion signs into the Pauli frame") {
+    const auto check_dense_oracle = [](const std::string& source) {
+        const clifft::Circuit circuit = clifft::parse(source);
+        const HirModule hir = clifft::trace(circuit);
+        const SamplingPlan plan = plan_sampling(hir);
+        for (const auto& planned : plan.actions) {
+            if (const auto* promote = std::get_if<PromoteDormantRotation>(&planned.action)) {
+                REQUIRE(promote->sign.terms().empty());
+            }
+        }
+        clifft::test::require_distributions_equal(
+            clifft::test::compute_dense_circuit_distribution(circuit),
+            clifft::test::compute_exact_hir_distribution(hir));
+        return clifft::sampling::ExecutablePlan(plan);
+    };
+
+    SECTION("inert Z fault on a dormant coordinate leaves zero sign faults") {
+        // Y readout exposes the rotation direction, catching a missing frame update.
+        const auto exec = check_dense_oracle("Z_ERROR(0.3) 0\nH 0\nT 0\nH 0\nMY 0\n");
+        REQUIRE(exec.peak_active_width() == 1);
+        REQUIRE(exec.trajectory_divergence().expected_sign_faults == 0.0);
+    }
+
+    SECTION("negative promotion with symbolic fault keeps constant sign and matches oracle") {
+        const std::string source = "Z_ERROR(0.3) 0\nH 0\nX 0\nT 0\nH 0\nMY 0\n";
+        const SamplingPlan plan = plan_sampling(clifft::trace(clifft::parse(source)));
+        REQUIRE(action_as<PromoteDormantRotation>(plan, 0).sign == AffineBool(true));
+        const auto exec = check_dense_oracle(source);
+        REQUIRE(exec.peak_active_width() == 1);
+        REQUIRE(exec.trajectory_divergence().expected_sign_faults == 0.0);
+    }
+
+    SECTION("active fault before an entangled promotion stays in the Pauli frame") {
+        // S_DAG + H + M measures in the Y basis, making the outcome sensitive
+        // to both the frame update and the retained constant sign.
+        const auto positive = check_dense_oracle(
+            "H 0\nT 0\nZ_ERROR(0.3) 0\nR_PAULI(0.25) X0*X1\nS_DAG 0 1\nH 0 1\nM 0 1\n");
+        REQUIRE(positive.peak_active_width() == 2);
+        REQUIRE(positive.trajectory_divergence().expected_sign_faults == 0.0);
+
+        const std::string neg_source =
+            "H 0\nT 0\nZ 1\nZ_ERROR(0.3) 0\nR_PAULI(0.25) X0*X1\nS_DAG 0 1\nH 0 1\nM 0 1\n";
+        const SamplingPlan neg_plan = plan_sampling(clifft::trace(clifft::parse(neg_source)));
+        REQUIRE(action_as<PromoteDormantRotation>(neg_plan, 1).sign == AffineBool(true));
+        const auto negative = check_dense_oracle(neg_source);
+        REQUIRE(negative.peak_active_width() == 2);
+        REQUIRE(negative.trajectory_divergence().expected_sign_faults == 0.0);
+    }
+
+    SECTION("correlated active and dormant Z error preserves commutation with promotion") {
+        const auto exec = check_dense_oracle(
+            "H 0\nT 0\nCORRELATED_ERROR(0.3) Z0 Z1\nR_PAULI(0.25) X0*X1\nR_PAULI(0.25) Z0\n"
+            "S_DAG 0 1\nH 0 1\nM 0 1\n");
+        REQUIRE(exec.peak_active_width() == 2);
+        REQUIRE(exec.trajectory_divergence().expected_sign_faults == 0.0);
+    }
+
+    SECTION("dormant measurement feedback before promotion leaves zero sign branches") {
+        const auto exec = check_dense_oracle("H 0\nM 0\nCZ rec[-1] 1\nH 1\nT 1\nH 1\nMY 1\n");
+        REQUIRE(exec.peak_active_width() == 1);
+        REQUIRE(exec.trajectory_divergence().sign_dormant_measurements == 0);
+    }
+
+    SECTION("unitary negative promotion keeps constant sign and final tableau") {
+        const SamplingPlan plan =
+            plan_sampling(clifft::trace(clifft::parse("H 0\nX 0\nT 0\nH 0\n")));
+        REQUIRE(plan.final_tableau.has_value());
+        REQUIRE(action_as<PromoteDormantRotation>(plan, 0).sign == AffineBool(true));
+
+        const clifft::sampling::ExecutablePlan exec(plan);
+        REQUIRE(exec.peak_active_width() == 1);
+        const auto actual = clifft::sampling::get_statevector(exec);
+        REQUIRE(actual.size() == 2);
+        // H T X H |0> = H T |+> = ((1 + exp(i*pi/4)) |0> + (1 - exp(i*pi/4)) |1>) / 2.
+        const std::complex<double> phase = std::polar(1.0, std::numbers::pi / 4.0);
+        const std::array<std::complex<double>, 2> expected = {0.5 * (1.0 + phase),
+                                                              0.5 * (1.0 - phase)};
+        const std::complex<double> overlap =
+            std::conj(expected[0]) * actual[0] + std::conj(expected[1]) * actual[1];
+        REQUIRE_THAT(std::abs(overlap), Catch::Matchers::WithinAbs(1.0, 1e-12));
+    }
 }

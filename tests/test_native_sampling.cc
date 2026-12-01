@@ -682,7 +682,7 @@ TEST_CASE("Native automatic sharing without postselection bounds trajectory dive
     // before T flips the rotation sign; one after the last T only flips a record.
     const auto noisy_layers = [](double probability, uint32_t layers, uint32_t record_layers) {
         const std::string error = "X_ERROR(" + std::to_string(probability) + ") 0 1 2 3\n";
-        std::string source = "H 0 1 2 3\n";
+        std::string source = "H 0 1 2 3\nT 0 1 2 3\nH 0 1 2 3\n";
         for (uint32_t layer = 0; layer < layers; ++layer) {
             source += error + "T 0 1 2 3\nH 0 1 2 3\n";
         }
@@ -696,7 +696,7 @@ TEST_CASE("Native automatic sharing without postselection bounds trajectory dive
     // add readout noise.
     const auto feedback = [](uint32_t ancillas, const std::string& prepare,
                              const std::string& measure) {
-        std::string source = "H 0 1 2\n";
+        std::string source = "H 0 1 2\nT 0 1 2\nH 0 1 2\n";
         for (uint32_t a = 0; a < ancillas; ++a) {
             const auto ancilla = std::to_string(3 + a);
             source += prepare.empty() ? "" : prepare + " " + ancilla + "\n";
