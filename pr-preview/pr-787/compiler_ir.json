@@ -84,16 +84,16 @@
     },
     "CONDITIONAL_CLIFFORD": {
       "category": "Feedback",
-      "summary": "Classical feedback: apply a Pauli-product phase gate conditioned on a measurement.",
-      "detail": "If the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) about the shown signed Pauli product, the SPP gate; a negative sign gives its inverse. The parser lowers every conditioned Clifford gate other than a Pauli to these quarter turns, so one source gate such as CCZ rec[-1] 1 2 can produce several. The gate cannot enter the offline Clifford frame because it applies in some shots only, so the planner applies it on a runtime Clifford frame, and HIR passes move no operation across it.",
+      "summary": "Classical feedback: apply a Pauli-product quarter turn conditioned on a measurement.",
+      "detail": "When the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) for the rewound signed Pauli product P (negating P gives the inverse rotation). The parser decomposes non-Pauli conditioned Clifford gates such as CS or CCZ into these quarter turns plus Pauli feedback. Because a shot-dependent Clifford cannot be absorbed into the static Clifford frame, HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
       "display": [
         "SPP"
       ]
     },
     "RECORD_PARITY": {
       "category": "Feedback",
-      "summary": "Computed record bit: the parity of earlier measurement records.",
-      "detail": "Writes the XOR of the listed measurement record entries, complemented when marked inverted, to a new entry of the measurement record. Emitted for MPARITY. The new entry is an ordinary record: detectors, observables, readout noise, and feedback can read it.",
+      "summary": "Computed record bit: XOR parity of earlier measurement records.",
+      "detail": "Computes the XOR parity of the referenced measurement record entries (complemented when inverted) and writes the result to a new measurement record slot. Emitted for MPARITY. Downstream detectors, observables, readout noise, and feedback instructions can reference the resulting slot like any physical measurement record.",
       "display": [
         "RECORD_PARITY"
       ]
@@ -115,7 +115,7 @@
     "CONDITIONAL_CLIFFORD": {
       "category": "Rotation",
       "summary": "Applies a Clifford rotation to the runtime Clifford frame on shots where its condition holds.",
-      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. A conditioned Clifford gate lowers to the same action, with its measurement record as the condition. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates. The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
+      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. Non-Pauli conditioned Clifford gates in the source circuit lower to the same action controlled by their measurement record and any symbolic sign-flip parity. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates. The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
       "operands": "Pauli product, rotation, condition"
     },
     "ROTATE_FRAME": {
