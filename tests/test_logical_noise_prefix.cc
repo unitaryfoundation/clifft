@@ -37,6 +37,7 @@ using namespace clifft::test;
 using clifft::sampling::AffineBool;
 using clifft::sampling::PromoteDormantRotation;
 using clifft::sampling::RecordClassical;
+using clifft::sampling::RotateActivePauli;
 using clifft::sampling::SamplingPlan;
 using clifft::sampling::SymbolId;
 
@@ -190,63 +191,66 @@ TEST_CASE("Logical noise prefix corrects a measurement moved earlier than its no
 
 TEST_CASE("Logical noise prefix corrects a rotation moved earlier than its noise site",
           "[logical_noise_prefix]") {
-    const HirModule original = clifft::trace(clifft::parse("H 0\nX_ERROR(0.3) 0\nT 0\nM 0\n"));
-    REQUIRE(original.ops.size() == 3);
-    REQUIRE(original.ops[0].op_type() == OpType::NOISE);
-    REQUIRE(original.ops[1].op_type() == OpType::T_GATE);
-    REQUIRE(original.ops[2].op_type() == OpType::MEASURE);
+    const HirModule original =
+        clifft::trace(clifft::parse("H 0\nT 0\nH 0\nX_ERROR(0.3) 0\nT 0\nM 0\n"));
+    REQUIRE(original.ops.size() == 4);
+    REQUIRE(original.ops[0].op_type() == OpType::T_GATE);
+    REQUIRE(original.ops[1].op_type() == OpType::NOISE);
+    REQUIRE(original.ops[2].op_type() == OpType::T_GATE);
+    REQUIRE(original.ops[3].op_type() == OpType::MEASURE);
 
     const SamplingPlan original_plan = clifft::sampling::plan_sampling(original);
     const SymbolId original_noise =
         original_plan.presampled_noise_sites.at(0).outcomes.at(0).symbol;
-    REQUIRE(action_as<PromoteDormantRotation>(original_plan, 0).sign ==
+    REQUIRE(action_as<RotateActivePauli>(original_plan, 1).sign ==
             AffineBool::symbol(original_noise));
 
-    // Move T before X_ERROR, keeping its logical prefix at 1.
+    // Move the second T before X_ERROR, keeping its logical prefix at 1.
     HirModule reordered = original;
-    std::swap(reordered.ops[0], reordered.ops[1]);  // [T_GATE, NOISE, MEASURE]
-    reordered.logical_noise_prefix = {1, 0, 1};
+    std::swap(reordered.ops[1], reordered.ops[2]);  // [T_GATE, T_GATE, NOISE, MEASURE]
+    reordered.logical_noise_prefix = {0, 1, 0, 1};
 
     const SamplingPlan reordered_plan = clifft::sampling::plan_sampling(reordered);
     const SymbolId reordered_noise =
         reordered_plan.presampled_noise_sites.at(0).outcomes.at(0).symbol;
-    REQUIRE(action_as<PromoteDormantRotation>(reordered_plan, 0).sign ==
+    REQUIRE(action_as<RotateActivePauli>(reordered_plan, 1).sign ==
             AffineBool::symbol(reordered_noise));
 
     HirModule naive = reordered;
     naive.logical_noise_prefix.clear();
     const SamplingPlan naive_plan = clifft::sampling::plan_sampling(naive);
-    REQUIRE(action_as<PromoteDormantRotation>(naive_plan, 0).sign == AffineBool(false));
+    REQUIRE(action_as<RotateActivePauli>(naive_plan, 1).sign == AffineBool(false));
 }
 
 TEST_CASE("Logical noise prefix corrects a rotation moved later than its noise site",
           "[logical_noise_prefix]") {
-    const HirModule original = clifft::trace(clifft::parse("H 0\nT 0\nX_ERROR(0.3) 0\nM 0\n"));
-    REQUIRE(original.ops.size() == 3);
+    const HirModule original =
+        clifft::trace(clifft::parse("H 0\nT 0\nH 0\nT 0\nX_ERROR(0.3) 0\nM 0\n"));
+    REQUIRE(original.ops.size() == 4);
     REQUIRE(original.ops[0].op_type() == OpType::T_GATE);
-    REQUIRE(original.ops[1].op_type() == OpType::NOISE);
-    REQUIRE(original.ops[2].op_type() == OpType::MEASURE);
+    REQUIRE(original.ops[1].op_type() == OpType::T_GATE);
+    REQUIRE(original.ops[2].op_type() == OpType::NOISE);
+    REQUIRE(original.ops[3].op_type() == OpType::MEASURE);
 
     const SamplingPlan original_plan = clifft::sampling::plan_sampling(original);
-    // No noise logically precedes T in the original circuit.
-    REQUIRE(action_as<PromoteDormantRotation>(original_plan, 0).sign == AffineBool(false));
+    // No noise logically precedes the second T in the original circuit.
+    REQUIRE(action_as<RotateActivePauli>(original_plan, 1).sign == AffineBool(false));
 
-    // Move T after X_ERROR, keeping its logical prefix at 0: the site never
-    // logically preceded it, even though it now sits after it in schedule.
+    // Move the second T after X_ERROR, keeping its logical prefix at 0: the site
+    // never logically preceded it, even though it now sits after it in schedule.
     HirModule reordered = original;
-    std::swap(reordered.ops[0], reordered.ops[1]);  // [NOISE, T_GATE, MEASURE]
-    reordered.logical_noise_prefix = {0, 0, 1};
+    std::swap(reordered.ops[1], reordered.ops[2]);  // [T_GATE, NOISE, T_GATE, MEASURE]
+    reordered.logical_noise_prefix = {0, 0, 0, 1};
 
     const SamplingPlan reordered_plan = clifft::sampling::plan_sampling(reordered);
-    REQUIRE(action_as<PromoteDormantRotation>(reordered_plan, 0).sign == AffineBool(false));
+    REQUIRE(action_as<RotateActivePauli>(reordered_plan, 1).sign == AffineBool(false));
 
     // Naive schedule semantics incorrectly picks up the noise dependency.
     HirModule naive = reordered;
     naive.logical_noise_prefix.clear();
     const SamplingPlan naive_plan = clifft::sampling::plan_sampling(naive);
     const SymbolId naive_noise = naive_plan.presampled_noise_sites.at(0).outcomes.at(0).symbol;
-    REQUIRE(action_as<PromoteDormantRotation>(naive_plan, 0).sign ==
-            AffineBool::symbol(naive_noise));
+    REQUIRE(action_as<RotateActivePauli>(naive_plan, 1).sign == AffineBool::symbol(naive_noise));
 }
 
 TEST_CASE("Logical noise prefix folds in exactly the anticommuting DEPOLARIZE1 channels",
@@ -293,22 +297,23 @@ TEST_CASE(
     "moved rotation",
     "[logical_noise_prefix]") {
     const HirModule original =
-        clifft::trace(clifft::parse("H 0\nH 1\nDEPOLARIZE2(0.2) 0 1\nT 0\nM 0\nM 1\n"));
-    REQUIRE(original.ops.size() == 4);
-    REQUIRE(original.ops[0].op_type() == OpType::NOISE);
-    REQUIRE(original.ops[1].op_type() == OpType::T_GATE);
-    REQUIRE(original.ops[2].op_type() == OpType::MEASURE);
+        clifft::trace(clifft::parse("H 0\nH 1\nT 0\nH 0\nDEPOLARIZE2(0.2) 0 1\nT 0\nM 0\nM 1\n"));
+    REQUIRE(original.ops.size() == 5);
+    REQUIRE(original.ops[0].op_type() == OpType::T_GATE);
+    REQUIRE(original.ops[1].op_type() == OpType::NOISE);
+    REQUIRE(original.ops[2].op_type() == OpType::T_GATE);
     REQUIRE(original.ops[3].op_type() == OpType::MEASURE);
+    REQUIRE(original.ops[4].op_type() == OpType::MEASURE);
     REQUIRE(original.noise_sites.at(0).channels.size() == 15);
 
     const SamplingPlan original_plan = clifft::sampling::plan_sampling(original);
-    const AffineBool original_sign = action_as<PromoteDormantRotation>(original_plan, 0).sign;
+    const AffineBool original_sign = action_as<RotateActivePauli>(original_plan, 1).sign;
 
-    // Move T before DEPOLARIZE2, keeping its logical prefix at 1: it still
-    // logically follows the noise site.
+    // Move the second T before DEPOLARIZE2, keeping its logical prefix at 1:
+    // it still logically follows the noise site.
     HirModule reordered = original;
-    std::swap(reordered.ops[0], reordered.ops[1]);  // [T_GATE, NOISE, MEASURE, MEASURE]
-    reordered.logical_noise_prefix = {1, 0, 1, 1};
+    std::swap(reordered.ops[1], reordered.ops[2]);  // [T_GATE, T_GATE, NOISE, MEASURE, MEASURE]
+    reordered.logical_noise_prefix = {0, 1, 0, 1, 1};
 
     const SamplingPlan reordered_plan = clifft::sampling::plan_sampling(reordered);
     const auto& reordered_outcomes = reordered_plan.presampled_noise_sites.at(0).outcomes;
@@ -320,24 +325,24 @@ TEST_CASE(
     // product, not just the component on the rotation's own qubit.
     AffineBool expected;
     const std::vector<NoiseChannel>& channels = reordered.noise_sites.at(0).channels;
-    const HeisenbergOp& t_op = reordered.ops[0];
+    const HeisenbergOp& t_op = reordered.ops[1];
     for (size_t ch = 0; ch < channels.size(); ++ch) {
         const PauliMaskView mask = reordered.noise_channel_masks.at(channels[ch].mask);
         if (anti_commute(reordered.mask_view(t_op), mask)) {
             expected ^= AffineBool::symbol(reordered_outcomes[ch].symbol);
         }
     }
-    REQUIRE(action_as<PromoteDormantRotation>(reordered_plan, 0).sign == expected);
+    REQUIRE(action_as<RotateActivePauli>(reordered_plan, 1).sign == expected);
 
     // T_GATE never reserves a prepass symbol, so moving it ahead of the
     // site does not shift any channel's symbol numbering: the correction
     // reproduces the original plan's sign expression term for term.
-    REQUIRE(action_as<PromoteDormantRotation>(reordered_plan, 0).sign == original_sign);
+    REQUIRE(action_as<RotateActivePauli>(reordered_plan, 1).sign == original_sign);
 
     HirModule naive = reordered;
     naive.logical_noise_prefix.clear();
     const SamplingPlan naive_plan = clifft::sampling::plan_sampling(naive);
-    REQUIRE(action_as<PromoteDormantRotation>(naive_plan, 0).sign == AffineBool(false));
+    REQUIRE(action_as<RotateActivePauli>(naive_plan, 1).sign == AffineBool(false));
 }
 
 TEST_CASE(

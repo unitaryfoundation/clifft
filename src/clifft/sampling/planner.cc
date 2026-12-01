@@ -483,8 +483,23 @@ bool emit_rotation(ResolvedPauli resolved, double half_turns, SamplingPlan& plan
 bool process_rotation(MaskView body_x, MaskView body_z, double half_turns, const AffineBool& sign,
                       SamplingPlan& plan, uint32_t& active_width, CoordinateFrame& coordinates,
                       SymbolicPauliFrame& symbolic_frame, std::span<const uint32_t> source_lines) {
-    return emit_rotation(resolve_pauli(body_x, body_z, sign, coordinates, symbolic_frame),
-                         half_turns, plan, active_width, coordinates, source_lines);
+    ResolvedPauli resolved = resolve_pauli(body_x, body_z, sign, coordinates, symbolic_frame);
+    const std::optional<uint32_t> dormant_pivot = first_x_at_or_above(resolved.body, active_width);
+    if (dormant_pivot.has_value() && !resolved.sign.terms().empty()) {
+        // Z on a dormant |0> coordinate stabilizes the state and anticommutes
+        // with the promoted Pauli, so the symbolic sign moves into the Pauli
+        // frame as Z on the pivot instead of branching the promotion.
+        const bool constant = resolved.sign.constant();
+        if (constant) {
+            resolved.sign ^= true;
+        }
+        const PauliStringView stabilizer =
+            coordinates.current_to_initial().z_output(*dormant_pivot);
+        symbolic_frame.apply(stabilizer.x(), stabilizer.z(), resolved.sign);
+        resolved.sign = AffineBool(constant);
+    }
+    return emit_rotation(std::move(resolved), half_turns, plan, active_width, coordinates,
+                         source_lines);
 }
 
 // Measures a resolved Pauli with X support on a dormant |0> coordinate. The
