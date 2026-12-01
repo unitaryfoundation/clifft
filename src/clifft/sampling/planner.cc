@@ -447,10 +447,9 @@ void initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
 
 // Emits a rotation about a Pauli already resolved into current coordinates and
 // returns whether it promoted a dormant coordinate.
-bool emit_rotation(ResolvedPauli resolved, double half_turns, SamplingPlan& plan,
-                   uint32_t& active_width, CoordinateFrame& coordinates,
+bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot, double half_turns,
+                   SamplingPlan& plan, uint32_t& active_width, CoordinateFrame& coordinates,
                    std::span<const uint32_t> source_lines) {
-    const std::optional<uint32_t> dormant_pivot = first_x_at_or_above(resolved.body, active_width);
     if (!dormant_pivot.has_value()) {
         const ActivePauli active = active_projection(resolved.body, active_width);
         if (active.is_identity()) {
@@ -498,8 +497,8 @@ bool process_rotation(MaskView body_x, MaskView body_z, double half_turns, const
         symbolic_frame.apply(stabilizer.x(), stabilizer.z(), resolved.sign);
         resolved.sign = AffineBool(constant);
     }
-    return emit_rotation(std::move(resolved), half_turns, plan, active_width, coordinates,
-                         source_lines);
+    return emit_rotation(std::move(resolved), dormant_pivot, half_turns, plan, active_width,
+                         coordinates, source_lines);
 }
 
 // Measures a resolved Pauli with X support on a dormant |0> coordinate. The
@@ -955,8 +954,10 @@ class FrameRegions {
         if (live_) {
             rotate(std::move(resolved), half_turns, lines);
         } else {
-            coordinates_changed_ |= emit_rotation(std::move(resolved), half_turns, plan_,
-                                                  active_width_, coordinates_, lines);
+            const std::optional<uint32_t> dormant_pivot =
+                first_x_at_or_above(resolved.body, active_width_);
+            coordinates_changed_ |= emit_rotation(std::move(resolved), dormant_pivot, half_turns,
+                                                  plan_, active_width_, coordinates_, lines);
         }
     }
 
