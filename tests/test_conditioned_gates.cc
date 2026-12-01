@@ -285,6 +285,29 @@ TEST_CASE("A conditioned gate becomes conditional Cliffords on a runtime frame",
     }
 }
 
+TEST_CASE("Conditioned gates on qubits measured soon after keep the frame bounded",
+          "[conditioned][sampling]") {
+    // Qubit 1 enters the frame and stays unmeasured. Every round conditions a
+    // gate on a different qubit and measures it at once.
+    const auto rounds = [](uint32_t count) {
+        std::string source = "MX 0\nCSQRT_X rec[-1] 1\n";
+        for (uint32_t q = 2; q < 2 + count; ++q) {
+            source += "MX 0\nCH rec[-1] " + std::to_string(q) + "\nM " + std::to_string(q) + "\n";
+        }
+        return source + "M 1\n";
+    };
+    for (uint32_t count : {8U, 64U}) {
+        const SamplingPlan plan = frame_plan(clifft::parse(rounds(count)));
+        REQUIRE(plan.frame_width == 2);
+        REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) == count - 1);
+    }
+    const Circuit small = clifft::parse(rounds(4));
+    const SamplingPlan plan = frame_plan(small);
+    REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) == 3);
+    require_distributions_equal(compute_dense_circuit_distribution(small),
+                                compute_exact_plan_distribution(plan));
+}
+
 TEST_CASE("Planning a conditioned gate without a runtime frame names the option",
           "[conditioned][sampling]") {
     using Catch::Matchers::ContainsSubstring;
@@ -397,7 +420,6 @@ TEST_CASE("A computed bit stays after its inputs and before its readers",
     }
     // It touches no qubit, so an unrelated gate may cross it.
     REQUIRE(can_swap(parity, hir.ops[5], hir));
-
     const auto dependence = detail::ScheduleDependence::build(hir);
     const auto inputs = dependence.predecessors(2);
     REQUIRE(std::ranges::find(inputs, 0U) != inputs.end());
@@ -542,6 +564,7 @@ struct FeedForwardCoverage {
     uint32_t framed = 0;
     uint32_t active = 0;
     uint32_t retired = 0;
+    uint32_t released = 0;
     uint32_t parity_controlled = 0;
 };
 
@@ -562,6 +585,7 @@ SamplingPlan check_feed_forward(const std::string& source, FeedForwardCoverage& 
     coverage.framed += framed;
     coverage.active += framed && plan.peak_active_width > 0;
     coverage.retired += count_actions<sampling::RetireFrame>(plan) != 0;
+    coverage.released += count_actions<sampling::ReleaseFrameCoordinate>(plan) != 0;
     coverage.parity_controlled += framed && source.find("MPARITY") != std::string::npos;
     return plan;
 }
@@ -580,6 +604,40 @@ TEST_CASE("Random feed-forward circuits match the dense oracle", "[conditioned][
         REQUIRE(coverage.framed >= 200);
         REQUIRE(coverage.retired >= 50);
         REQUIRE(coverage.parity_controlled >= 50);
+    }
+    SECTION("rounds beside a qubit that stays in the frame") {
+        // Qubit 1 takes a conditioned gate and is measured last. Each round
+        // conditions a gate on another qubit and measures it, so the next
+        // round's gate finds a coordinate to release.
+        FeedForwardCoverage coverage;
+        constexpr const char* kGates[] = {"CS", "CH", "CSQRT_X", "CSQRT_Y_DAG", "CS_DAG"};
+        constexpr const char* kBases[] = {"M ", "MX ", "MY ", "MR "};
+        const auto below = [&](uint32_t bound) { return static_cast<uint32_t>(rng() % bound); };
+        for (uint32_t trial = 0; trial < 150; ++trial) {
+            std::string source = "H 1\nMX 0\n" + std::string(kGates[below(5)]) + " rec[-1] 1\n";
+            for (uint32_t q = 2; q < 6; ++q) {
+                const std::string qubit = std::to_string(q);
+                if (below(2) == 0) {
+                    source += "H " + qubit + "\n";
+                }
+                if (below(3) == 0) {
+                    source += "CX 1 " + qubit + "\n";
+                }
+                if (below(3) == 0) {
+                    source += "Z_ERROR(0.2) " + qubit + "\n";
+                }
+                source += std::string(kGates[below(5)]) + " rec[-" +
+                          std::to_string(1 + below(q - 1)) + "] " + qubit + "\n" +
+                          kBases[below(4)] + qubit + "\n";
+            }
+            source += std::string(kBases[below(3)]) + "1\n";
+            CAPTURE(trial, source);
+            const SamplingPlan plan = check_feed_forward(source, coverage);
+            REQUIRE(plan.peak_active_width == 0);
+            REQUIRE(plan.frame_width <= 3);
+        }
+        CAPTURE(coverage.framed, coverage.released);
+        REQUIRE(coverage.released >= 75);
     }
     SECTION("with T gates") {
         FeedForwardCoverage coverage;
@@ -614,14 +672,53 @@ void require_counts_follow(const SamplingPlan& plan, const std::map<uint64_t, ui
     }
 }
 
-TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
-          "[conditioned][sampling]") {
+// Samples a frame plan on the scalar executor and on the shared one, and
+// requires both to follow its exact distribution.
+void require_sampling_follows(const SamplingPlan& plan, uint64_t seed) {
     constexpr uint32_t kCapacity = 500;
     constexpr uint32_t kBatches = 16;
     constexpr uint32_t kShots = kCapacity * kBatches;
-    Xoshiro256PlusPlus rng(0x7061);
-    FeedForwardCoverage coverage;
+    const sampling::ExecutablePlan executable(plan);
+    {
+        sampling::Executor executor(executable, seed);
+        std::map<uint64_t, uint32_t> counts;
+        for (uint32_t shot = 0; shot < kShots; ++shot) {
+            executor.run_frame_shot();
+            uint64_t bits = 0;
+            for (size_t record = 0; record < executor.visible_records().size(); ++record) {
+                bits |= uint64_t{executor.visible_records()[record]} << record;
+            }
+            ++counts[bits];
+        }
+        require_counts_follow(plan, counts, kShots);
+    }
+    const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+    const sampling::EarlyPostselection checks(executable);
+    sampling::SharingExecutor executor(executable, noise, checks, kCapacity, 1, true, nullptr,
+                                       sampling::kDefaultSharedWorkerStateBudget,
+                                       sampling::BatchOutputMode::Rows);
+    const SeedRoot root = seed_root_from_seed(seed + 1);
+    std::map<uint64_t, uint32_t> counts;
     uint64_t splits = 0;
+    for (uint32_t batch = 0; batch < kBatches; ++batch) {
+        executor.run_batch(root, batch * kCapacity, kCapacity);
+        REQUIRE(executor.surviving_shots() == kCapacity);
+        splits += executor.num_splits();
+        for (uint32_t lane = 0; lane < kCapacity; ++lane) {
+            uint64_t bits = 0;
+            for (uint32_t record = 0; record < plan.num_visible_records; ++record) {
+                bits |= uint64_t{executor.measurement(lane, record)} << record;
+            }
+            ++counts[bits];
+        }
+    }
+    require_counts_follow(plan, counts, kShots);
+    REQUIRE(splits > 0);
+}
+
+TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
+          "[conditioned][sampling]") {
+    Xoshiro256PlusPlus rng(0x7061);
     uint32_t sampled = 0;
     for (uint32_t trial = 0; sampled < 24; ++trial) {
         const std::string source = random_feed_forward_source(rng, 2 + trial % 3, trial % 2 == 1);
@@ -631,45 +728,20 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
             continue;
         }
         ++sampled;
-        const sampling::ExecutablePlan executable(plan);
-
-        SECTION("scalar " + std::to_string(sampled)) {
-            sampling::Executor executor(executable, 7060 + trial);
-            std::map<uint64_t, uint32_t> counts;
-            for (uint32_t shot = 0; shot < kShots; ++shot) {
-                executor.run_frame_shot();
-                uint64_t bits = 0;
-                for (size_t record = 0; record < executor.visible_records().size(); ++record) {
-                    bits |= uint64_t{executor.visible_records()[record]} << record;
-                }
-                ++counts[bits];
-            }
-            require_counts_follow(plan, counts, kShots);
-        }
-        SECTION("shared " + std::to_string(sampled)) {
-            const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
-            const sampling::EarlyPostselection checks(executable);
-            sampling::SharingExecutor executor(executable, noise, checks, kCapacity, 1, true,
-                                               nullptr, sampling::kDefaultSharedWorkerStateBudget,
-                                               sampling::BatchOutputMode::Rows);
-            const SeedRoot root = seed_root_from_seed(7061 + trial);
-            std::map<uint64_t, uint32_t> counts;
-            for (uint32_t batch = 0; batch < kBatches; ++batch) {
-                executor.run_batch(root, batch * kCapacity, kCapacity);
-                REQUIRE(executor.surviving_shots() == kCapacity);
-                splits += executor.num_splits();
-                for (uint32_t lane = 0; lane < kCapacity; ++lane) {
-                    uint64_t bits = 0;
-                    for (uint32_t record = 0; record < plan.num_visible_records; ++record) {
-                        bits |= uint64_t{executor.measurement(lane, record)} << record;
-                    }
-                    ++counts[bits];
-                }
-            }
-            require_counts_follow(plan, counts, kShots);
-            REQUIRE(splits > 0);
-        }
+        require_sampling_follows(plan, 7060 + 2 * trial);
     }
+
+    // Rounds that release a frame coordinate before each conditioned gate.
+    const std::string rounds =
+        "H 1\nMX 0\nCS rec[-1] 1\n"
+        "H 2\nCX 1 2\nCSQRT_X rec[-1] 2\nM 2\n"
+        "MX 0\nCH rec[-1] 3\nMX 3\n"
+        "CSQRT_Y rec[-2] 4\nMR 4\n"
+        "H 1\nM 1\n";
+    CAPTURE(rounds);
+    const SamplingPlan plan = frame_plan(clifft::parse(rounds));
+    REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) >= 1);
+    require_sampling_follows(plan, 7200);
 }
 
 }  // namespace

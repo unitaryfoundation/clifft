@@ -820,6 +820,14 @@ class FrameRegions {
         const HeisenbergOp& op = hir_.ops[operation];
         scratch_.load(hir_.mask_view(op));
         ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
+        // A gate that would grow the frame first gives back the coordinates
+        // that measurements have fixed. Gates on qubits that are measured
+        // soon after, round after round, then keep the frame bounded while
+        // other qubits hold it live.
+        if (live_ && !known_.empty() && first_x_at_or_above(resolved.body, frame_width_)) {
+            settle_known_frame(lines, /*release_partial=*/true);
+            resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
+        }
         // An inert Z on a dormant coordinate would enter the sign and become
         // a conditional Clifford of its own.
         drop_inert_frame_terms(&resolved.body);
@@ -1229,7 +1237,7 @@ class FrameRegions {
     // release_partial the plan then releases those coordinates one by one,
     // and a region that starts here finds them in |0> and can be reduced on
     // them. Called only between regions, and with release_partial only at the
-    // start of one.
+    // start of one or before a conditioned gate that would grow the frame.
     void settle_known_frame(std::span<const uint32_t> lines, bool release_partial) {
         assert(pending_.empty());
         if (!live_) {
