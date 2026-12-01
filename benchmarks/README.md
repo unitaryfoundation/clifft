@@ -47,6 +47,19 @@ check requires both variants to select active width six. This tracks the cost
 of optimizing the auxiliary noise wires introduced by reconstruction; it does
 not measure sampling.
 
+`sample_runtime_frame_scalar_4096_shots` and
+`sample_runtime_frame_shared_16384_shots` exercise runtime Clifford-frame
+execution on a generated 16-qubit, four-round circuit with coupled Bell pairs,
+pre-T `X_ERROR(0.015)` noise, signed T/T_DAG regions alongside a width-two
+active core, and full-frame measurement and reset at the end of each round.
+Both compile the program once per process with `runtime_frame = true` and time
+prepared single-worker sampling with full measurement records (capacity 8,192
+for the shared row), excluding compilation and first-use preparation. Untimed
+checks verify that the compiled plan uses a runtime frame, carries nonzero
+active width, contains conditional Cliffords before and after a frame
+retirement, measures the frame, and runs on the requested scalar or shared
+executor.
+
 ### Shared survivor sampling
 
 Shared execution can reduce repeated coefficient evolution, but its preparation
