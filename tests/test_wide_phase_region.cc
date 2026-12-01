@@ -7,7 +7,9 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <random>
+#include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 using namespace clifft;
@@ -79,7 +81,165 @@ std::vector<PhaseTerm> decode(const phase_detail::WideRewrite& rewrite,
     return terms;
 }
 
+// A T rotation about a signed product of Z on the listed qubits, or T_DAG.
+struct ZRotation {
+    std::vector<uint32_t> qubits;
+    bool dagger = false;
+    bool negative = false;
+};
+
+std::vector<phase_detail::AxisRotation> axis_rotations(const std::vector<ZRotation>& rotations,
+                                                       uint32_t num_qubits) {
+    std::vector<phase_detail::AxisRotation> result;
+    for (const ZRotation& rotation : rotations) {
+        PauliString axis(num_qubits);
+        for (uint32_t q : rotation.qubits) {
+            axis.set_pauli(q, false, true);
+        }
+        axis.set_sign(rotation.negative);
+        result.push_back({std::move(axis), rotation.dagger});
+    }
+    return result;
+}
+
+// Eighths of a turn that diagonal rotations give a computational basis state.
+unsigned eigenphase(const std::vector<ZRotation>& rotations, const std::vector<bool>& state) {
+    unsigned value = 0;
+    for (const ZRotation& rotation : rotations) {
+        bool parity = rotation.negative;
+        for (uint32_t q : rotation.qubits) {
+            parity ^= state[q];
+        }
+        value += parity ? (rotation.dagger ? 7 : 1) : 0;
+    }
+    return value & 7;
+}
+
+unsigned eigenphase(const phase_detail::WideRewrite& rewrite, const std::vector<bool>& state) {
+    unsigned value = 0;
+    for (const auto& [axis, coefficient] : rewrite.phases) {
+        bool parity = axis.sign();
+        for (uint32_t q = 0; q < state.size(); ++q) {
+            parity ^= axis.z().bit_get(q) && state[q];
+        }
+        value += parity ? coefficient : 0;
+    }
+    return value & 7;
+}
+
 }  // namespace
+
+TEST_CASE("Rotation regions with more axes than two mask words keep their eigenphases",
+          "[optimizer]") {
+    // One T per qubit makes every Z an independent axis. Doubly controlled
+    // phases on random triples add a cubic part, and repeated or inverted
+    // rotations give the reduction something to cancel.
+    constexpr uint32_t kQubits = 200;
+    std::mt19937_64 rng(780);
+    std::vector<ZRotation> rotations;
+    for (uint32_t q = 0; q < kQubits; ++q) {
+        rotations.push_back({{q}, false, q % 5 == 0});
+    }
+    for (unsigned gadget = 0; gadget < 60; ++gadget) {
+        const uint32_t a = rng() % kQubits;
+        const uint32_t b = (a + 1 + rng() % (kQubits - 1)) % kQubits;
+        uint32_t c = rng() % kQubits;
+        while (c == a || c == b) {
+            c = rng() % kQubits;
+        }
+        const bool inverse = gadget % 4 == 3;
+        for (const std::vector<uint32_t>& qubits :
+             std::vector<std::vector<uint32_t>>{{a}, {b}, {c}, {a, b}, {a, c}, {b, c}, {a, b, c}}) {
+            rotations.push_back({qubits, (qubits.size() == 2) != inverse, rng() % 3 == 0});
+        }
+    }
+    for (uint32_t q = 0; q < kQubits; q += 2) {
+        rotations.push_back({{q}, q % 4 == 0, false});
+    }
+
+    const auto axes = axis_rotations(rotations, kQubits);
+    const KnownStabilizers fixed;
+    phase_detail::WideBudget narrow_budget;
+    const auto narrow = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, narrow_budget);
+    REQUIRE(std::get<phase_detail::ReductionLimit>(narrow) == phase_detail::ReductionLimit::Axes);
+
+    phase_detail::WideBudget budget;
+    const auto reduced =
+        phase_detail::reduce_rotations(kQubits, axes, fixed, phase_detail::kMaxParityAxes, budget);
+    const auto& rewrite = std::get<phase_detail::WideRewrite>(reduced);
+    REQUIRE(rewrite.end == rotations.size());
+    REQUIRE(rewrite.t_count < rotations.size());
+    for (const auto& [axis, coefficient] : rewrite.phases) {
+        REQUIRE(axis.x().is_zero());
+        REQUIRE(axis.is_hermitian());
+    }
+
+    std::vector<bool> state(kQubits, false);
+    const unsigned global_phase =
+        (eigenphase(rotations, state) + 8 - eigenphase(rewrite, state)) & 7;
+    for (unsigned sample = 0; sample < 200; ++sample) {
+        for (uint32_t q = 0; q < kQubits; ++q) {
+            state[q] = (rng() & 1) != 0;
+        }
+        CAPTURE(sample);
+        REQUIRE(((eigenphase(rotations, state) + 8 - eigenphase(rewrite, state)) & 7) ==
+                global_phase);
+    }
+}
+
+TEST_CASE("Rotation regions name the limit that stops their reduction", "[optimizer]") {
+    using phase_detail::ReductionLimit;
+    using phase_detail::WideRewrite;
+    const KnownStabilizers fixed;
+    const auto single_t = [](uint32_t count) {
+        std::vector<ZRotation> rotations;
+        for (uint32_t q = 0; q < count; ++q) {
+            rotations.push_back({{q}});
+        }
+        return rotations;
+    };
+
+    SECTION("independent axes") {
+        constexpr uint32_t kQubits = 129;
+        const auto axes = axis_rotations(single_t(kQubits), kQubits);
+        phase_detail::WideBudget budget;
+        const auto at_limit =
+            phase_detail::reduce_rotations(kQubits, std::span(axes).first(128), fixed, 128, budget);
+        REQUIRE(std::get<WideRewrite>(at_limit).end == 128);
+        const auto over = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, budget);
+        REQUIRE(std::get<ReductionLimit>(over) == ReductionLimit::Axes);
+        const auto wider = phase_detail::reduce_rotations(kQubits, axes, fixed, 129, budget);
+        REQUIRE(std::get<WideRewrite>(wider).end == kQubits);
+        REQUIRE(std::get<WideRewrite>(wider).t_count == kQubits);
+    }
+
+    SECTION("distinct parities") {
+        constexpr uint32_t kQubits = 12;
+        const auto axes = axis_rotations(single_t(kQubits), kQubits);
+        phase_detail::WideBudget budget;
+        budget.max_terms = kQubits - 1;
+        const auto reduced = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, budget);
+        REQUIRE(std::get<ReductionLimit>(reduced) == ReductionLimit::Terms);
+    }
+
+    SECTION("synthesis work") {
+        // The allowance bounds the synthesis and not the pass that reads the
+        // region, which here costs many times more than the allowance.
+        constexpr uint32_t kQubits = 200;
+        const auto axes = axis_rotations(single_t(kQubits), kQubits);
+        phase_detail::WideBudget budget;
+        budget.max_updates = 20000;
+        const auto reduced = phase_detail::reduce_rotations(kQubits, axes, fixed,
+                                                            phase_detail::kMaxParityAxes, budget);
+        REQUIRE(std::get<WideRewrite>(reduced).end == kQubits);
+
+        phase_detail::WideBudget exhausted;
+        exhausted.max_updates = 1;
+        const auto stopped = phase_detail::reduce_rotations(
+            kQubits, axes, fixed, phase_detail::kMaxParityAxes, exhausted);
+        REQUIRE(std::get<ReductionLimit>(stopped) == ReductionLimit::Search);
+    }
+}
 
 TEST_CASE("Output aligned wide phase rewrites preserve signed eigenphases", "[optimizer]") {
     std::mt19937_64 rng(5522026);

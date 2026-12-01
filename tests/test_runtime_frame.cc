@@ -1746,6 +1746,57 @@ TEST_CASE("A frame over more than 64 coordinates follows the fault of every pair
     }
 }
 
+TEST_CASE("A T region with more axes than two mask words reduces on a frame",
+          "[runtime_frame][sampling]") {
+    // The T and T_DAG of a pair cancel on its Bell state, and every pair adds
+    // an independent axis to the one region, so its parities need more than
+    // two mask words. A certain X error flips one sign on three of the pairs,
+    // one per mask word. The check of such a pair reads one in half of the
+    // shots, and every other check reads zero in every shot.
+    constexpr uint32_t kPairs = 130;
+    constexpr std::array<uint32_t, 3> kFaulty{5, 70, 129};
+    constexpr uint32_t kShots = 400;
+    const auto faulty = [&](uint32_t pair) { return std::ranges::count(kFaulty, pair) != 0; };
+    std::string prepare;
+    std::string rotate;
+    std::string check;
+    for (uint32_t pair = 0; pair < kPairs; ++pair) {
+        const std::string a = std::to_string(pair);
+        const std::string b = std::to_string(pair + kPairs);
+        prepare += "H " + a + "\nCX " + a + " " + b + "\n";
+        if (faulty(pair)) {
+            prepare += "X_ERROR(1) " + a + "\n";
+        }
+        rotate += "T " + a + "\nT_DAG " + b + "\n";
+        check += "MPP X" + a + "*X" + b + "\n";
+    }
+    const HirModule hir = clifft::trace(clifft::parse(prepare + rotate + check));
+    REQUIRE_THROWS_AS(sampling::plan_sampling(hir), std::overflow_error);
+    const SamplingPlan plan = sampling::plan_sampling(hir, {.runtime_frame = true});
+    REQUIRE(plan.peak_active_width == 0);
+    REQUIRE(plan.frame_width == kFaulty.size());
+
+    const sampling::ExecutablePlan executable(plan);
+    sampling::Executor executor(executable, 780);
+    std::array<uint32_t, kFaulty.size()> ones{};
+    for (uint32_t shot = 0; shot < kShots; ++shot) {
+        executor.run_frame_shot();
+        const auto records = executor.visible_records();
+        for (uint32_t pair = 0; pair < kPairs; ++pair) {
+            if (!faulty(pair)) {
+                REQUIRE(records[pair] == 0);
+            }
+        }
+        for (size_t i = 0; i < kFaulty.size(); ++i) {
+            ones[i] += records[kFaulty[i]];
+        }
+    }
+    const double sigma = std::sqrt(0.25 / kShots);
+    for (uint32_t count : ones) {
+        REQUIRE(std::abs(double(count) / kShots - 0.5) <= 6.0 * sigma);
+    }
+}
+
 TEST_CASE("Sampled frame plans follow their exact distribution", "[runtime_frame][sampling]") {
     Xoshiro256PlusPlus rng(704);
     constexpr uint32_t kShots = 8000;

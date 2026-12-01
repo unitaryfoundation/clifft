@@ -5,6 +5,7 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/optimizer/phase_polynomial.h"
 #include "clifft/sampling/batch/executor.h"
 #include "clifft/sampling/batch/tuning.h"
 #include "clifft/sampling/planner.h"
@@ -273,6 +274,21 @@ TEST_CASE("Frame selection reports what a frame does not support", "[reconstruct
     const Program probed_program = Program::compile(probed, probed_hir, false, true, {}, true);
     REQUIRE(probed_program.original().uses_runtime_frame());
     REQUIRE(probed_program.runtime_frame_fallback_reason().empty());
+}
+
+TEST_CASE("Frame selection names the limit that leaves a T region unreduced",
+          "[reconstruction][expensive]") {
+    // Every pair adds an independent axis to the one T region: one more than
+    // the reducer's parity masks hold. The region then keeps a signed rotation
+    // for every pair, which no dense state fits.
+    const Circuit source = signed_pairs(phase_detail::kMaxParityAxes + 1, 0);
+    const std::string limit = std::to_string(phase_detail::kMaxParityAxes);
+    try {
+        (void)Program::compile(source, trace(source), false, true, {}, true);
+        FAIL("a region beyond the axis limit must not fit a dense state");
+    } catch (const std::overflow_error& overflow) {
+        REQUIRE(std::string_view(overflow.what()).find(limit) != std::string_view::npos);
+    }
 }
 
 TEST_CASE("Automatic frame selection takes a reconstruction below its width floor",

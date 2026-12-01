@@ -5,6 +5,7 @@
 #include "clifft/optimizer/phase_polynomial.h"
 
 #include <span>
+#include <variant>
 
 namespace clifft::phase_detail {
 
@@ -60,6 +61,7 @@ struct PhaseRegion {
 
 extern template struct PhaseRegion<64>;
 extern template struct PhaseRegion<128>;
+extern template struct PhaseRegion<kMaxParityAxes>;
 
 struct WideRewrite {
     size_t end;
@@ -84,14 +86,25 @@ struct AxisRotation {
     bool dagger = false;
 };
 
+// The limit that kept reduce_rotations from reducing a region.
+enum class ReductionLimit : uint8_t {
+    Axes,    // More independent axes than max_axes.
+    Terms,   // More distinct parities than the budget's term table holds.
+    Search,  // Synthesis used up the budget's work allowance.
+};
+
 // Reduce the longest prefix of rotations that forms one commuting region on a
 // state stabilized by `fixed`. Unlike try_wide_region this takes the axes
 // directly and returns the rewrite whether or not it lowers the T count, so
 // the caller can weigh it against its own alternative. The rewrite's end is
-// the number of rotations it covers. No value means the prefix needs more than
-// variable_limit independent axes or the budget ran out.
-std::optional<WideRewrite> reduce_rotations(uint32_t num_qubits,
-                                            std::span<const AxisRotation> rotations,
-                                            const KnownStabilizers& fixed, uint32_t variable_limit,
-                                            WideBudget& budget);
+// the number of rotations it covers.
+//
+// A region may have up to max_axes independent axes, at most kMaxParityAxes.
+// Reading the rotations costs one pass over the axes for each, like the
+// caller's own handling of them, and is not charged to the budget; its work
+// allowance covers the synthesis and its term limit the parity table.
+std::variant<WideRewrite, ReductionLimit> reduce_rotations(uint32_t num_qubits,
+                                                           std::span<const AxisRotation> rotations,
+                                                           const KnownStabilizers& fixed,
+                                                           uint32_t max_axes, WideBudget& budget);
 }  // namespace clifft::phase_detail

@@ -130,6 +130,7 @@ TEST_CASE("Parity synthesis preserves eigenphases across coordinate widths", "[o
         check_synthesis<64>(width, 8);
     for (uint32_t width : {65, 87, 128})
         check_synthesis<128>(width, 8);
+    check_synthesis<kMaxParityAxes>(150, 2);
 }
 
 TEST_CASE("Nonlinear observer pullbacks fit in less work than scanning the parities",

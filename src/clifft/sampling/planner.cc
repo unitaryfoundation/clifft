@@ -675,8 +675,20 @@ void process_instrument(const HirModule& hir, const HeisenbergOp& op, uint32_t n
                   source_lines);
 }
 
-// Region axes are tracked as multiword parity masks of this many bits.
-constexpr uint32_t kMaxRegionAxes = 128;
+// Names the limit that kept the frame planner from reducing a T region.
+std::string describe(phase_detail::ReductionLimit limit, const phase_detail::WideBudget& budget) {
+    switch (limit) {
+        case phase_detail::ReductionLimit::Axes:
+            return "a T region with more than " + std::to_string(phase_detail::kMaxParityAxes) +
+                   " independent rotation axes was not reduced";
+        case phase_detail::ReductionLimit::Terms:
+            return "a T region with more than " + std::to_string(budget.max_terms) +
+                   " distinct rotation axes was not reduced";
+        case phase_detail::ReductionLimit::Search:
+            return "a T region was not reduced within the planner's work allowance";
+    }
+    return "a T region was not reduced";
+}
 
 // An entry sign with more terms than this is named by one derived symbol that
 // every conditional Clifford needing it shares.
@@ -741,13 +753,14 @@ class FrameRegions {
   public:
     FrameRegions(const HirModule& hir, SamplingPlan& plan, uint32_t& active_width,
                  CoordinateFrame& coordinates, SymbolicPauliFrame& symbolic_frame,
-                 uint32_t num_hir_symbols)
+                 uint32_t num_hir_symbols, std::string* region_limit)
         : hir_(hir),
           plan_(plan),
           active_width_(active_width),
           coordinates_(coordinates),
           symbolic_frame_(symbolic_frame),
           num_hir_symbols_(num_hir_symbols),
+          region_limit_(region_limit),
           added_((hir.num_qubits + 63) / 64),
           scratch_((hir.num_qubits + 63) / 64) {}
 
@@ -1415,9 +1428,16 @@ class FrameRegions {
             dormant.insert(std::move(z));
         }
         phase_detail::WideBudget budget;
-        const auto rewrite =
-            phase_detail::reduce_rotations(n, rotations, dormant, kMaxRegionAxes, budget);
-        if (!rewrite || rewrite->end == 0) {
+        const auto reduced = phase_detail::reduce_rotations(n, rotations, dormant,
+                                                            phase_detail::kMaxParityAxes, budget);
+        if (const auto* limit = std::get_if<phase_detail::ReductionLimit>(&reduced)) {
+            if (region_limit_ != nullptr && region_limit_->empty()) {
+                *region_limit_ = describe(*limit, budget);
+            }
+            return {};
+        }
+        const auto* rewrite = &std::get<phase_detail::WideRewrite>(reduced);
+        if (rewrite->end == 0) {
             return {};
         }
         const auto member = [&](size_t i) -> const PendingRotation& {
@@ -1605,6 +1625,9 @@ class FrameRegions {
     SymbolicPauliFrame& symbolic_frame_;
     // Derived symbols take the ids after the ones the HIR defines.
     uint32_t num_hir_symbols_;
+    // Where the first region the reducer gives up on names its limit, if the
+    // caller asked.
+    std::string* region_limit_;
     uint32_t num_derived_symbols_ = 0;
     // Dense copies of HIR Paulis: the rotation being added, and any other.
     DensePauliScratch added_;
@@ -1739,7 +1762,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     std::optional<FrameRegions> regions;
     if (options.runtime_frame && runtime_frame_unsupported_reason(hir).empty()) {
         regions.emplace(hir, plan, active_width, coordinates, symbolic_frame,
-                        requirements.symbol_count);
+                        requirements.symbol_count, options.frame_region_limit);
     }
     // The symbolic frame takes every Pauli correction that depends on the shot.
     const auto apply_frame_pauli = [&](MaskView x, MaskView z, const AffineBool& condition) {
