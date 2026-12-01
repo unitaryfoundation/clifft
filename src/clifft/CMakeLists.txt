@@ -6,6 +6,7 @@ add_library(clifft_core STATIC
     circuit/qasm2_parser.cc
     tableau/pauli_string.cc
     tableau/tableau.cc
+    tableau/quarter_turns.cc
     frontend/frontend.cc
     optimizer/hir_pass_manager.cc
     optimizer/global_reconstruction.cc
