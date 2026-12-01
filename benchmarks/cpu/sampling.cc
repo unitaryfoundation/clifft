@@ -549,6 +549,98 @@ void sample_runtime_frame(benchmark::State& state, bool shared, uint32_t shots) 
     state.SetItemsProcessed(state.iterations() * shots);
 }
 
+// Builds a single wide signed T region whose fixed-sign core cancels while
+// interleaved X_ERROR faults turn paired weight-3 T/T_DAG layers into hundreds
+// of firing conditional Cliffords on a two-word frame tableau.
+std::string runtime_frame_cliffords_text(uint32_t num_qubits, uint32_t paired_layers,
+                                         double error_rate) {
+    std::ostringstream source;
+    source << "H";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\n";
+    for (uint32_t layer = 0; layer < paired_layers; ++layer) {
+        const uint32_t s1 = 1 + (layer % 3);
+        const uint32_t s2 = 4 + ((layer * 2) % 5);
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            const uint32_t a = (q + s1) % num_qubits;
+            const uint32_t b = (q + s2) % num_qubits;
+            source << "CX " << a << " " << q << " " << b << " " << q << "\nT " << q << "\nCX " << b
+                   << " " << q << " " << a << " " << q << "\n";
+        }
+        source << "X_ERROR(" << error_rate << ")";
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            source << " " << q;
+        }
+        source << "\n";
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            const uint32_t a = (q + s1) % num_qubits;
+            const uint32_t b = (q + s2) % num_qubits;
+            source << "CX " << a << " " << q << " " << b << " " << q << "\nT_DAG " << q << "\nCX "
+                   << b << " " << q << " " << a << " " << q << "\n";
+        }
+    }
+    source << "H";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\nM";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\n";
+    return source.str();
+}
+
+const Program& runtime_frame_cliffords_program() {
+    static const Program program = [] {
+        const auto circuit = parse(runtime_frame_cliffords_text(72, 8, 0.15));
+        auto hir = trace(circuit);
+        default_hir_pass_manager().run(hir);
+        return Program::compile(circuit, hir, false, true, {}, true);
+    }();
+    return program;
+}
+
+// Exercises the scalar conditional-Clifford kernel on a two-word runtime frame
+// tableau where hundreds of weight-3 turns fire per shot.
+void sample_runtime_frame_cliffords_scalar(benchmark::State& state) {
+    const auto& program = runtime_frame_cliffords_program();
+    const auto& plan = program.sampling_plan(true);
+    if (!plan.uses_runtime_frame()) {
+        state.SkipWithError("expected a runtime Clifford frame plan: " +
+                            program.runtime_frame_fallback_reason());
+        return;
+    }
+    uint32_t cliffords = 0;
+    for (size_t i = 0; i < plan.num_actions(); ++i) {
+        if (plan.inspect_action(i).starts_with("FRAME_CLIFFORD ")) {
+            ++cliffords;
+        }
+    }
+    if (plan.num_qubits() <= 64 || cliffords < 500) {
+        state.SkipWithError("heavy conditional-Clifford plan did not reach expected size");
+        return;
+    }
+    constexpr uint32_t shots = 64;
+    const SamplingOptions options{.threads = 1, .sharing = false};
+    const auto warmup = clifft::sample(program, 16, 731, sampling::SamplingOutputs(true), options);
+    if (warmup.execution.executor != sampling::SamplingExecutor::Scalar) {
+        state.SkipWithError("expected scalar execution on heavy conditional-Clifford plan");
+        return;
+    }
+    uint64_t seed = 732;
+    for ([[maybe_unused]] auto _ : state) {
+        auto result =
+            clifft::sample(program, shots, seed++, sampling::SamplingOutputs(true), options);
+        benchmark::DoNotOptimize(result);
+    }
+    state.counters["active_width"] = plan.peak_active_width();
+    state.counters["cliffords"] = cliffords;
+    state.SetItemsProcessed(state.iterations() * shots);
+}
+
 BENCHMARK(sample_qv10)->Name("sample_qv10_100_shots");
 BENCHMARK(sample_cultivation_d5)->Name("sample_cultivation_d5_1000_shots");
 BENCHMARK(sample_early_rejection)->Name("sample_early_rejection_1000_shots");
@@ -599,5 +691,7 @@ BENCHMARK_CAPTURE(sample_runtime_frame, scalar, false, 4096)
     ->Name("sample_runtime_frame_scalar_4096_shots");
 BENCHMARK_CAPTURE(sample_runtime_frame, shared, true, 16384)
     ->Name("sample_runtime_frame_shared_16384_shots");
+BENCHMARK(sample_runtime_frame_cliffords_scalar)
+    ->Name("sample_runtime_frame_cliffords_scalar_64_shots");
 
 }  // namespace
