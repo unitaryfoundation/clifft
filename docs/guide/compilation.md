@@ -291,8 +291,10 @@ Things to know when choosing it:
   on the same qubits is therefore reduced in every round. When they fix only
   part of it, such as a factory's ancillas while its output stays unmeasured,
   the frame gives that part back where the next T region starts, and the
-  region is reduced on it. T gates on what the frame still covers are applied
-  one at a time without the reduction.
+  region is reduced on it. It also gives it back before a
+  [conditioned gate](#conditioned-gates) that would otherwise grow the frame.
+  T gates on what the frame still covers are applied one at a time without
+  the reduction.
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the

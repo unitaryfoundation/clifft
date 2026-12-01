@@ -174,7 +174,9 @@ tableau to the identity so the next $T$ region starts cleanly. When measurements
 pin only part of the frame (such as factory ancillas while output qubits stay
 unmeasured), the planner decouples and releases those pinned coordinates at the
 start of the next $T$ region so rotations on them can still be reduced
-statically.
+statically. It releases them as well before a conditioned gate that would add a
+coordinate to the frame, so feed-forward on qubits that are measured round after
+round keeps $r_j$ bounded while other qubits hold the frame live.
 
 ## Limitations and Tradeoffs
 
