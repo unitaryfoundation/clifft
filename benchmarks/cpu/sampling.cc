@@ -402,6 +402,256 @@ void prepare_shared_cultivation_d5_first_use(benchmark::State& state) {
     }
 }
 
+std::string runtime_frame_rounds_text(uint32_t pairs, uint32_t rounds) {
+    std::ostringstream source;
+    const uint32_t num_qubits = 2 * pairs;
+    for (uint32_t round = 0; round < rounds; ++round) {
+        // Prepare Bell pairs coupled by CZ so every pair keeps its Z_{2p} Z_{2p+1}
+        // stabilizer (allowing T/T_DAG to cancel in the fixed-sign core) while
+        // the X stabilizers span neighboring pairs.
+        source << "H";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair);
+        }
+        source << "\nCX";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair) << " " << (2 * pair + 1);
+        }
+        source << "\n";
+        if (pairs > 1) {
+            source << "CZ";
+            for (uint32_t pair = 0; pair + 1 < pairs; ++pair) {
+                source << " " << (2 * pair + 1) << " " << (2 * (pair + 1));
+            }
+            source << "\n";
+        }
+        // Pauli faults before the T layer give each pair's T/T_DAG a shot-
+        // dependent sign, triggering conditional Cliffords on the frame.
+        source << "X_ERROR(0.015)";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair);
+        }
+        source << "\nT";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair);
+        }
+        source << "\nT_DAG";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair + 1);
+        }
+        // Add two non-cancelling parity T rotations so the fixed-sign core also
+        // carries a small active quantum state alongside the frame.
+        if (pairs >= 3) {
+            source << "\nCX 0 2 2 4\nT 2 4\nCX 2 4 0 2";
+        }
+        source << "\n";
+        // Uncompute the entangling layer and measure + reset every qubit so
+        // frame measurements run and fix the full frame state, retiring it
+        // before the next round.
+        if (pairs > 1) {
+            source << "CZ";
+            for (uint32_t pair = 0; pair + 1 < pairs; ++pair) {
+                source << " " << (2 * pair + 1) << " " << (2 * (pair + 1));
+            }
+            source << "\n";
+        }
+        source << "CX";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair) << " " << (2 * pair + 1);
+        }
+        source << "\nH";
+        for (uint32_t pair = 0; pair < pairs; ++pair) {
+            source << " " << (2 * pair);
+        }
+        source << "\nMR";
+        for (uint32_t qubit = 0; qubit < num_qubits; ++qubit) {
+            source << " " << qubit;
+        }
+        source << "\n";
+    }
+    return source.str();
+}
+
+const Program& runtime_frame_program() {
+    static const Program program = [] {
+        const auto circuit = parse(runtime_frame_rounds_text(8, 4));
+        auto hir = trace(circuit);
+        default_hir_pass_manager().run(hir);
+        return Program::compile(circuit, hir, false, true, {}, true);
+    }();
+    return program;
+}
+
+bool validate_runtime_frame_plan(benchmark::State& state, const Program& program,
+                                 const sampling::ExecutablePlan& plan) {
+    if (!plan.uses_runtime_frame()) {
+        state.SkipWithError("expected a runtime Clifford frame plan: " +
+                            program.runtime_frame_fallback_reason());
+        return false;
+    }
+    uint32_t retirements = 0;
+    uint32_t cliffords = 0;
+    uint32_t cliffords_after_retirement = 0;
+    uint32_t frame_measurements = 0;
+    for (size_t i = 0; i < plan.num_actions(); ++i) {
+        const std::string action = plan.inspect_action(i);
+        if (action == "FRAME_RETIREMENT") {
+            ++retirements;
+        } else if (action.starts_with("FRAME_CLIFFORD ")) {
+            ++cliffords;
+            if (retirements > 0) {
+                ++cliffords_after_retirement;
+            }
+        } else if (action.starts_with("FRAME_MEASUREMENT ")) {
+            ++frame_measurements;
+        }
+    }
+    if (plan.peak_active_width() == 0 || retirements == 0 || cliffords_after_retirement == 0 ||
+        cliffords <= cliffords_after_retirement || frame_measurements == 0) {
+        state.SkipWithError("runtime frame plan did not exercise retirement and restart");
+        return false;
+    }
+    state.counters["active_width"] = plan.peak_active_width();
+    state.counters["retirements"] = retirements;
+    return true;
+}
+
+// Exercises scalar Executor or shared SharingExecutor execution on a
+// multi-round runtime Clifford frame plan where noise triggers conditional
+// Cliffords and each round measures, retires, and restarts the frame.
+void sample_runtime_frame(benchmark::State& state, bool shared, uint32_t shots) {
+    const auto& program = runtime_frame_program();
+    if (!validate_runtime_frame_plan(state, program, program.sampling_plan(true))) {
+        return;
+    }
+    const SamplingOptions options{
+        .threads = 1,
+        .batch_size = shared ? std::optional<uint32_t>{kSharedBatchCapacity} : std::nullopt,
+        .sharing = shared};
+    const uint32_t warmup_shots = shared ? shots : 64;
+    const auto warmup =
+        clifft::sample(program, warmup_shots, 731, sampling::SamplingOutputs(true), options);
+    const auto expected =
+        shared ? sampling::SamplingExecutor::Shared : sampling::SamplingExecutor::Scalar;
+    if (warmup.execution.executor != expected) {
+        state.SkipWithError("unexpected executor on runtime frame plan");
+        return;
+    }
+    uint64_t seed = 732;
+    for ([[maybe_unused]] auto _ : state) {
+        auto result =
+            clifft::sample(program, shots, seed++, sampling::SamplingOutputs(true), options);
+        benchmark::DoNotOptimize(result);
+    }
+    if (shared) {
+        state.counters["capacity"] = warmup.execution.batch_size;
+    }
+    state.SetItemsProcessed(state.iterations() * shots);
+}
+
+// Builds a single wide signed T region whose fixed-sign core cancels while
+// interleaved X_ERROR faults turn paired weight-3 T/T_DAG layers into hundreds
+// of firing conditional Cliffords on a two-word frame tableau.
+std::string runtime_frame_cliffords_text(uint32_t num_qubits, uint32_t paired_layers,
+                                         double error_rate) {
+    std::ostringstream source;
+    source << "H";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\n";
+    for (uint32_t layer = 0; layer < paired_layers; ++layer) {
+        const uint32_t s1 = 1 + (layer % 3);
+        const uint32_t s2 = 4 + ((layer * 2) % 5);
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            const uint32_t a = (q + s1) % num_qubits;
+            const uint32_t b = (q + s2) % num_qubits;
+            source << "CX " << a << " " << q << " " << b << " " << q << "\nT " << q << "\nCX " << b
+                   << " " << q << " " << a << " " << q << "\n";
+        }
+        source << "X_ERROR(" << error_rate << ")";
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            source << " " << q;
+        }
+        source << "\n";
+        for (uint32_t q = 0; q < num_qubits; ++q) {
+            const uint32_t a = (q + s1) % num_qubits;
+            const uint32_t b = (q + s2) % num_qubits;
+            source << "CX " << a << " " << q << " " << b << " " << q << "\nT_DAG " << q << "\nCX "
+                   << b << " " << q << " " << a << " " << q << "\n";
+        }
+    }
+    source << "H";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\nM";
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        source << " " << q;
+    }
+    source << "\n";
+    return source.str();
+}
+
+const Program& runtime_frame_cliffords_program() {
+    static const Program program = [] {
+        const auto circuit = parse(runtime_frame_cliffords_text(72, 8, 0.15));
+        auto hir = trace(circuit);
+        default_hir_pass_manager().run(hir);
+        return Program::compile(circuit, hir, false, true, {}, true);
+    }();
+    return program;
+}
+
+// Times conditional Cliffords on a two-word runtime frame tableau where
+// hundreds of turns fire per shot, so every shot ends on its own tableau. The
+// scalar Executor and the SharingExecutor apply the turns with different code;
+// the shared row runs each call as one batch.
+void sample_runtime_frame_cliffords(benchmark::State& state, bool shared, uint32_t shots) {
+    const auto& program = runtime_frame_cliffords_program();
+    const auto& plan = program.sampling_plan(true);
+    if (!plan.uses_runtime_frame()) {
+        state.SkipWithError("expected a runtime Clifford frame plan: " +
+                            program.runtime_frame_fallback_reason());
+        return;
+    }
+    uint32_t cliffords = 0;
+    for (size_t i = 0; i < plan.num_actions(); ++i) {
+        if (plan.inspect_action(i).starts_with("FRAME_CLIFFORD ")) {
+            ++cliffords;
+        }
+    }
+    if (plan.num_qubits() <= 64 || cliffords < 500) {
+        state.SkipWithError("heavy conditional-Clifford plan did not reach expected size");
+        return;
+    }
+    const SamplingOptions options{
+        .threads = 1,
+        .batch_size = shared ? std::optional<uint32_t>{shots} : std::nullopt,
+        .sharing = shared};
+    const uint32_t warmup_shots = shared ? shots : 16;
+    const auto warmup =
+        clifft::sample(program, warmup_shots, 731, sampling::SamplingOutputs(true), options);
+    const auto expected =
+        shared ? sampling::SamplingExecutor::Shared : sampling::SamplingExecutor::Scalar;
+    if (warmup.execution.executor != expected) {
+        state.SkipWithError("unexpected executor on heavy conditional-Clifford plan");
+        return;
+    }
+    uint64_t seed = 732;
+    for ([[maybe_unused]] auto _ : state) {
+        auto result =
+            clifft::sample(program, shots, seed++, sampling::SamplingOutputs(true), options);
+        benchmark::DoNotOptimize(result);
+    }
+    state.counters["active_width"] = plan.peak_active_width();
+    state.counters["cliffords"] = cliffords;
+    if (shared) {
+        state.counters["capacity"] = warmup.execution.batch_size;
+    }
+    state.SetItemsProcessed(state.iterations() * shots);
+}
+
 BENCHMARK(sample_qv10)->Name("sample_qv10_100_shots");
 BENCHMARK(sample_cultivation_d5)->Name("sample_cultivation_d5_1000_shots");
 BENCHMARK(sample_early_rejection)->Name("sample_early_rejection_1000_shots");
@@ -448,5 +698,13 @@ BENCHMARK_CAPTURE(sample_shared_cultivation<7>, incremental_d7,
 BENCHMARK(prepare_shared_cultivation_d5)->Name("prepare_shared_cultivation_d5_compact_grouped");
 BENCHMARK(prepare_shared_cultivation_d5_first_use)
     ->Name("prepare_shared_cultivation_d5_first_use_compact_grouped");
+BENCHMARK_CAPTURE(sample_runtime_frame, scalar, false, 4096)
+    ->Name("sample_runtime_frame_scalar_4096_shots");
+BENCHMARK_CAPTURE(sample_runtime_frame, shared, true, 16384)
+    ->Name("sample_runtime_frame_shared_16384_shots");
+BENCHMARK_CAPTURE(sample_runtime_frame_cliffords, scalar, false, 64)
+    ->Name("sample_runtime_frame_cliffords_scalar_64_shots");
+BENCHMARK_CAPTURE(sample_runtime_frame_cliffords, shared, true, 256)
+    ->Name("sample_runtime_frame_cliffords_shared_256_shots");
 
 }  // namespace
