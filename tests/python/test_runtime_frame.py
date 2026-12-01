@@ -9,6 +9,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
+from qiskit.quantum_info import SparsePauliOp
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import pauli_error
 from utils_qiskit import qiskit_statevector, stim_to_qiskit_noiseless
@@ -657,3 +658,130 @@ def test_noise_groups_follow_a_frame_measurement_that_signs_a_later_rotation(
     parity, last = result.measurements[:, 0], result.measurements[:, 1]
     assert parity.any() and last.any()
     assert not (parity & last).any()
+
+
+def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
+    """Expectation probes inside and after a signed T region match Aer and the static plan."""
+    preparation = "H 0 2\nCX 0 1"
+    flip = 0.3
+    region = "T 0\nT_DAG 1\nT 2"
+    later = "R_Z(0.35) 0"
+    text = (
+        f"{preparation}\n"
+        f"X_ERROR({flip}) 0\n"
+        f"{region}\n"
+        f"EXP_VAL X0*X1 Y0*X1 X2 Z0\n"
+        f"{later}\n"
+        f"EXP_VAL X0*X1 Y0*X1 Z0*Z1\n"
+        f"M 0 1 2\n"
+        f"DETECTOR rec[-3] rec[-2]\n"
+        f"OBSERVABLE_INCLUDE(0) rec[-1]\n"
+    )
+    fixed, frame = _programs(text)
+    assert frame.original_plan.uses_runtime_frame
+    assert "FRAME_EXPECTATION" in frame.original_plan.inspect()
+
+    # Compute exact unconditional expectations at both probe sites with Qiskit Aer.
+    qc_mid = stim_to_qiskit_noiseless(preparation)
+    qc_mid.append(pauli_error([("X", flip), ("I", 1 - flip)]), [0])
+    qc_mid = qc_mid.compose(stim_to_qiskit_noiseless(region))
+    qc_end = qc_mid.compose(stim_to_qiskit_noiseless(later))
+    qc_mid.save_density_matrix(label="mid")
+    qc_end.save_density_matrix(label="end")
+    sim = AerSimulator(method="density_matrix")
+    rho_mid = np.asarray(sim.run(qc_mid, shots=1).result().data()["mid"])
+    rho_end = np.asarray(sim.run(qc_end, shots=1).result().data()["end"])
+    aer_means = np.array(
+        [
+            *(
+                np.real(np.trace(rho_mid @ SparsePauliOp(op).to_matrix()))
+                for op in ("IXX", "IXY", "XII", "IIZ")
+            ),
+            *(
+                np.real(np.trace(rho_end @ SparsePauliOp(op).to_matrix()))
+                for op in ("IXX", "IXY", "IZZ")
+            ),
+        ]
+    )
+
+    shots = 50_000
+    expected = clifft.sample(fixed, shots, seed=61)
+    actual = clifft.sample(frame, shots, seed=62)
+    assert actual.execution.executor == "scalar"
+    assert actual.exp_vals.shape == (shots, 7)
+    np.testing.assert_allclose(actual.exp_vals.mean(axis=0), aer_means, atol=0.025)
+    np.testing.assert_allclose(
+        actual.exp_vals.mean(axis=0), expected.exp_vals.mean(axis=0), atol=0.025
+    )
+
+    # Postselected survivor rows and fixed-fault sampling preserve frame expectations.
+    fixed_post, frame_post = _programs(text, postselection_mask=[1])
+    surv_expected = clifft.sample_survivors(fixed_post, shots, seed=63, keep_records=True)
+    surv_actual = clifft.sample_survivors(frame_post, shots, seed=64, keep_records=True)
+    assert surv_actual.execution.executor == "scalar"
+    assert surv_actual.exp_vals.shape == (surv_actual.passed_shots, 7)
+    np.testing.assert_allclose(
+        surv_actual.exp_vals.mean(axis=0), surv_expected.exp_vals.mean(axis=0), atol=0.035
+    )
+
+    for k in (0, 1):
+        k_expected = clifft.sample_k(fixed, 12_000, k, seed=70 + k)
+        k_actual = clifft.sample_k(frame, 12_000, k, seed=80 + k)
+        np.testing.assert_allclose(
+            k_actual.exp_vals.mean(axis=0), k_expected.exp_vals.mean(axis=0), atol=0.035
+        )
+
+
+def test_unretained_exp_val_probes_share_trajectories() -> None:
+    text = SIGNED_PAIR + "EXP_VAL X0*X1 Y0*X1\n"
+    _, frame = _programs(text)
+    _, frame_post = _programs(text, postselection_mask=[1])
+    assert frame.original_plan.uses_runtime_frame
+    with pytest.raises(ValueError, match="retained EXP_VAL"):
+        clifft.sample(frame, 512, seed=1, sharing=True)
+    with pytest.raises(ValueError, match="retained EXP_VAL"):
+        clifft.sample_survivors(frame_post, 512, seed=1, keep_records=True, sharing=True)
+
+    # Selective and count-only calls prune EXP_VAL actions so trajectory sharing runs.
+    syndromes = clifft.sample(frame, 4096, seed=2, keep_records="syndromes", sharing=True)
+    assert syndromes.execution.executor == "shared"
+    assert syndromes.exp_vals.shape == (0, 2)
+
+    measurements = clifft.sample(frame, 4096, seed=3, keep_records="measurements", sharing=True)
+    assert measurements.execution.executor == "shared"
+    assert measurements.exp_vals.shape == (0, 2)
+
+    survivors = clifft.sample_survivors(frame_post, 4096, seed=4, sharing=True)
+    assert survivors.execution.executor == "shared"
+    assert survivors.passed_shots > 0
+
+
+def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:
+    wires = [(2 * p, 2 * p + 1) for p in range(70)]
+    lines = [f"H {a}\nCX {a} {b}\nX_ERROR(0.2) {a}" for a, b in wires]
+    lines += [f"T {a}\nT_DAG {b}" for a, b in wires]
+    lines.append("EXP_VAL X0*X1 Y0*X1 Z0")
+    lines += [f"MPP X{a}*X{b}\nDETECTOR rec[-1]" for a, b in wires]
+    lines.append("EXP_VAL X0*X1")
+    text = "\n".join(lines) + "\n"
+    with pytest.raises(OverflowError):
+        clifft.compile(text, hir_passes=None, reconstruction=False)
+    choices: tuple[bool | Literal["auto"], ...] = (True, "auto")
+    for runtime_frame in choices:
+        program = clifft.compile(
+            text, hir_passes=None, reconstruction=False, runtime_frame=runtime_frame
+        )
+        assert program.original_plan.uses_runtime_frame
+        assert program.peak_active_width == 0
+        assert "FRAME_EXPECTATION" in program.original_plan.inspect()
+    result = clifft.sample(program, 256, seed=5)
+    assert result.exp_vals.shape == (256, 4)
+    # Inside the live frame each shot has either X0*X1 = +1 or Y0*X1 = +/-1,
+    # Z0 vanishes, and after the MPP check X0*X1 matches the pair's detector.
+    np.testing.assert_allclose(
+        result.exp_vals[:, 0] ** 2 + result.exp_vals[:, 1] ** 2, 1.0, atol=1e-12
+    )
+    np.testing.assert_allclose(result.exp_vals[:, 2], 0.0, atol=1e-12)
+    np.testing.assert_allclose(
+        result.exp_vals[:, 3], np.where(result.detectors[:, 0], -1.0, 1.0), atol=1e-12
+    )

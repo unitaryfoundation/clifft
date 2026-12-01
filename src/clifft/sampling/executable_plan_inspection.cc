@@ -259,6 +259,12 @@ std::string ExecutablePlan::inspect_action(size_t action) const {
                     << " branch=s" << typed.branch << " record=r" << typed.record << " correction=e"
                     << typed.correction.register_id;
             },
+            [&](const ExecuteFrameExpectation& typed) {
+                out << "FRAME_EXPECTATION "
+                    << format_pauli_product(frame_pauli_x(typed.pauli).words,
+                                            frame_pauli_z(typed.pauli).words)
+                    << " exp_val=v" << typed.exp_val << " sign=e" << typed.sign.register_id;
+            },
             [&](const ExecuteFrameRetirement&) { out << "FRAME_RETIREMENT"; },
             [&](const ExecuteFrameRelease& typed) {
                 out << "FRAME_RELEASE "

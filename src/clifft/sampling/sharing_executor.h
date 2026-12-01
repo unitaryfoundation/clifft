@@ -226,6 +226,7 @@ class SharingExecutor : public BatchClassicalState {
     void execute_action(const ExecutablePlan::ExecuteFrameClifford& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRotation& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameMeasurement& action) noexcept;
+    void execute_action(const ExecutablePlan::ExecuteFrameExpectation&) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRetirement& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRelease& action) noexcept;
     // Merges the groups without coefficients whose tableaus are equal.

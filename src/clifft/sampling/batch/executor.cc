@@ -273,6 +273,10 @@ void BatchExecutor::execute_action(const ExecutablePlan::ExecuteFrameMeasurement
     assert(false && "the packed executor does not run runtime Clifford frame actions");
 }
 
+void BatchExecutor::execute_action(const ExecutablePlan::ExecuteFrameExpectation&) noexcept {
+    assert(false && "the packed executor does not run runtime Clifford frame actions");
+}
+
 void BatchExecutor::execute_action(const ExecutablePlan::ExecuteFrameRetirement&) noexcept {
     assert(false && "the packed executor does not run runtime Clifford frame actions");
 }

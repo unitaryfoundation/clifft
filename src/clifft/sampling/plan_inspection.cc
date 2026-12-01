@@ -210,6 +210,11 @@ void write_action_body(std::ostream& out, const SamplingAction& action,
                     << " branch=s" << index(typed.branch)
                     << " outcome=" << format_expression(typed.outcome, max_expression_terms)
                     << " record=r" << index(typed.record);
+            } else if constexpr (std::is_same_v<T, WriteFrameExpectationValue>) {
+                out << "WRITE_FRAME_EXPECTATION "
+                    << format_pauli_product(typed.pauli.x, typed.pauli.z)
+                    << " sign=" << format_expression(typed.sign, max_expression_terms)
+                    << " exp_val=v" << index(typed.exp_val);
             } else if constexpr (std::is_same_v<T, RetireFrame>) {
                 out << "RETIRE_FRAME";
             } else if constexpr (std::is_same_v<T, ReleaseFrameCoordinate>) {

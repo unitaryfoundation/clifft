@@ -10,6 +10,8 @@
 #include "clifft/sampling/planner.h"
 #include "clifft/sampling/sampler.h"
 
+#include "instrument_test_helpers.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -254,19 +256,23 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
 
 TEST_CASE("Frame selection reports what a frame does not support", "[reconstruction]") {
     const std::string pair = "H 0\nCX 0 1\nX_ERROR(0.1) 0\nT 0\nT_DAG 1\n";
-    const Circuit source = parse(pair + "EXP_VAL Z0\nM 0 1\n");
-    const HirModule hir = trace(source);
-    const std::string_view unsupported = sampling::runtime_frame_unsupported_reason(hir);
+    const InstrumentTraceOptions jump = source_dependent_jump_options();
+    const Circuit instrumented = parse(pair + "LEVEL_TRANSITION[jump] 0\nM 0 1\n");
+    const HirModule instrumented_hir = trace(instrumented, &jump);
+    const std::string_view unsupported =
+        sampling::runtime_frame_unsupported_reason(instrumented_hir);
     REQUIRE_FALSE(unsupported.empty());
-    const Program probed = Program::compile(source, hir, false, true, {}, true);
-    REQUIRE_FALSE(probed.original().uses_runtime_frame());
-    REQUIRE(probed.runtime_frame_fallback_reason() == unsupported);
+    const Program fallback =
+        Program::compile(instrumented, instrumented_hir, false, false, {}, true);
+    REQUIRE_FALSE(fallback.original().uses_runtime_frame());
+    REQUIRE(fallback.runtime_frame_fallback_reason() == unsupported);
 
-    const Circuit plain = parse(pair + "M 0 1\n");
-    REQUIRE(sampling::runtime_frame_unsupported_reason(trace(plain)).empty());
-    sampling::ExecutablePlan frame(sampling::plan_sampling(trace(plain), {.runtime_frame = true}));
-    REQUIRE(frame.uses_runtime_frame());
-    REQUIRE(Program(std::move(frame)).runtime_frame_fallback_reason().empty());
+    const Circuit probed = parse(pair + "EXP_VAL X0*X1 Z0\nM 0 1\n");
+    const HirModule probed_hir = trace(probed);
+    REQUIRE(sampling::runtime_frame_unsupported_reason(probed_hir).empty());
+    const Program probed_program = Program::compile(probed, probed_hir, false, true, {}, true);
+    REQUIRE(probed_program.original().uses_runtime_frame());
+    REQUIRE(probed_program.runtime_frame_fallback_reason().empty());
 }
 
 TEST_CASE("Automatic frame selection takes a reconstruction below its width floor",

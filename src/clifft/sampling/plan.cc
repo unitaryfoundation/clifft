@@ -146,6 +146,7 @@ std::optional<SymbolId> defined_symbol(const SamplingAction& action) {
                                  std::is_same_v<T, WriteDetector> ||
                                  std::is_same_v<T, WriteObservable> ||
                                  std::is_same_v<T, WriteExpectationValue> ||
+                                 std::is_same_v<T, WriteFrameExpectationValue> ||
                                  std::is_same_v<T, InstrumentBoundary> ||
                                  std::is_same_v<T, ApplyConditionalClifford> ||
                                  std::is_same_v<T, RotateFramePauli> ||
@@ -411,7 +412,8 @@ uint32_t predicted_dense_passes(const SamplingAction& action) {
                 return 0;
             } else if constexpr (std::is_same_v<T, WriteExpectationValue>) {
                 return typed.active.has_value() && !typed.active->projection.is_identity() ? 1 : 0;
-            } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
+            } else if constexpr (std::is_same_v<T, RotateFramePauli> ||
+                                 std::is_same_v<T, WriteFrameExpectationValue>) {
                 return 1;
             } else if constexpr (std::is_same_v<T, MeasureFramePauli>) {
                 // The frame decides each shot whether the outcome needs
@@ -758,7 +760,9 @@ void SamplingPlan::validate() const {
                     validate_observable_value(*this, typed.outcome, actual_definitions,
                                               action_index, written_records);
                 } else if constexpr (std::is_same_v<T, WriteExpectationValue>) {
-                    require_static_coordinates(action_index);
+                    if (typed.active.has_value() && !typed.active->projection.is_identity()) {
+                        require_static_coordinates(action_index);
+                    }
                     if (planned.active_after != planned.active_before ||
                         index(typed.exp_val) >= num_exp_vals ||
                         !written_exp_vals.insert(index(typed.exp_val)).second) {
@@ -863,6 +867,15 @@ void SamplingPlan::validate() const {
                                                  typed.branch, action_index);
                     validate_record(*this, typed.record, action_index, written_records);
                     record_values[index(typed.record)] = &typed.outcome;
+                } else if constexpr (std::is_same_v<T, WriteFrameExpectationValue>) {
+                    enter_frame(typed.pauli, planned.active_before, action_index);
+                    if (planned.active_after != planned.active_before ||
+                        index(typed.exp_val) >= num_exp_vals ||
+                        !written_exp_vals.insert(index(typed.exp_val)).second) {
+                        invalid_plan("frame expectation write has invalid width or slot");
+                    }
+                    validate_expression(*this, actual_definitions, typed.sign, action_index,
+                                        definition, false);
                 } else if constexpr (std::is_same_v<T, RetireFrame>) {
                     if (!frame_live) {
                         invalid_plan("action " + std::to_string(action_index) +

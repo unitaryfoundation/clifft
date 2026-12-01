@@ -535,7 +535,7 @@ def compile(
             distribution; such passes apply to the frame plan as well.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
-            instruments, ``EXP_VAL`` probes, or the GPU backends.
+            instruments or the GPU backends.
     """
     if isinstance(hir_passes, _DefaultPasses):
         hir_passes = default_hir_pass_manager()

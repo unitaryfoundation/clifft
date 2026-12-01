@@ -697,7 +697,9 @@ uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
                 if constexpr (!std::is_same_v<T, ExecutablePlan::ExecuteDetector> &&
                               !std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord> &&
                               !std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition> &&
-                              !std::is_same_v<T, ExecutablePlan::ExecuteObservable>) {
+                              !std::is_same_v<T, ExecutablePlan::ExecuteObservable> &&
+                              !std::is_same_v<T, ExecutablePlan::ExecuteExpectation> &&
+                              !std::is_same_v<T, ExecutablePlan::ExecuteFrameExpectation>) {
                     if (prune_pending_) {
                         prune();
                         prune_pending_ = false;
@@ -1044,6 +1046,8 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteReadoutNoise& 
 }
 
 void SharingExecutor::execute_action(const ExecutablePlan::ExecuteExpectation&) noexcept {}
+
+void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameExpectation&) noexcept {}
 
 void SharingExecutor::execute_action(const ExecutablePlan::ExecuteInstrument&) noexcept {
     assert(false && "instrument actions are excluded during sharing setup");

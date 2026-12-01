@@ -259,8 +259,9 @@ batch_detail::BatchLaneWork ExecutablePlanBuilder::action_batch_lane_work(
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteActiveMeasurement>) {
                 return common_batch_lane_work(saturating_multiply_u64(size, 6));
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation>) {
-                return typed.active ? row_output_batch_lane_work(saturating_multiply_u64(size, 4))
-                                    : batch_detail::BatchLaneWork{};
+                return typed.active && !typed.active->projection.is_identity()
+                           ? row_output_batch_lane_work(saturating_multiply_u64(size, 4))
+                           : batch_detail::BatchLaneWork{};
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFusedRotation>) {
                 return fused_batch_lane_work(
                     plan.fused_rotations_[typed.rotation_index].rotation());
@@ -302,7 +303,9 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                         return outputs.syndromes() || typed.postselected;
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteObservable>) {
                         return keep_observables;
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation>) {
+                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation> ||
+                                         std::is_same_v<T,
+                                                        ExecutablePlan::ExecuteFrameExpectation>) {
                         return outputs.expectations();
                     } else {
                         return true;
@@ -441,7 +444,9 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                                        : parity(std::get<ExecutablePlan::PreparedRecordParity>(
                                              typed.outcome)));
                         append(typed);
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation>) {
+                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation> ||
+                                         std::is_same_v<T,
+                                                        ExecutablePlan::ExecuteFrameExpectation>) {
                         // Selective and count-only sampling omit expectation probes.
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFusedRotation> ||
                                          std::is_same_v<T,
@@ -582,7 +587,8 @@ ExecutablePlanBuilder::estimate_program_storage() const {
                 using T = std::decay_t<decltype(typed)>;
                 if constexpr (std::is_same_v<T, RotateActivePauli> ||
                               std::is_same_v<T, PromoteDormantRotation> ||
-                              std::is_same_v<T, RotateFramePauli>) {
+                              std::is_same_v<T, RotateFramePauli> ||
+                              std::is_same_v<T, WriteFrameExpectationValue>) {
                     num_terms += typed.sign.terms().size();
                 } else if constexpr (std::is_same_v<T, ApplyConditionalClifford>) {
                     num_terms += typed.condition.terms().size();
@@ -871,6 +877,10 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::lower_action(const Plann
                 output_.actions_.emplace_back(ExecutablePlan::ExecuteFrameMeasurement{
                     prepare_measurement_correction(typed.outcome, index(typed.branch)),
                     index(typed.branch), index(typed.record), store_frame_pauli(typed.pauli)});
+            } else if constexpr (std::is_same_v<T, WriteFrameExpectationValue>) {
+                output_.actions_.emplace_back(ExecutablePlan::ExecuteFrameExpectation{
+                    prepare_expression(typed.sign), store_frame_pauli(typed.pauli),
+                    index(typed.exp_val)});
             } else if constexpr (std::is_same_v<T, RetireFrame>) {
                 // The next frame starts from the identity and fixes every
                 // Pauli again.
@@ -1200,6 +1210,11 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::validate_executable_plan
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement>) {
                     validate_expression(typed.correction);
                     validate_frame_pauli(typed.pauli);
+                } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameExpectation>) {
+                    validate_expression(typed.sign);
+                    validate_frame_pauli(typed.pauli);
+                    assert(typed.exp_val < output_.num_exp_vals_ &&
+                           "expectation slot is out of range");
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRelease>) {
                     validate_frame_pauli(typed.pauli);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRetirement>) {

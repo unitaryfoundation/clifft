@@ -174,6 +174,12 @@
       "detail": "Probes the expectation of a Pauli observable without collapsing anything. When an active projection is shown, one pass over the coefficient state computes it, with the sign expression conditioning its overall sign per shot. The zero marker means planning already proved the expectation vanishes because the transformed observable has X or Y support outside the active coordinates.",
       "operands": "Pauli product or zero, sign, exp_val"
     },
+    "WRITE_FRAME_EXPECTATION": {
+      "category": "Output",
+      "summary": "Records a non-destructive Pauli expectation value through the runtime Clifford frame.",
+      "detail": "Probes a Pauli product on frame coordinates without collapsing the state or disturbing known frame stabilizers. Each shot maps the Pauli through its own frame: X or Y support on a dormant coordinate gives 0, identity on the active coordinates gives +1 or -1 from the sign expression XOR the mapped frame sign, and any other active image scales the coefficient-state expectation by that combined sign.",
+      "operands": "Pauli product, sign, exp_val"
+    },
     "APPLY_INSTRUMENT": {
       "category": "Instrument",
       "summary": "Evaluates a state-dependent transition site such as leakage, loss, or relaxation.",

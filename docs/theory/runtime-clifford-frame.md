@@ -91,16 +91,19 @@ enter without prior shot-dependent Clifford divergence, the planner:
 
 ## Evolving and Retiring the Frame
 
-Once a frame is live, rotations and measurements touching its $r$ coordinates
-conjugate their Pauli operator through the shot's tableau $R_j(s)$. A mapped
-measurement supported only on dormant frame coordinates is either deterministic
-(read from a tableau sign) or an unbiased coin flip that updates only $R_j(s)$;
-it collapses the $2^{k(s)}$ statevector only when its image overlaps active
-coordinates. Likewise, a later rotation promotes a dormant frame coordinate only
-on shots where its mapped axis anticommutes with a dormant $|0\rangle$
-stabilizer. In shared-trajectory execution, shots in a group share the unsigned
-tableau rows and store one packed sign bit per row, splitting tableaus only when
-a conditional Clifford or measurement diverges; see
+Once a frame is live, rotations, measurements, and expectation-value probes
+touching its $r$ coordinates conjugate their Pauli operator through the shot's
+tableau $R_j(s)$. A mapped measurement supported only on dormant frame
+coordinates is either deterministic (read from a tableau sign) or an unbiased
+coin flip that updates only $R_j(s)$; it collapses the $2^{k(s)}$ statevector
+only when its image overlaps active coordinates. Likewise, a mapped expectation
+probe returns $0$ when supported on dormant $X$ or $Y$ coordinates, $\pm 1$ from
+tableau and symbolic signs when diagonal on dormant coordinates, and evaluates
+the $2^{k(s)}$ statevector otherwise; a later rotation promotes a dormant frame
+coordinate only on shots where its mapped axis anticommutes with a dormant
+$|0\rangle$ stabilizer. In shared-trajectory execution, shots in a group share
+the unsigned tableau rows and store one packed sign bit per row, splitting
+tableaus only when a conditional Clifford or measurement diverges; see
 [Software Architecture](architecture.md#shared-trajectory-execution) and the
 [Compiler IR Reference](../reference/compiler-ir.md#sampling-plan-actions).
 
@@ -126,10 +129,10 @@ statically.
   most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **No HIR passes, instruments, or `EXP_VAL`:** Frame plans are built directly
+- **No HIR passes or transition instruments:** Frame plans are built directly
   from the traced circuit without the HIR pass pipeline (moving measurements
   earlier splits commuting $T$ regions), and circuits with transition
-  instruments or expectation-value probes keep their static plan.
+  instruments keep their static plan.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot, so `peak_active_width` reports a cross-shot upper bound (with
   the scalar executor growing its coefficient buffer lazily only if a shot
