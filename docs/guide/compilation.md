@@ -288,13 +288,13 @@ Things to know when choosing it:
   `program.sampling_plan(keep_records=...)` shows which plan runs.
 - A frame ends once measurements or resets have fixed the state of every
   qubit it covers, and the next T region starts a new one. A factory repeated
-  on the same qubits is therefore reduced in every round. When they fix only
-  part of it, such as a factory's ancillas while its output stays unmeasured,
-  the frame gives that part back where the next T region starts, and the
-  region is reduced on it. It also gives it back before a
-  [conditioned gate](#conditioned-gates) that would otherwise grow the frame.
-  T gates on what the frame still covers are applied one at a time without
-  the reduction.
+  on the same qubits is therefore reduced in every round. When measurements
+  fix only part of the frame, such as a factory's ancillas while its output
+  stays unmeasured, the planner releases those coordinates before the next T
+  region—or before a [conditioned gate](#conditioned-gates) that would
+  otherwise grow the frame—so later T regions on them can still be reduced.
+  T gates on qubits that remain in the frame execute one at a time without
+  that reduction.
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the
@@ -423,18 +423,17 @@ When optimizing for survivor sampling or normalized syndromes, pass
 those settings through HIR optimization and into `clifft.lower(hir)`
 automatically.
 
-`clifft.lower()` plans without a
-[runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions) unless
-`runtime_frame=True` is passed, which a non-Pauli
-[conditioned gate](#conditioned-gates) requires. The flag is not stored on the
-`HirModule`, and `lower()` plans the HIR once, without the `"auto"` comparison
-that `clifft.compile()` makes against an ordinary plan.
-HIR passes can split a $T$ region that a frame would reduce, so
-`clifft.compile()` plans its frame from the trace before passes; lower that
-trace to get the same plan.
-`clifft.trace(..., normalize_syndromes=True)` and
-`clifft.compute_reference_syndrome()` take the same flag for their reference
-shot.
+Pass `runtime_frame=True` to `clifft.lower()` to plan on a
+[runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)
+(required when `hir` contains non-Pauli
+[conditioned gates](#conditioned-gates)). `HirModule` does not store this
+setting, and `lower()` builds a single plan rather than supporting
+`runtime_frame="auto"`. Because HIR passes can reorder measurements across a
+commuting T region that frame planning would otherwise reduce, pass the
+unoptimized `HirModule` from `clifft.trace()` when you want the same frame
+plan as `clifft.compile()`. `clifft.trace(..., normalize_syndromes=True)` and
+`clifft.compute_reference_syndrome()` also accept `runtime_frame=True` for
+their noiseless reference shot.
 
 ```python
 import clifft

@@ -170,13 +170,13 @@ resets leave stabilizers with known symbolic signs until a later operation
 anticommutes with them. When such stabilizers pin every coordinate of the
 frame—for instance, after measuring or resetting all qubits of a magic-state
 factory—the planner moves their signs back into $P_j(s)$ and resets each shot's
-tableau to the identity so the next $T$ region starts cleanly. When measurements
-pin only part of the frame (such as factory ancillas while output qubits stay
-unmeasured), the planner decouples and releases those pinned coordinates at the
-start of the next $T$ region so rotations on them can still be reduced
-statically. It releases them as well before a conditioned gate that would add a
-coordinate to the frame, so feed-forward on qubits that are measured round after
-round keeps $r_j$ bounded while other qubits hold the frame live.
+tableau to the identity so the next $T$ region starts cleanly. When measurements pin only part of the frame (such as factory ancillas while
+output qubits stay unmeasured), the planner decouples and releases those
+pinned coordinates before the next $T$ region—or before a conditioned gate
+that would promote a new frame coordinate. Static core reduction can then
+still apply to later $T$ regions on the released qubits, and repeated rounds
+of ancilla feed-forward and measurement keep $r_j$ bounded while data qubits
+stay in the frame.
 
 ## Limitations and Tradeoffs
 
@@ -193,10 +193,11 @@ round keeps $r_j$ bounded while other qubits hold the frame live.
   most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **No HIR passes or transition instruments:** Frame plans are built directly
-  from the traced circuit without the HIR pass pipeline (moving measurements
-  earlier splits commuting $T$ regions), and circuits with transition
-  instruments keep their static plan.
+- **HIR passes and transition instruments:** `clifft.compile()` builds frame
+  plans from the traced circuit before the HIR pass pipeline (moving
+  measurements earlier splits commuting $T$ regions), while `clifft.lower()`
+  plans whichever `HirModule` it is given. Transition instruments are not
+  supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot, so `peak_active_width` reports a cross-shot upper bound (with
   the scalar executor growing its coefficient buffer lazily only if a shot

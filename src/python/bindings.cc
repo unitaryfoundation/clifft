@@ -1312,9 +1312,9 @@ NB_MODULE(_clifft_core, m) {
         "Clifford angle are canonicalized. Optional postselection_mask, "
         "expected_detectors, expected_observables, and normalize_syndromes "
         "settings are recorded on the returned HirModule for HIR optimization "
-        "passes and lower(). With runtime_frame=True, the reference shot of "
-        "normalize_syndromes may be planned on a runtime Clifford frame, which "
-        "a conditioned gate other than a Pauli requires.");
+        "passes and lower(). Pass runtime_frame=True when normalize_syndromes=True "
+        "needs a runtime Clifford frame for its noiseless reference shot (required "
+        "for non-Pauli conditioned gates).");
 
     nb::class_<clifft::HirPass>(m, "HirPass", "Abstract base class for HIR optimization passes.");
 
@@ -1467,9 +1467,9 @@ NB_MODULE(_clifft_core, m) {
         "Compute noiseless reference syndrome for an HirModule.\n\n"
         "Removes stochastic and readout noise and samples one shot at seed 0.\n"
         "Does not check determinism; coherent rotations remain. For coherent\n"
-        "errors, pass the intended ideal circuit's HIR instead.\n"
-        "With runtime_frame=True, the shot may be planned on a runtime Clifford\n"
-        "frame, which a conditioned gate other than a Pauli requires.\n"
+        "errors, pass the intended ideal circuit's HIR instead. Pass\n"
+        "runtime_frame=True to allow a runtime Clifford frame for the reference\n"
+        "shot (required for non-Pauli conditioned gates).\n"
         "Returns a dict with 'detectors' and 'observables' lists.");
 
     nb::class_<clifft::HirPassManager>(m, "HirPassManager",
@@ -1765,10 +1765,10 @@ NB_MODULE(_clifft_core, m) {
         "        Defaults to hir.expected_detectors when None.\n"
         "    expected_observables: Optional noiseless reference parities for observables.\n"
         "        Defaults to hir.expected_observables when None.\n"
-        "    runtime_frame: If True, plan T regions whose signs vary per shot and\n"
-        "        conditioned gates on a runtime Clifford frame. A conditioned gate\n"
-        "        other than a Pauli requires it. program.runtime_frame_fallback_reason\n"
-        "        says why a plan carries no frame.\n");
+        "    runtime_frame: If True, plan shot-dependent T regions and conditioned\n"
+        "        Clifford gates on a runtime Clifford frame (required for non-Pauli\n"
+        "        conditioned gates). When the resulting plan does not use a runtime\n"
+        "        frame, program.runtime_frame_fallback_reason explains why.\n");
 
     m.def(
         "_prepare_hir_for_lowering",
