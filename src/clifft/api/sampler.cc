@@ -183,9 +183,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             throw std::invalid_argument(
                 "sharing=True is unavailable in builds without packed batch execution");
         }
-        if (outputs.expectations() && compiled.num_exp_vals() != 0) {
+        if (!frame && outputs.expectations() && compiled.num_exp_vals() != 0) {
             throw std::invalid_argument(
-                "sharing=True is incompatible with retained EXP_VAL outputs");
+                "sharing=True with retained EXP_VAL outputs requires a runtime Clifford frame");
         }
         if (options.batch_size == 1) {
             throw std::invalid_argument("sharing=True is incompatible with scalar batch_size=1");
@@ -327,6 +327,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 (outputs.syndromes()
                      ? uint64_t{outputs.stride(preparation.plan().num_detectors())} +
                            outputs.stride(preparation.plan().num_observables())
+                     : 0) +
+                (outputs.expectations()
+                     ? uint64_t{preparation.plan().num_exp_vals()} * sizeof(double)
                      : 0);
             auto candidates =
                 shared_tuning_candidates(safe, shots, workers, row_bytes, policy.lane_capacity);

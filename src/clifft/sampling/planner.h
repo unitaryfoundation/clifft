@@ -23,7 +23,7 @@ struct SamplingPlanOptions {
     // runtime Clifford frame when that needs fewer active coordinates than
     // signed rotations. Noise, random outcomes, and readout flips then change
     // a region by Cliffords instead of widening the coefficient state. HIR
-    // with instruments or expectation probes keeps the static plan.
+    // with transition instruments keeps the static plan.
     bool runtime_frame = false;
 };
 

@@ -48,7 +48,6 @@ class BatchExecutor : public BatchClassicalState {
     [[nodiscard]] bool compacted_during_execution() const noexcept {
         return compacted_during_execution_;
     }
-    [[nodiscard]] double exp_val(uint32_t lane, uint32_t exp_val) const noexcept;
 
   private:
     using BatchClassicalState::execute_action;
@@ -75,6 +74,7 @@ class BatchExecutor : public BatchClassicalState {
     void execute_action(const ExecutablePlan::ExecuteFrameClifford& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRotation& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameMeasurement& action) noexcept;
+    void execute_action(const ExecutablePlan::ExecuteFrameExpectation& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRetirement& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRelease& action) noexcept;
     [[nodiscard]] bool should_compact(
@@ -85,7 +85,6 @@ class BatchExecutor : public BatchClassicalState {
     // Coefficient kernels compiled for the plan's executor backend.
     const InterleavedKernels* kernels_;
     InterleavedBatchState state_;
-    std::vector<double> exp_vals_;
     std::vector<uint32_t> compaction_sources_;
     std::vector<uint8_t> lane_bytes_;
     std::vector<double> signed_sines_;

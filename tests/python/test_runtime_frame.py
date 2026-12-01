@@ -9,6 +9,7 @@ from typing import Literal
 
 import numpy as np
 import pytest
+from qiskit.quantum_info import SparsePauliOp
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import pauli_error
 from utils_qiskit import qiskit_statevector, stim_to_qiskit_noiseless
@@ -657,3 +658,163 @@ def test_noise_groups_follow_a_frame_measurement_that_signs_a_later_rotation(
     parity, last = result.measurements[:, 0], result.measurements[:, 1]
     assert parity.any() and last.any()
     assert not (parity & last).any()
+
+
+def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
+    """Expectation probes inside and after a signed T region match Aer and the static plan."""
+    preparation = "H 0 2\nCX 0 1"
+    flip = 0.3
+    region = "T 0\nT_DAG 1\nT 2"
+    later = "R_Z(0.35) 0"
+    text = (
+        f"{preparation}\n"
+        f"X_ERROR({flip}) 0\n"
+        f"{region}\n"
+        f"EXP_VAL X0*X1 Y0*X1 X2 Z0\n"
+        f"{later}\n"
+        f"EXP_VAL X0*X1 Y0*X1 Z0*Z1\n"
+        f"M 0 1 2\n"
+        f"DETECTOR rec[-3] rec[-2]\n"
+        f"OBSERVABLE_INCLUDE(0) rec[-1]\n"
+    )
+    fixed, frame = _programs(text)
+    assert frame.original_plan.uses_runtime_frame
+    assert "FRAME_EXPECTATION" in frame.original_plan.inspect()
+
+    # Compute exact unconditional expectations at both probe sites with Qiskit Aer.
+    qc_mid = stim_to_qiskit_noiseless(preparation)
+    qc_mid.append(pauli_error([("X", flip), ("I", 1 - flip)]), [0])
+    qc_mid = qc_mid.compose(stim_to_qiskit_noiseless(region))
+    qc_end = qc_mid.compose(stim_to_qiskit_noiseless(later))
+    qc_mid.save_density_matrix(label="mid")
+    qc_end.save_density_matrix(label="end")
+    sim = AerSimulator(method="density_matrix")
+    rho_mid = np.asarray(sim.run(qc_mid, shots=1).result().data()["mid"])
+    rho_end = np.asarray(sim.run(qc_end, shots=1).result().data()["end"])
+    aer_means = np.array(
+        [
+            *(
+                np.real(np.trace(rho_mid @ SparsePauliOp(op).to_matrix()))
+                for op in ("IXX", "IXY", "XII", "IIZ")
+            ),
+            *(
+                np.real(np.trace(rho_end @ SparsePauliOp(op).to_matrix()))
+                for op in ("IXX", "IXY", "IZZ")
+            ),
+        ]
+    )
+
+    shots = 50_000
+    expected = clifft.sample(fixed, shots, seed=61)
+    actual = clifft.sample(frame, shots, seed=62)
+    assert actual.execution.executor == "scalar"
+    assert actual.exp_vals.shape == (shots, 7)
+    np.testing.assert_allclose(actual.exp_vals.mean(axis=0), aer_means, atol=0.025)
+    np.testing.assert_allclose(
+        actual.exp_vals.mean(axis=0), expected.exp_vals.mean(axis=0), atol=0.025
+    )
+
+    # Postselected survivor rows and fixed-fault sampling preserve frame expectations.
+    fixed_post, frame_post = _programs(text, postselection_mask=[1])
+    surv_expected = clifft.sample_survivors(fixed_post, shots, seed=63, keep_records=True)
+    surv_actual = clifft.sample_survivors(frame_post, shots, seed=64, keep_records=True)
+    assert surv_actual.execution.executor == "scalar"
+    assert surv_actual.exp_vals.shape == (surv_actual.passed_shots, 7)
+    np.testing.assert_allclose(
+        surv_actual.exp_vals.mean(axis=0), surv_expected.exp_vals.mean(axis=0), atol=0.035
+    )
+
+    for k in (0, 1):
+        k_expected = clifft.sample_k(fixed, 12_000, k, seed=70 + k)
+        k_actual = clifft.sample_k(frame, 12_000, k, seed=80 + k)
+        np.testing.assert_allclose(
+            k_actual.exp_vals.mean(axis=0), k_expected.exp_vals.mean(axis=0), atol=0.035
+        )
+
+
+def test_shared_frame_probe_rows_follow_their_shots() -> None:
+    # The final Bell parity identifies the X fault, and MX reads the independent
+    # sign on qubit 2. These two bits determine every probe on the same shot.
+    text = (
+        "H 3\nT 3\nEXP_VAL X3\n"
+        "H 0 2\nCX 0 1\nZ_ERROR(0.4) 2\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\n"
+        "EXP_VAL X0*X1 Z0 Z2\nR_Z(0.37) 0\nEXP_VAL X0*X1 X2\n"
+        "M 0 1\nDETECTOR rec[-1]\nMX 2\nEXP_VAL Z0*Z1\n"
+    )
+    fixed, frame = _programs(text)
+    _, frame_post = _programs(text, postselection_mask=[1])
+    assert "FRAME_EXPECTATION" in frame.original_plan.inspect()
+
+    shots = 1025
+    reference = clifft.sample(fixed, shots, seed=1, batch_size=1)
+    shared = clifft.sample(frame, shots, seed=2, sharing=True, batch_size=65)
+    survivors = clifft.sample_survivors(
+        frame_post, shots, seed=3, keep_records=True, sharing=True, batch_size=65
+    )
+    assert shared.execution.executor == survivors.execution.executor == "shared"
+    assert 0 < survivors.passed_shots < shots
+    assert not survivors.detectors.any()
+    cosine, sine = np.cos(0.37 * np.pi), np.sin(0.37 * np.pi)
+    for result in (reference, shared, survivors):
+        m0, m1, mx = result.measurements.T
+        fault = (m0 ^ m1).astype(bool)
+        np.testing.assert_array_equal(np.unique(fault), [False, True])
+        np.testing.assert_array_equal(np.unique(mx), [0, 1])
+        expected = np.column_stack(
+            (
+                np.full(len(mx), 2**-0.5),
+                ~fault,
+                np.zeros(len(mx)),
+                np.zeros(len(mx)),
+                np.where(fault, -sine, cosine),
+                np.where(mx, -1.0, 1.0),
+                np.where(fault, -1.0, 1.0),
+            )
+        )
+        np.testing.assert_allclose(result.exp_vals, expected, atol=1e-12)
+
+    # Omitting the probes preserves the seeded records and survivor counts.
+    for records in ("measurements", "syndromes"):
+        selective = clifft.sample(
+            frame, shots, seed=2, sharing=True, batch_size=65, keep_records=records
+        )
+        assert selective.execution.executor == "shared"
+        assert selective.exp_vals.shape == (0, frame.num_exp_vals)
+        if records == "measurements":
+            np.testing.assert_array_equal(selective.measurements, shared.measurements)
+        else:
+            np.testing.assert_array_equal(selective.detectors, shared.detectors)
+    counts = clifft.sample_survivors(frame_post, shots, seed=3, sharing=True, batch_size=65)
+    assert counts.execution.executor == "shared"
+    assert counts.passed_shots == survivors.passed_shots
+
+
+def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:
+    wires = [(2 * p, 2 * p + 1) for p in range(70)]
+    lines = [f"H {a}\nCX {a} {b}\nX_ERROR(0.2) {a}" for a, b in wires]
+    lines += [f"T {a}\nT_DAG {b}" for a, b in wires]
+    lines.append("EXP_VAL X0*X1 Y0*X1 Z0")
+    lines += [f"MPP X{a}*X{b}\nDETECTOR rec[-1]" for a, b in wires]
+    lines.append("EXP_VAL X0*X1")
+    text = "\n".join(lines) + "\n"
+    with pytest.raises(OverflowError):
+        clifft.compile(text, hir_passes=None, reconstruction=False)
+    choices: tuple[bool | Literal["auto"], ...] = (True, "auto")
+    for runtime_frame in choices:
+        program = clifft.compile(
+            text, hir_passes=None, reconstruction=False, runtime_frame=runtime_frame
+        )
+        assert program.original_plan.uses_runtime_frame
+        assert program.peak_active_width == 0
+        assert "FRAME_EXPECTATION" in program.original_plan.inspect()
+    result = clifft.sample(program, 256, seed=5)
+    assert result.exp_vals.shape == (256, 4)
+    # Inside the live frame each shot has either X0*X1 = +1 or Y0*X1 = +/-1,
+    # Z0 vanishes, and after the MPP check X0*X1 matches the pair's detector.
+    np.testing.assert_allclose(
+        result.exp_vals[:, 0] ** 2 + result.exp_vals[:, 1] ** 2, 1.0, atol=1e-12
+    )
+    np.testing.assert_allclose(result.exp_vals[:, 2], 0.0, atol=1e-12)
+    np.testing.assert_allclose(
+        result.exp_vals[:, 3], np.where(result.detectors[:, 0], -1.0, 1.0), atol=1e-12
+    )

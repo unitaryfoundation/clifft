@@ -299,7 +299,7 @@ Things to know when choosing it:
   frame plan as well.
 - Frame plans run on the scalar and shared CPU executors; see
   [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
-  Circuits with instruments or `EXP_VAL` probes keep their ordinary plan.
+  Circuits with transition instruments keep their ordinary plan.
 - Seeded results differ between a frame plan and an ordinary plan of the same
   circuit. With `normalize_syndromes=True` this includes the reference shot
   of a circuit too wide to sample directly, which is then taken on a frame: a

@@ -172,32 +172,6 @@ ThreadLayout resolve_thread_layout(const ExecutablePlan& plan, uint32_t shots,
 
 namespace {
 
-template <typename RowIndex>
-void copy_batch_expectations(std::span<double> output, const BatchExecutor& executor,
-                             uint32_t num_exp_vals, RowIndex row_index) noexcept {
-    if (num_exp_vals == 0) {
-        return;
-    }
-    // The executor stores columns and the result stores rows. Copy neighboring
-    // lanes together to reuse each source cache line without scattering writes
-    // across the whole batch's output rows.
-    constexpr uint32_t kTileLanes = 8;
-    const uint32_t lanes = executor.surviving_shots();
-    for (uint32_t first = 0; first < lanes; first += kTileLanes) {
-        const uint32_t count = std::min(kTileLanes, lanes - first);
-        // Hoist the shot lookup so it is cheap even without cross-file inlining.
-        std::array<size_t, kTileLanes> rows{};
-        for (uint32_t i = 0; i < count; ++i) {
-            rows[i] = static_cast<size_t>(row_index(first + i)) * num_exp_vals;
-        }
-        for (uint32_t exp_val = 0; exp_val < num_exp_vals; ++exp_val) {
-            for (uint32_t i = 0; i < count; ++i) {
-                output[rows[i] + exp_val] = executor.exp_val(first + i, exp_val);
-            }
-        }
-    }
-}
-
 // Pack directly into the preallocated result so no unpacked matrix is needed.
 void copy_scalar_bits(std::span<const uint8_t> source, std::span<uint8_t> destination,
                       bool bit_packed) noexcept {
@@ -284,11 +258,6 @@ SamplingResult sample_fixed_batches(const ExecutablePlan& plan, uint32_t shots,
                 assert(executor.surviving_shots() == batch &&
                        "fixed-row batch must retain every shot");
                 batch_detail::copy_batch_rows(result, executor, plan, outputs);
-                if (outputs.expectations()) {
-                    copy_batch_expectations(
-                        result.exp_vals, executor, plan.num_exp_vals(),
-                        [&](uint32_t lane) { return executor.shot_index(lane); });
-                }
                 offset += batch;
             }
         },
@@ -408,10 +377,6 @@ SamplingSurvivorResult sample_surviving_batches(const ExecutablePlan& plan, uint
                                                      outputs);
                     batch_detail::copy_batch_rows(batch, executor, plan, outputs,
                                                   executor.surviving_shots());
-                    if (outputs.expectations()) {
-                        copy_batch_expectations(batch.exp_vals, executor, plan.num_exp_vals(),
-                                                [](uint32_t lane) { return lane; });
-                    }
                 }
                 first += count;
             }

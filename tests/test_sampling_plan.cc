@@ -44,6 +44,7 @@ using clifft::sampling::SymbolId;
 using clifft::sampling::SymbolKind;
 using clifft::sampling::WriteDetector;
 using clifft::sampling::WriteExpectationValue;
+using clifft::sampling::WriteFrameExpectationValue;
 using clifft::sampling::WriteObservable;
 
 namespace {
@@ -785,5 +786,53 @@ TEST_CASE("Sampling plan predicts only state touching dense passes") {
                 ActiveExpectation{ActivePauli{}, AffineBool{}}, ExpValSlot{0}}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(
                 WriteExpectationValue{std::nullopt, ExpValSlot{0}}) == 0);
+    REQUIRE(clifft::sampling::predicted_dense_passes(WriteFrameExpectationValue{
+                FramePauli{{1}, {0}}, AffineBool{}, ExpValSlot{0}}) == 1);
     REQUIRE(clifft::sampling::predicted_dense_passes(InstrumentBoundary{}) == 0);
+}
+
+TEST_CASE("Sampling plan validates frame expectation actions") {
+    SamplingPlan plan;
+    plan.num_qubits = 2;
+    plan.frame_width = 1;
+    plan.peak_active_width = 1;
+    plan.num_exp_vals = 3;
+    plan.symbols = {SymbolKind::Presampled};
+    plan.presampled_noise_sites = {
+        PresampledNoiseSite{0.2, {PresampledNoiseOutcome{SymbolId{0}, 0.2}}},
+    };
+    plan.actions = {
+        PlannedAction{0, 1, PromoteDormantRotation{0.25, AffineBool{}}},
+        PlannedAction{1, 1,
+                      ApplyConditionalClifford{FramePauli{{1}, {0}}, clifft::CliffordRotation::SQRT,
+                                               AffineBool::symbol(SymbolId{0})}},
+        PlannedAction{1, 1,
+                      WriteFrameExpectationValue{FramePauli{{1}, {0}},
+                                                 AffineBool::symbol(SymbolId{0}), ExpValSlot{0}}},
+        PlannedAction{1, 1, WriteExpectationValue{std::nullopt, ExpValSlot{1}}},
+        PlannedAction{1, 1,
+                      WriteExpectationValue{ActiveExpectation{ActivePauli{}, AffineBool(true)},
+                                            ExpValSlot{2}}},
+    };
+
+    REQUIRE_NOTHROW(plan.validate());
+    const std::string text = plan.inspect();
+    REQUIRE(text.find("dense_passes=1 WRITE_FRAME_EXPECTATION X0 sign=s0 exp_val=v0") !=
+            std::string::npos);
+
+    SECTION("static active projection is rejected while the frame is live") {
+        plan.actions[4] =
+            PlannedAction{1, 1,
+                          WriteExpectationValue{ActiveExpectation{ActivePauli{1, 0}, AffineBool{}},
+                                                ExpValSlot{2}}};
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("identity frame Pauli is rejected") {
+        std::get<WriteFrameExpectationValue>(plan.actions[2].action).pauli = FramePauli{{0}, {0}};
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("duplicate expectation slot across static and frame writes is rejected") {
+        std::get<WriteFrameExpectationValue>(plan.actions[2].action).exp_val = ExpValSlot{1};
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
 }

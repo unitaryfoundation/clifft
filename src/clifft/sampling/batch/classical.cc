@@ -101,6 +101,10 @@ BatchClassicalState::BatchClassicalState(const ExecutablePlan& plan, BatchOutput
       forced_readout_(storage.forced_readout_columns, storage.lane_capacity),
       live_words_(storage.live_word_entries, 0),
       scratch_words_(storage.scratch_word_entries, 0) {
+    if (storage.exp_value_entries > exp_vals_.max_size()) {
+        throw std::length_error("batch expectation storage exceeds addressable storage");
+    }
+    exp_vals_.resize(static_cast<size_t>(storage.exp_value_entries));
     if (noise && noise->plan_ != &plan) {
         throw std::invalid_argument("packed noise preparation must belong to the executor plan");
     }
@@ -114,6 +118,34 @@ BatchClassicalState::BatchClassicalState(const ExecutablePlan& plan, BatchOutput
         }
         noise_rows_.resize(size_t{lane_capacity_} * noise->row_stride_);
     }
+}
+
+double BatchClassicalState::exp_val(uint32_t lane, uint32_t exp_val_index) const noexcept {
+    assert(output_mode_ == BatchOutputMode::Rows && lane < live_count_ &&
+           exp_val_index < plan_->num_exp_vals_ && "expectation output must be live and in range");
+    return exp_vals_[static_cast<size_t>(exp_val_index) * lane_capacity_ + lane];
+}
+
+std::span<const uint32_t> BatchClassicalState::compact_output_indices(
+    std::span<uint32_t> sources) noexcept {
+    assert(sources.size() >= live_count_);
+    uint32_t count = 0;
+    for (uint32_t lane = 0; lane < active_lanes(); ++lane) {
+        if (is_live(lane)) {
+            sources[count] = lane;
+            shot_indices_[count++] = shot_indices_[lane];
+        }
+    }
+    assert(count == live_count_);
+    if (output_mode_ == BatchOutputMode::Rows) {
+        for (uint32_t slot = 0; slot < plan_->num_exp_vals_; ++slot) {
+            double* values = exp_vals_.data() + static_cast<size_t>(slot) * lane_capacity_;
+            for (uint32_t lane = 0; lane < count; ++lane) {
+                values[lane] = values[sources[lane]];
+            }
+        }
+    }
+    return sources.first(count);
 }
 
 void BatchClassicalState::assign_external_inputs(const BatchExternalInputs& inputs) noexcept {

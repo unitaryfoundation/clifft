@@ -341,6 +341,12 @@ class ExecutablePlan {
         uint32_t pauli = 0;
     };
 
+    struct ExecuteFrameExpectation {
+        PreparedExpression sign;
+        uint32_t pauli = 0;
+        uint32_t exp_val = 0;
+    };
+
     // Returns the shot's frame to the identity. The plan has already accounted
     // for the frame's state, which has no active coordinates left.
     struct ExecuteFrameRetirement {};
@@ -493,7 +499,8 @@ class ExecutablePlan {
                      ExecuteClassicalRecord, ExecuteSymbolDefinition, ExecuteReadoutNoise,
                      ExecuteDetector, ExecuteObservable, ExecuteExpectation, ExecuteInstrument,
                      ExecuteBoundary, ExecuteFrameClifford, ExecuteFrameRotation,
-                     ExecuteFrameMeasurement, ExecuteFrameRetirement, ExecuteFrameRelease>;
+                     ExecuteFrameMeasurement, ExecuteFrameExpectation, ExecuteFrameRetirement,
+                     ExecuteFrameRelease>;
 
     // Immutable plan metadata and externally visible dimensions.
     uint32_t num_qubits_ = 0;

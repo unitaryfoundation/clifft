@@ -226,6 +226,7 @@ class SharingExecutor : public BatchClassicalState {
     void execute_action(const ExecutablePlan::ExecuteFrameClifford& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRotation& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameMeasurement& action) noexcept;
+    void execute_action(const ExecutablePlan::ExecuteFrameExpectation&) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRetirement& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteFrameRelease& action) noexcept;
     // Merges the groups without coefficients whose tableaus are equal.
@@ -241,9 +242,8 @@ class SharingExecutor : public BatchClassicalState {
     // Takes a free tableau, as a copy of another when one is given.
     [[nodiscard]] uint32_t acquire_frame(const SharedFrame* source) noexcept;
     void release_frame(uint32_t frame) noexcept;
-    // Maps the rotation's Pauli through the group's frame, once per action.
-    SharedFrame& prepare_frame_rotation(
-        uint32_t group, const ExecutablePlan::ExecuteFrameRotation& action) noexcept;
+    // Maps and classifies a Pauli once per tableau for the current action.
+    SharedFrame& prepare_frame_axis(uint32_t group, uint32_t pauli) noexcept;
     // True when some group's frame rotation would promote past state_width_.
     [[nodiscard]] bool frame_rotation_needs_width(
         const ExecutablePlan::ExecuteFrameRotation& action) noexcept;

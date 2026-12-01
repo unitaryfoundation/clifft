@@ -605,8 +605,14 @@ void Executor::execute_action(const ExecutablePlan::ExecuteExpectation& action,
         exp_vals_[action.exp_val] = 0.0;
         return;
     }
+    const bool sign = evaluate(action.active->sign);
+    // A prepared identity can carry a live frame's width bound even on a narrower shot.
+    if (action.active->projection.is_identity()) {
+        exp_vals_[action.exp_val] = sign ? -1.0 : 1.0;
+        return;
+    }
     const double value = expectation_value(state_, action.active->projection);
-    exp_vals_[action.exp_val] = evaluate(action.active->sign) ? -value : value;
+    exp_vals_[action.exp_val] = sign ? -value : value;
 }
 
 void Executor::trap_instrument(uint32_t site, uint8_t source, bool destination_pending) noexcept {
@@ -845,6 +851,32 @@ void Executor::execute_action(const ExecutablePlan::ExecuteFrameRetirement&,
         frame_->frame.reset();
         frame_->changed = false;
     }
+}
+
+void Executor::execute_action(const ExecutablePlan::ExecuteFrameExpectation& action,
+                              std::span<const uint8_t>, ReplayResult&) noexcept {
+    if (output_mode_ == BatchOutputMode::AggregateSurvivors) {
+        return;
+    }
+    assert(action.exp_val < exp_vals_.size() && "expectation slot must be preallocated");
+    assert(frame_.has_value() && frame_->running &&
+           "frame actions run through run_frame_shot or replay_frame_shot");
+    frame_->frame.map(plan_->frame_pauli_x(action.pauli), plan_->frame_pauli_z(action.pauli),
+                      frame_->mapped);
+    const PauliStringView axis = frame_->mapped.view();
+    const uint32_t width = state_.active_width();
+    if (OnlineFrame::dormant_x(axis, width).has_value()) {
+        exp_vals_[action.exp_val] = 0.0;
+        return;
+    }
+    const ActivePauli active = OnlineFrame::active(axis, width);
+    const bool sign = evaluate(action.sign) ^ axis.sign();
+    if (active.is_identity()) {
+        exp_vals_[action.exp_val] = sign ? -1.0 : 1.0;
+        return;
+    }
+    const double value = expectation_value(state_, prepare_pauli_unchecked(active, width));
+    exp_vals_[action.exp_val] = sign ? -value : value;
 }
 
 void Executor::execute_action(const ExecutablePlan::ExecuteFrameRotation& action,

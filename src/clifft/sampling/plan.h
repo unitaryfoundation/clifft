@@ -338,6 +338,17 @@ struct WriteExpectationValue {
     ExpValSlot exp_val{};
 };
 
+// Evaluates a non-destructive Pauli expectation probe through the shot's
+// runtime Clifford frame. The executor maps pauli into active and dormant
+// coordinates: dormant X or Y support gives zero, identity on active
+// coordinates gives +/-1 from sign XOR the mapped frame sign, and any other
+// active image scales the state expectation by that combined sign.
+struct WriteFrameExpectationValue {
+    FramePauli pauli;
+    AffineBool sign;
+    ExpValSlot exp_val{};
+};
+
 // Instruments share one semantic action because their execution forms differ
 // only in how the source observable enters the dense state. The planner fixes
 // that choice; runtime never performs localization or topology discovery.
@@ -383,7 +394,7 @@ using SamplingAction =
                  MeasureDormantRandom, RecordClassical, DefineSymbol, ApplyReadoutNoise,
                  WriteDetector, WriteObservable, WriteExpectationValue, ApplyInstrument,
                  InstrumentBoundary, ApplyConditionalClifford, RotateFramePauli, MeasureFramePauli,
-                 RetireFrame, ReleaseFrameCoordinate>;
+                 WriteFrameExpectationValue, RetireFrame, ReleaseFrameCoordinate>;
 
 struct PlannedAction {
     // Dense active-coordinate widths immediately before and after this action.

@@ -843,6 +843,37 @@ class FrameRegions {
         return outcome;
     }
 
+    // An expectation probe after the frame is live. Non-destructive probes keep
+    // known frame stabilizers valid; dormant X or Y outside the frame proves a
+    // zero expectation and dormant Z outside the frame folds into resolved.sign.
+    void write_expectation(ResolvedPauli resolved, ExpValSlot slot,
+                           std::span<const uint32_t> lines) {
+        assert(live_);
+        if (first_x_at_or_above(resolved.body, frame_width_).has_value()) {
+            append_action(plan_,
+                          PlannedAction{active_width_, active_width_,
+                                        WriteExpectationValue{std::nullopt, slot}},
+                          lines);
+            return;
+        }
+        FramePauli pauli = frame_projection(resolved.body);
+        if (pauli.is_identity()) {
+            append_action(
+                plan_,
+                PlannedAction{
+                    active_width_, active_width_,
+                    WriteExpectationValue{
+                        ActiveExpectation{ActivePauli{}, std::move(resolved.sign)}, slot}},
+                lines);
+            return;
+        }
+        append_action(plan_,
+                      PlannedAction{active_width_, active_width_,
+                                    WriteFrameExpectationValue{std::move(pauli),
+                                                               std::move(resolved.sign), slot}},
+                      lines);
+    }
+
     // Records the derived symbols and the final frame width, and gives every
     // frame Pauli that many words. A plan whose regions left no frame action
     // needs no frame.
@@ -1442,9 +1473,6 @@ std::string_view runtime_frame_unsupported_reason(const HirModule& hir) noexcept
     if (!hir.instrument_sites.empty()) {
         return "a runtime Clifford frame does not support transition instruments";
     }
-    if (hir.num_exp_vals != 0) {
-        return "a runtime Clifford frame does not support EXP_VAL";
-    }
     return {};
 }
 
@@ -1732,9 +1760,16 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     throw std::invalid_argument(
                         "sampling planner expectation slot is out of range");
                 }
+                const ExpValSlot slot{exp_val_index};
                 dense.load(hir.mask_view(op));
-                ResolvedPauli resolved = resolve_pauli(
-                    dense.x(), dense.z(), AffineBool(hir.sign(op)), coordinates, symbolic_frame);
+                const bool live_frame = regions && regions->begin_operation(source_lines);
+                ResolvedPauli resolved =
+                    resolve_pauli(dense.x(), dense.z(), noise_signs.sign_for(i, next_noise_site),
+                                  coordinates, symbolic_frame);
+                if (live_frame) {
+                    regions->write_expectation(std::move(resolved), slot, source_lines);
+                    break;
+                }
                 const bool is_zero = first_x_at_or_above(resolved.body, active_width).has_value();
                 append_action(
                     plan,
@@ -1744,7 +1779,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                                               : std::optional<ActiveExpectation>{ActiveExpectation{
                                                     active_projection(resolved.body, active_width),
                                                     std::move(resolved.sign)}},
-                                      ExpValSlot{exp_val_index}}},
+                                      slot}},
                     source_lines);
                 break;
             }

@@ -8,6 +8,7 @@
 #include "clifft/sampling/results.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -88,6 +89,35 @@ class SurvivorRowCollector {
     uint32_t capacity_;
 };
 
+template <typename Rows>
+void copy_batch_expectations(std::span<double> output, const BatchClassicalState& executor,
+                             uint32_t num_exp_vals, Rows rows) noexcept {
+    if (num_exp_vals == 0) {
+        return;
+    }
+    // The executor stores columns and the result stores rows. Copy neighboring
+    // lanes together to reuse each source cache line without scattering writes
+    // across the whole batch's output rows.
+    constexpr uint32_t kTileLanes = 8;
+    const uint32_t lanes = executor.surviving_shots();
+    for (uint32_t first = 0; first < lanes; first += kTileLanes) {
+        const uint32_t count = std::min(kTileLanes, lanes - first);
+        std::array<size_t, kTileLanes> offsets{};
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t row = first + i;
+            if constexpr (!std::is_integral_v<Rows>) {
+                row = rows[row];
+            }
+            offsets[i] = static_cast<size_t>(row) * num_exp_vals;
+        }
+        for (uint32_t exp_val = 0; exp_val < num_exp_vals; ++exp_val) {
+            for (uint32_t i = 0; i < count; ++i) {
+                output[offsets[i] + exp_val] = executor.exp_val(first + i, exp_val);
+            }
+        }
+    }
+}
+
 // Scatters the finalized lanes of one batch into row-major result vectors, one
 // row per shot index. Transposing whole columns reads each packed word once
 // instead of once per lane.
@@ -106,6 +136,11 @@ void copy_batch_rows(Output& output, const BatchClassicalState& executor,
         transpose_bit_columns_to_rows(executor.observable_columns(), plan.num_observables(), rows,
                                       output.observables, outputs.stride(plan.num_observables()),
                                       outputs.bit_packed);
+    }
+    if constexpr (requires { output.exp_vals; }) {
+        if (outputs.expectations()) {
+            copy_batch_expectations(output.exp_vals, executor, plan.num_exp_vals(), rows);
+        }
     }
 }
 

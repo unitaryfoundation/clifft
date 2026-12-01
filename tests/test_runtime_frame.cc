@@ -581,6 +581,39 @@ std::vector<SignedRegionCase> signed_region_cases() {
          "DETECTOR rec[-3]\n"
          "OBSERVABLE_INCLUDE(0) rec[-1] rec[-3]\n",
          {1, 0}},
+        {"expectation probes before during and after a live frame",
+         "H 0 2 3\n"
+         "CX 0 1\n"
+         "T 2\n"
+         "EXP_VAL X2 Z3 X3\n"
+         "X_ERROR(0.3) 0\n"
+         "X_ERROR(0.2) 3\n"
+         "T 0\n"
+         "T_DAG 1\n"
+         "EXP_VAL X0*X1 Y0*X1 Z0 X2 Z3 X3\n"
+         "R_Z(0.3) 0\n"
+         "EXP_VAL X0*X1 Y0*X1 Z0*Z1\n"
+         "M 0 1\n"
+         "MX 2 3\n"
+         "EXP_VAL Z0*Z1 X2 X3\n"},
+        {"expectation probes preserve known stabilizers across release and retirement",
+         "H 0 2\n"
+         "CX 0 1 2 3\n"
+         "X_ERROR(0.3) 0\n"
+         "X_ERROR(0.2) 2\n"
+         "T 0 2\n"
+         "T_DAG 1 3\n"
+         "MPP X0*X1\n"
+         "EXP_VAL Z0 X0*X1 Y2*X3\n"
+         "CX 1 4\n"
+         "X_ERROR(0.25) 1\n"
+         "T 1\n"
+         "T_DAG 4\n"
+         "EXP_VAL X0*X4 Z1*Z4\n"
+         "MPP X2*X3\n"
+         "MPP X0*X4\n"
+         "EXP_VAL X2*X3 X0*X4 Z0\n"
+         "M 0 1 2 3 4\n"},
     };
 }
 
@@ -997,8 +1030,7 @@ TEST_CASE("Frame planning keeps the static plan when it cannot help", "[runtime_
     const std::vector<std::string> sources = {
         // The reference CCZ already needs every coordinate.
         "H 0 1 2\nX_ERROR(0.1) 0\nCCZ 0 1 2\nH 0 1 2\nM 0 1 2\n",
-        // Expectation probes need the static coordinates.
-        "H 0\nCX 0 1\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\nEXP_VAL X0*X1\nM 0 1\n",
+        "H 0 1 2\nX_ERROR(0.1) 0\nCCZ 0 1 2\nEXP_VAL X0\nH 0 1 2\nM 0 1 2\n",
     };
     Xoshiro256PlusPlus rng(0x2F);
     for (const std::string& source : sources) {
@@ -1014,9 +1046,7 @@ TEST_CASE("Frame planning keeps the static plan when it cannot help", "[runtime_
         for (size_t i = 0; i < frame.actions.size(); ++i) {
             REQUIRE(frame.actions[i].action.index() == fixed.actions[i].action.index());
         }
-        if (hir.num_exp_vals == 0) {
-            check_exact_equivalent(fixed, frame, rng, 64);
-        }
+        check_exact_equivalent(fixed, frame, rng, 64);
     }
 }
 
@@ -2885,6 +2915,139 @@ TEST_CASE("Packed execution rejects a frame plan before sizing its storage",
     REQUIRE(plan.initial_capacity_width() == 0);
     REQUIRE(plan.peak_active_width() == 40);
     REQUIRE_THROWS_AS(sampling::BatchExecutor(plan, 256), std::invalid_argument);
+}
+
+TEST_CASE("Shared frame probes read different row signs within one group",
+          "[runtime_frame][sampling]") {
+    // The first noise bit flips Z0 through the frame. The second flips the
+    // probe's symbolic sign. Rotating about X1 gives <Z1> = cos(pi / 4).
+    FrameProgram program{2, {0.5, 0.5}, {rotate(1, 0, 1.0, {}, {0}), rotate(2, 0, 0.25)}};
+    SamplingPlan plan = build_frame_plan(program);
+    const auto flip = AffineBool::symbol(SymbolId{0});
+    const auto sign = AffineBool::symbol(SymbolId{1});
+    plan.num_exp_vals = 1;
+    plan.num_visible_records = 1;
+    plan.actions.push_back({1, 1,
+                            sampling::WriteFrameExpectationValue{FramePauli{{0}, {3}}, sign,
+                                                                 sampling::ExpValSlot{0}}});
+    plan.actions.push_back({1, 1, sampling::RecordClassical{flip ^ sign, RecordSlot{0}}});
+
+    const sampling::ExecutablePlan executable(plan);
+    const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+    const sampling::EarlyPostselection checks(executable);
+    constexpr uint32_t kShots = 129;
+    sampling::SharingExecutor shared(executable, noise, checks, kShots, 1, true, nullptr,
+                                     sampling::kDefaultSharedWorkerStateBudget,
+                                     sampling::BatchOutputMode::Rows);
+    shared.run_batch(seed_root_from_seed(42), 0, kShots);
+    REQUIRE(shared.num_splits() == 0);
+    REQUIRE(shared.peak_groups() == 1);
+    uint32_t negative = 0;
+    for (uint32_t lane = 0; lane < kShots; ++lane) {
+        const bool flipped = shared.measurement(lane, 0);
+        negative += flipped;
+        REQUIRE_THAT(shared.exp_val(lane, 0),
+                     Catch::Matchers::WithinAbs((flipped ? -1 : 1) / std::sqrt(2.0), 1e-12));
+    }
+    REQUIRE(negative > 0);
+    REQUIRE(negative < kShots);
+}
+
+TEST_CASE("Expectation probes plan compact and sample across runtime frame lifecycles",
+          "[runtime_frame][sampling]") {
+    // Qubit 5 stays outside the frame: Z5 has X support in its current H-basis
+    // coordinate (exact zero) while X5 is dormant Z there (sign-only +/-1).
+    // Measuring X0*X1 fixes the first Bell pair without retiring the second;
+    // the non-destructive Z0 probe must leave that stabilizer intact so the T
+    // region on qubit 1 releases it before probing X0*X4, and measuring X2*X3
+    // and X0*X4 retires the whole frame before the final probes.
+    const std::string source =
+        "H 0 2 5\n"
+        "CX 0 1 2 3\n"
+        "X_ERROR(0.3) 0\n"
+        "X_ERROR(0.2) 2\n"
+        "Z_ERROR(0.25) 5\n"
+        "T 0 2\n"
+        "T_DAG 1 3\n"
+        "EXP_VAL Z5 X5 X0*X1 Z0\n"
+        "MPP X0*X1\n"
+        "EXP_VAL Z0\n"
+        "CX 1 4\n"
+        "X_ERROR(0.15) 1\n"
+        "T 1\n"
+        "T_DAG 4\n"
+        "EXP_VAL X0*X4\n"
+        "MPP X2*X3\n"
+        "MPP X0*X4\n"
+        "EXP_VAL X2*X3\n"
+        "R_Z(0.3) 0\n"
+        "EXP_VAL Z0\n"
+        "M 0 1 2 4 5\n"
+        "DETECTOR rec[-6]\n";
+    const Circuit circuit = clifft::parse(source);
+    const HirModule hir = clifft::trace(circuit);
+    const SamplingPlan fixed = sampling::plan_sampling(hir);
+    const SamplingPlan frame = sampling::plan_sampling(hir, {.runtime_frame = true});
+    REQUIRE(frame.peak_active_width < fixed.peak_active_width);
+    REQUIRE(frame.num_exp_vals == 8);
+    REQUIRE(std::ranges::count_if(frame.actions, [](const PlannedAction& planned) {
+                return std::holds_alternative<sampling::WriteFrameExpectationValue>(planned.action);
+            }) >= 3);
+    REQUIRE(std::ranges::count_if(frame.actions, [](const PlannedAction& planned) {
+                return std::holds_alternative<sampling::ReleaseFrameCoordinate>(planned.action);
+            }) == 1);
+    REQUIRE(std::ranges::count_if(frame.actions, [](const PlannedAction& planned) {
+                return std::holds_alternative<sampling::RetireFrame>(planned.action);
+            }) == 1);
+    require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                compute_exact_plan_distribution(frame));
+
+    const sampling::ExecutablePlan executable(frame);
+    REQUIRE(executable.inspect().find("FRAME_EXPECTATION ") != std::string::npos);
+
+    for (const sampling::RecordOutputs omitted :
+         {sampling::RecordOutputs::Measurements, sampling::RecordOutputs::Syndromes,
+          sampling::RecordOutputs::None}) {
+        const sampling::ExecutablePlan compact =
+            executable.compact_outputs(sampling::SamplingOutputs{omitted}, false, true);
+        REQUIRE(compact.num_exp_vals() == 0);
+        REQUIRE(compact.inspect().find("EXPECTATION") == std::string::npos);
+    }
+
+    // Also check a frame rotation that promotes past initial_capacity_width
+    // after an earlier frame expectation has already written its slot.
+    const SamplingPlan growing = sampling::plan_sampling(
+        clifft::trace(
+            clifft::parse("H 0\nCX 0 1\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\nEXP_VAL X0*X1 Y0*X1\n"
+                          "R_Z(0.37) 0\nEXP_VAL X0*X1 Z0\nM 0 1\n")),
+        {.runtime_frame = true});
+    const sampling::ExecutablePlan growing_exec(growing);
+    const sampling::ExecutablePlan fixed_growing(sampling::plan_sampling(clifft::trace(
+        clifft::parse("H 0\nCX 0 1\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\nEXP_VAL X0*X1 Y0*X1\n"
+                      "R_Z(0.37) 0\nEXP_VAL X0*X1 Z0\nM 0 1\n"))));
+    REQUIRE(growing_exec.initial_capacity_width() == 0);
+    REQUIRE(growing_exec.peak_active_width() == 1);
+
+    constexpr uint32_t kShots = 8000;
+    const sampling::SamplingResult a = sampling::sample(fixed_growing, kShots, uint64_t{17});
+    const sampling::SamplingResult b = sampling::sample(growing_exec, kShots, uint64_t{19});
+    REQUIRE(b.exp_vals.size() == size_t{kShots} * 4);
+    for (uint32_t col = 0; col < 4; ++col) {
+        double sum_a = 0.0;
+        double sum_b = 0.0;
+        for (uint32_t shot = 0; shot < kShots; ++shot) {
+            sum_a += a.exp_vals[size_t{shot} * 4 + col];
+            sum_b += b.exp_vals[size_t{shot} * 4 + col];
+        }
+        CHECK_THAT(sum_b / kShots, Catch::Matchers::WithinAbs(sum_a / kShots, 0.05));
+    }
+
+    const sampling::SamplingResult k0_fixed = sampling::sample_k(fixed_growing, 64, 0, uint64_t{3});
+    const sampling::SamplingResult k0_frame = sampling::sample_k(growing_exec, 64, 0, uint64_t{4});
+    for (uint32_t col = 0; col < 4; ++col) {
+        CHECK_THAT(k0_frame.exp_vals[col],
+                   Catch::Matchers::WithinAbs(k0_fixed.exp_vals[col], 1e-12));
+    }
 }
 
 }  // namespace clifft::test
