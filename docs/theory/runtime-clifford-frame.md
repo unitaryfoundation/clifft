@@ -18,10 +18,11 @@ dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
 superposition. For user-facing options and selection thresholds, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
-Feed-forward diverges the same way. A
-[conditioned gate](../reference/gates.md#conditioned-gates) applies a Clifford
-in the shots where a measurement record is 1, and the frame holds it as
-described [below](#conditioned-clifford-gates).
+Classical unitary feed-forward introduces the same per-shot Clifford divergence:
+a non-Pauli [conditioned gate](../reference/gates.md#conditioned-gates) applies
+a Clifford transformation conditioned on a measurement outcome, which the
+planner lowers directly onto $R_j(s)$ as described in
+[Conditioned Clifford Gates](#conditioned-clifford-gates).
 
 ## Bounded Frame State Model
 
@@ -96,44 +97,53 @@ enter without prior shot-dependent Clifford divergence, the planner:
 
 ## Conditioned Clifford Gates
 
-A circuit can also ask for a Clifford that differs between shots. The `S`
-correction of a `T` teleportation, `CS rec[-1] q`, applies $S$ exactly where a
-measurement record $m$ reads 1. No static coordinate map holds a gate that
-only some shots apply, so each conditioned gate becomes conditional Clifford
-actions on the frame.
+Unitary feed-forward such as `CS rec[-1] q` applies a Clifford gate conditioned
+on a classical measurement record $m(s) \in \{0, 1\}$. Because no single static
+coordinate map $C_j$ can represent a Clifford transformation applied only on a
+subset of trajectories, non-Pauli conditioned gates lower to conditional
+Clifford updates on the runtime frame $R_j(s)$.
 
-Every Clifford gate is, up to global phase, a product of quarter turns
-$S_P = \exp(-i\tfrac{\pi}{4} P)$ about Pauli products followed by a Pauli. For
-example $S = S_Z$, $H = Z\,S_Y$, and $CZ$ is three commuting turns about $Z_a$,
-$Z_b$, and $Z_a Z_b$. Clifft derives the shortest such product for each gate
-from its tableau: a quarter turn permutes unsigned Paulis as a transvection,
-so a breadth-first search over the Clifford group of one or two qubits finds
-it. A phase conditioned on a classical bit cannot be observed, so the gate
-under a record is each of its turns and its Pauli under that record. The Pauli
-joins $P_j(s)$ like any Pauli feedback.
+Up to global phase, every Clifford unitary factors into Pauli-product quarter
+turns $S_P = \exp(-i\tfrac{\pi}{4} P)$ followed by a Pauli operator—for example,
+$S = S_Z$, $H = X\,S_Y$, and $CZ_{a,b} = S_{-Z_a Z_b}\,S_{Z_b}\,S_{Z_a}$ (up to
+phase). Because conjugation by $S_P$ acts on unsigned Paulis as a symplectic
+transvection, Clifft finds a minimal-turn factorization for each one- and
+two-qubit Clifford gate via breadth-first search over its unsigned tableau
+action. A global phase conditioned on a classical measurement record is
+unobservable within each measurement branch, so conditioning the gate on $m$ is
+equivalent to conditioning each quarter turn and the trailing Pauli on $m$. The
+trailing Pauli is absorbed into the symbolic Pauli frame $P_j(s)$ like ordinary
+Pauli feedback.
 
-A conditioned turn about the rewound Pauli $P$ acts on the frame's coordinates
-as $S_Q^{\,m}$, where $Q$ is $P$ in current coordinates. Its sign depends on
-the shot through the symbolic Pauli frame: with fixed direction $A = S_{\pm Q}$
-and flip parity $f(s)$, the shot applies $A$ where $f = 0$ and $A^\dagger$
-where $f = 1$. Counting quarter turns of $A$,
+After rewinding through $C_j$, a conditioned quarter turn about physical Pauli
+$P$ maps to $S_Q^{\,m}$ in current coordinates, where $Q = C_j^{-1}(P)$ up to
+sign. Conjugating through the symbolic Pauli frame $P_j(s)$ introduces a
+shot-dependent sign flip $f(s) \in \{0, 1\}$ whenever prior faults or feedback
+anticommute with $P$. Letting $A = S_{\pm Q}$ denote the quarter turn with its
+noiseless reference sign, trajectories with $f = 0$ apply $A^m$ while
+trajectories with $f = 1$ apply $(A^\dagger)^m = A^{-m}$. Since
 
 $$
 m\,(1 - 2f) = (m \oplus f) - f,
 $$
 
-so the planner emits $A$ under the condition $m \oplus f$ and $A^\dagger$ under
-$f$, and only the first when no fault or outcome can flip the axis. Both are
-the conditional Clifford actions that sign-splitting uses. As for a region,
-inert $Z$ factors on dormant coordinates are dropped from $f$ first.
+the planner emits at most two conditional Clifford actions on $R_j(s)$: $A$
+conditioned on $m \oplus f$ and $A^\dagger$ conditioned on $f$ (reducing to a
+single action $A$ on $m$ when $f = 0$). As in $T$-region planning, inert $Z$
+factors on dormant $|0\rangle$ coordinates are stripped from $P_j(s)$ before
+evaluating $f(s)$.
 
-The gate starts a frame when none is live and adds one dormant coordinate
-where $Q$ has $X$ support outside it. A turn that acts only as $Z$ on dormant
-$|0\rangle$ coordinates is a phase and is dropped, and a record whose value the
-plan knows gives an ordinary Clifford that $C_j$ absorbs. Stabilizers that
-measurements left on the frame and that anticommute with $Q$ no longer hold in
-every shot, so the planner forgets them until later measurements restore them.
-The dense width never grows: a conditioned gate adds tableau work only.
+If no runtime frame is active, the conditioned turn initializes one on the
+current active coordinates and promotes at most one dormant coordinate if $Q$
+carries $X$ or $Y$ support outside the frame. Two special cases require no frame
+update: a turn supported purely as $Z$ on dormant $|0\rangle$ coordinates acts
+as an unobservable branch phase and is elided, and a controlling record with a
+known constant value splits via $U^{1 \oplus m'} = U\,(U^{-1})^{m'}$ so the
+unconditional factor $U$ is absorbed into $C_j$. Any known frame stabilizers
+from earlier measurements that anticommute with $Q$ are discarded (`intersect`)
+because they no longer hold across both branches of $m$. Conditioned Clifford
+gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
+tableau work without increasing dense active width.
 
 ## Evolving and Retiring the Frame
 
@@ -172,9 +182,10 @@ statically.
   $\pi/4$ rotation. Flipping the sign of a generic continuous rotation
   $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which is non-Clifford and
   cannot be absorbed into a stabilizer tableau.
-- **Conditioned gates are Clifford:** A conditioned $T$ gate or rotation would
-  promote a coordinate in some shots only, which the frame's actions do not
-  express. The parser rejects it.
+- **Clifford conditions only:** Conditioning a non-Clifford gate such as `T` or
+  `R_Z(alpha)` on a measurement record would change active width on a subset of
+  trajectories and cannot be represented as a stabilizer-tableau update; the
+  parser rejects non-Clifford conditioned gates.
 - **Later rotations on live frame coordinates:** Phase-polynomial reduction
   requires incoming trajectories on the region's coordinates to differ by at
   most Paulis. Operations overlapping coordinates that still carry live

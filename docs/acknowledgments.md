@@ -201,12 +201,13 @@ with SOFT; the fixture headers and tutorials record their individual sources.
 
 ## Magna
 
-Magna writes a gate under classical control as `C` plus the gate's name, with
-the control as the first target: `CS c q`, `CCZ c a b`. Clifft's
-[conditioned gates](reference/gates.md#conditioned-gates) adopt that spelling
-with a measurement record as the control, which extends Stim's own `CX rec[-1] q`
-to every Clifford gate. How Clifft plans these gates, on a runtime Clifford
-frame, is its own.
+Magna's circuit notation writes classically controlled gates by prefixing the
+gate name with `C` and placing the classical control first (`CS c q`,
+`CCZ c a b`). Clifft adopts that naming convention for
+[conditioned Clifford gates](reference/gates.md#conditioned-gates) with Stim
+`rec[-k]` controls, extending Stim's `CX`/`CY`/`CZ` feedback syntax to the full
+Clifford gate set while lowering non-Pauli conditions onto Clifft's bounded
+runtime Clifford frame.
 
 - Yifei Wang and Yingfei Gu, ["Magna: simulating magic state factories as cheaply as Clifford circuits"](https://arxiv.org/abs/2610.22315)
   (2026).
@@ -214,14 +215,13 @@ frame, is its own.
 
 ## Fold-transversal S circuits
 
-Clifft directly reuses a circuit released with Zihan Chen et al.'s study of
-transversal Clifford gates on rotated surface codes. The distance-3 circuit
-applies a fold-transversal `S` twice; with both applications conditioned on one
-random bit, the
-[fixture](https://github.com/unitaryfoundation/clifft/blob/main/tests/fixtures/chen_double_fold_s_d3.stim)
-validates conditioned gates on a whole code patch: its logical readout must
-equal the bit in every shot. The fixture header records the pinned revision,
-the modifications, and the upstream MIT license.
+Clifft reuses a distance-3 rotated surface-code circuit from Zihan Chen et al.'s
+study of fold-transversal Clifford gates on neutral-atom arrays. Conditioning
+both fold-transversal `S` layers on a single random coin bit provides an
+end-to-end validation [fixture](https://github.com/unitaryfoundation/clifft/blob/main/tests/fixtures/chen_double_fold_s_d3.stim)
+whose logical $X$ readout must match the coin bit in every noiseless shot at
+zero dense active width. The fixture header records the pinned upstream
+revision, circuit modifications, and MIT license.
 
 - Zihan Chen et al., ["Transversal Logical Clifford gates on rotated surface codes with reconfigurable neutral atom arrays"](https://arxiv.org/abs/2412.01391)
   (2024).
