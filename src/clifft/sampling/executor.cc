@@ -606,6 +606,7 @@ void Executor::execute_action(const ExecutablePlan::ExecuteExpectation& action,
         return;
     }
     const bool sign = evaluate(action.active->sign);
+    // A prepared identity can carry a live frame's width bound even on a narrower shot.
     if (action.active->projection.is_identity()) {
         exp_vals_[action.exp_val] = sign ? -1.0 : 1.0;
         return;

@@ -30,8 +30,9 @@ evolution between shots that follow the same quantum trajectory. This is useful
 for sufficiently large postselected workloads, circuits whose shots rarely
 leave a common trajectory, and noiseless circuits with a shared unitary prefix.
 Short calls and uncertain cases use ordinary scalar or packed execution.
-Requested expectation-value rows use ordinary execution so every probe is
-retained.
+Automatic selection uses ordinary execution for retained expectation-value rows.
+On a runtime Clifford-frame plan, use `sharing=True` to evaluate each probe
+once per shared state and apply each shot's sign.
 
 Calls can run concurrently on the same `Program` and reuse its preparation.
 For a fixed seed and execution configuration, results are independent of earlier
@@ -265,9 +266,9 @@ print(result.passed_shots, result.execution.executor, result.execution.batch_siz
 ```
 
 Use `sample_k()` or `sample_k_survivors()` for fixed-fault conditioning, and
-`clifft.noncomp` for leakage and loss instruments. Shared execution is
-incompatible with retained `EXP_VAL` probes (`keep_records=True` on a circuit
-containing `EXP_VAL`), `batch_size=1`, and intra-shot thread layouts. Circuits
+`clifft.noncomp` for leakage and loss instruments. Retaining `EXP_VAL` probes
+with `sharing=True` requires a runtime Clifford-frame plan. Shared execution
+also requires a batch size greater than one and one intra-shot worker. Circuits
 whose selected plan has zero active width and no runtime Clifford frame have no
 quantum state to share; with `sharing=True`, they run on the packed classical
 executor under the shared batching and noise policy

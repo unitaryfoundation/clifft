@@ -732,28 +732,61 @@ def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
         )
 
 
-def test_unretained_exp_val_probes_share_trajectories() -> None:
-    text = SIGNED_PAIR + "EXP_VAL X0*X1 Y0*X1\n"
-    _, frame = _programs(text)
+def test_shared_frame_probe_rows_follow_their_shots() -> None:
+    # The final Bell parity identifies the X fault, and MX reads the independent
+    # sign on qubit 2. These two bits determine every probe on the same shot.
+    text = (
+        "H 3\nT 3\nEXP_VAL X3\n"
+        "H 0 2\nCX 0 1\nZ_ERROR(0.4) 2\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\n"
+        "EXP_VAL X0*X1 Z0 Z2\nR_Z(0.37) 0\nEXP_VAL X0*X1 X2\n"
+        "M 0 1\nDETECTOR rec[-1]\nMX 2\nEXP_VAL Z0*Z1\n"
+    )
+    fixed, frame = _programs(text)
     _, frame_post = _programs(text, postselection_mask=[1])
-    assert frame.original_plan.uses_runtime_frame
-    with pytest.raises(ValueError, match="retained EXP_VAL"):
-        clifft.sample(frame, 512, seed=1, sharing=True)
-    with pytest.raises(ValueError, match="retained EXP_VAL"):
-        clifft.sample_survivors(frame_post, 512, seed=1, keep_records=True, sharing=True)
+    assert "FRAME_EXPECTATION" in frame.original_plan.inspect()
 
-    # Selective and count-only calls prune EXP_VAL actions so trajectory sharing runs.
-    syndromes = clifft.sample(frame, 4096, seed=2, keep_records="syndromes", sharing=True)
-    assert syndromes.execution.executor == "shared"
-    assert syndromes.exp_vals.shape == (0, 2)
+    shots = 1025
+    reference = clifft.sample(fixed, shots, seed=1, batch_size=1)
+    shared = clifft.sample(frame, shots, seed=2, sharing=True, batch_size=65)
+    survivors = clifft.sample_survivors(
+        frame_post, shots, seed=3, keep_records=True, sharing=True, batch_size=65
+    )
+    assert shared.execution.executor == survivors.execution.executor == "shared"
+    assert 0 < survivors.passed_shots < shots
+    assert not survivors.detectors.any()
+    cosine, sine = np.cos(0.37 * np.pi), np.sin(0.37 * np.pi)
+    for result in (reference, shared, survivors):
+        m0, m1, mx = result.measurements.T
+        fault = (m0 ^ m1).astype(bool)
+        np.testing.assert_array_equal(np.unique(fault), [False, True])
+        np.testing.assert_array_equal(np.unique(mx), [0, 1])
+        expected = np.column_stack(
+            (
+                np.full(len(mx), 2**-0.5),
+                ~fault,
+                np.zeros(len(mx)),
+                np.zeros(len(mx)),
+                np.where(fault, -sine, cosine),
+                np.where(mx, -1.0, 1.0),
+                np.where(fault, -1.0, 1.0),
+            )
+        )
+        np.testing.assert_allclose(result.exp_vals, expected, atol=1e-12)
 
-    measurements = clifft.sample(frame, 4096, seed=3, keep_records="measurements", sharing=True)
-    assert measurements.execution.executor == "shared"
-    assert measurements.exp_vals.shape == (0, 2)
-
-    survivors = clifft.sample_survivors(frame_post, 4096, seed=4, sharing=True)
-    assert survivors.execution.executor == "shared"
-    assert survivors.passed_shots > 0
+    # Omitting the probes preserves the seeded records and survivor counts.
+    for records in ("measurements", "syndromes"):
+        selective = clifft.sample(
+            frame, shots, seed=2, sharing=True, batch_size=65, keep_records=records
+        )
+        assert selective.execution.executor == "shared"
+        assert selective.exp_vals.shape == (0, frame.num_exp_vals)
+        if records == "measurements":
+            np.testing.assert_array_equal(selective.measurements, shared.measurements)
+        else:
+            np.testing.assert_array_equal(selective.detectors, shared.detectors)
+    counts = clifft.sample_survivors(frame_post, shots, seed=3, sharing=True, batch_size=65)
+    assert counts.execution.executor == "shared"
+    assert counts.passed_shots == survivors.passed_shots
 
 
 def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:

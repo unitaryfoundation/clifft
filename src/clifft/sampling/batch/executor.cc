@@ -7,21 +7,11 @@
 #include <bit>
 #include <cassert>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
-#include <string>
 
 namespace clifft::sampling {
 
 namespace {
-
-[[nodiscard]] size_t checked_size(uint64_t entries, const char* description) {
-    if (entries > std::numeric_limits<size_t>::max()) {
-        throw std::length_error(std::string("packed batch ") + description +
-                                " allocation exceeds size_t range");
-    }
-    return static_cast<size_t>(entries);
-}
 
 // Packed lanes share one active layout, which a frame that differs between
 // shots cannot follow. The plan is rejected before its storage is sized, so a
@@ -54,7 +44,6 @@ BatchExecutor::BatchExecutor(const ExecutablePlan& plan, BatchOutputMode output_
     : BatchClassicalState(plan, output_mode, sampling_mode, storage, noise),
       kernels_(&interleaved_kernels(plan.backend_)),
       state_(storage.peak_active_width, storage.initial_active_width, storage.lane_capacity),
-      exp_vals_(checked_size(storage.exp_value_entries, "expectation"), 0.0),
       compaction_sources_(storage.compaction_source_entries),
       lane_bytes_(storage.lane_byte_entries, 0),
       signed_sines_(storage.signed_sine_entries, 0.0),
@@ -312,14 +301,7 @@ void BatchExecutor::compact_live_lanes(CompactionMode mode) noexcept {
         return;
     }
     const uint32_t old_lanes = active_lanes();
-    uint32_t destination = 0;
-    for (uint32_t source = 0; source < old_lanes; ++source) {
-        if (is_live(source)) {
-            compaction_sources_[destination++] = source;
-        }
-    }
-    assert(destination == live_count_ && "lane compaction must retain every live context");
-    const std::span<const uint32_t> sources(compaction_sources_.data(), live_count_);
+    const auto sources = compact_output_indices(compaction_sources_);
     // Output access only reads visible records and output sidecars. The skipped
     // expression, forced-readout, and hidden record columns are cleared or
     // overwritten before execution of the next batch.
@@ -337,23 +319,6 @@ void BatchExecutor::compact_live_lanes(CompactionMode mode) noexcept {
     state_.compact_lanes(sources);
     active_lanes_ = live_count_;
 
-    for (destination = 0; destination < live_count_; ++destination) {
-        const uint32_t source = sources[destination];
-        if (destination != source) {
-            shot_indices_[destination] = shot_indices_[source];
-        }
-    }
-    if (output_mode_ == BatchOutputMode::Rows) {
-        for (uint32_t exp_val = 0; exp_val < plan_->num_exp_vals_; ++exp_val) {
-            double* values = exp_vals_.data() + static_cast<size_t>(exp_val) * lane_capacity_;
-            for (destination = 0; destination < live_count_; ++destination) {
-                const uint32_t source = sources[destination];
-                if (destination != source) {
-                    values[destination] = values[source];
-                }
-            }
-        }
-    }
     fill_low_lane_mask(live_words_, active_lanes());
 }
 
@@ -361,12 +326,6 @@ void BatchExecutor::finalize_live_lanes() noexcept {
     if (live_count_ != active_lanes()) {
         compact_live_lanes(CompactionMode::FinalizeOutputs);
     }
-}
-
-double BatchExecutor::exp_val(uint32_t lane, uint32_t exp_val_index) const noexcept {
-    assert(lane < live_count_ && exp_val_index < plan_->num_exp_vals_ &&
-           "expectation output must be live and in range");
-    return exp_vals_[static_cast<size_t>(exp_val_index) * lane_capacity_ + lane];
 }
 
 }  // namespace clifft::sampling

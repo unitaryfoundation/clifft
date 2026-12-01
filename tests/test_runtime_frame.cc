@@ -2917,6 +2917,42 @@ TEST_CASE("Packed execution rejects a frame plan before sizing its storage",
     REQUIRE_THROWS_AS(sampling::BatchExecutor(plan, 256), std::invalid_argument);
 }
 
+TEST_CASE("Shared frame probes read different row signs within one group",
+          "[runtime_frame][sampling]") {
+    // The first noise bit flips Z0 through the frame. The second flips the
+    // probe's symbolic sign. Rotating about X1 gives <Z1> = cos(pi / 4).
+    FrameProgram program{2, {0.5, 0.5}, {rotate(1, 0, 1.0, {}, {0}), rotate(2, 0, 0.25)}};
+    SamplingPlan plan = build_frame_plan(program);
+    const auto flip = AffineBool::symbol(SymbolId{0});
+    const auto sign = AffineBool::symbol(SymbolId{1});
+    plan.num_exp_vals = 1;
+    plan.num_visible_records = 1;
+    plan.actions.push_back({1, 1,
+                            sampling::WriteFrameExpectationValue{FramePauli{{0}, {3}}, sign,
+                                                                 sampling::ExpValSlot{0}}});
+    plan.actions.push_back({1, 1, sampling::RecordClassical{flip ^ sign, RecordSlot{0}}});
+
+    const sampling::ExecutablePlan executable(plan);
+    const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+    const sampling::EarlyPostselection checks(executable);
+    constexpr uint32_t kShots = 129;
+    sampling::SharingExecutor shared(executable, noise, checks, kShots, 1, true, nullptr,
+                                     sampling::kDefaultSharedWorkerStateBudget,
+                                     sampling::BatchOutputMode::Rows);
+    shared.run_batch(seed_root_from_seed(42), 0, kShots);
+    REQUIRE(shared.num_splits() == 0);
+    REQUIRE(shared.peak_groups() == 1);
+    uint32_t negative = 0;
+    for (uint32_t lane = 0; lane < kShots; ++lane) {
+        const bool flipped = shared.measurement(lane, 0);
+        negative += flipped;
+        REQUIRE_THAT(shared.exp_val(lane, 0),
+                     Catch::Matchers::WithinAbs((flipped ? -1 : 1) / std::sqrt(2.0), 1e-12));
+    }
+    REQUIRE(negative > 0);
+    REQUIRE(negative < kShots);
+}
+
 TEST_CASE("Expectation probes plan compact and sample across runtime frame lifecycles",
           "[runtime_frame][sampling]") {
     // Qubit 5 stays outside the frame: Z5 has X support in its current H-basis

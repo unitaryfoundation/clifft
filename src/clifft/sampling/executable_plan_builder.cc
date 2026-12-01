@@ -259,9 +259,8 @@ batch_detail::BatchLaneWork ExecutablePlanBuilder::action_batch_lane_work(
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteActiveMeasurement>) {
                 return common_batch_lane_work(saturating_multiply_u64(size, 6));
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation>) {
-                return typed.active && !typed.active->projection.is_identity()
-                           ? row_output_batch_lane_work(saturating_multiply_u64(size, 4))
-                           : batch_detail::BatchLaneWork{};
+                return typed.active ? row_output_batch_lane_work(saturating_multiply_u64(size, 4))
+                                    : batch_detail::BatchLaneWork{};
             } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFusedRotation>) {
                 return fused_batch_lane_work(
                     plan.fused_rotations_[typed.rotation_index].rotation());

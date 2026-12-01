@@ -75,6 +75,8 @@ class BatchClassicalState {
     [[nodiscard]] bool detector(uint32_t lane, uint32_t detector) const noexcept;
     [[nodiscard]] bool observable(uint32_t lane, uint32_t observable) const noexcept;
 
+    [[nodiscard]] double exp_val(uint32_t lane, uint32_t exp_val) const noexcept;
+
   protected:
     BatchClassicalState(const ExecutablePlan& plan, BatchOutputMode output_mode,
                         BatchSamplingMode sampling_mode,
@@ -83,6 +85,9 @@ class BatchClassicalState {
 
     void reset_classical(const SeedRoot& root, uint32_t first_shot, uint32_t shots) noexcept;
 
+    // Packs shot indices and retained expectation columns in surviving lane order.
+    // The returned source lanes let the executor compact its other storage.
+    std::span<const uint32_t> compact_output_indices(std::span<uint32_t> sources) noexcept;
     void sample_presampled_noise() noexcept;
     void apply_early_postselection(const EarlyPostselection& checks) noexcept;
     void assign_external_inputs(const BatchExternalInputs& inputs) noexcept;
@@ -120,6 +125,7 @@ class BatchClassicalState {
     size_t word_capacity_ = 0;
     Xoshiro256PlusPlus rng_;
     std::vector<uint32_t> shot_indices_;
+    std::vector<double> exp_vals_;
     PackedBitColumns symbols_;
     PackedBitColumns batch_noise_carriers_;
     PackedBitColumns expression_registers_;

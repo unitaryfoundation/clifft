@@ -70,8 +70,9 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
       groups_(lane_capacity),
       free_(lane_capacity),
       choices_(lane_capacity) {
-    if (output_mode == BatchOutputMode::Rows && plan.num_exp_vals() != 0) {
-        throw std::invalid_argument("shared row execution does not support expectation probes");
+    if (output_mode == BatchOutputMode::Rows && plan.num_exp_vals() != 0 &&
+        !plan.uses_runtime_frame()) {
+        throw std::invalid_argument("shared expectation rows require a runtime Clifford frame");
     }
     if (checks.plan_ != &plan) {
         throw std::invalid_argument("entrance checks must belong to the sharing plan");
@@ -536,12 +537,8 @@ void SharingExecutor::run_batch(const SeedRoot& root, uint32_t first_shot, uint3
         // Only the classical output columns need compaction after dispatch.
         // Coefficient groups and hidden state are reset before the next batch.
         if (output_mode_ == BatchOutputMode::Rows && live_count_ != active_lanes()) {
-            uint32_t destination = 0;
-            for (uint32_t source = 0; source < active_lanes(); ++source) {
-                if (is_live(source)) {
-                    shot_indices_[destination++] = shot_indices_[source];
-                }
-            }
+            // Group order is no longer needed and can hold the source lane indices.
+            compact_output_indices(order_);
             records_.compact_prefix(plan_->num_visible_records_, live_words_, active_lanes(),
                                     live_count_, scratch_words_);
             detectors_.compact(live_words_, active_lanes(), live_count_, scratch_words_);
@@ -697,9 +694,7 @@ uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
                 if constexpr (!std::is_same_v<T, ExecutablePlan::ExecuteDetector> &&
                               !std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord> &&
                               !std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition> &&
-                              !std::is_same_v<T, ExecutablePlan::ExecuteObservable> &&
-                              !std::is_same_v<T, ExecutablePlan::ExecuteExpectation> &&
-                              !std::is_same_v<T, ExecutablePlan::ExecuteFrameExpectation>) {
+                              !std::is_same_v<T, ExecutablePlan::ExecuteObservable>) {
                     if (prune_pending_) {
                         prune();
                         prune_pending_ = false;
@@ -1045,9 +1040,55 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteReadoutNoise& 
     }
 }
 
-void SharingExecutor::execute_action(const ExecutablePlan::ExecuteExpectation&) noexcept {}
+void SharingExecutor::execute_action(const ExecutablePlan::ExecuteExpectation& action) noexcept {
+    if (output_mode_ == BatchOutputMode::AggregateSurvivors) {
+        return;
+    }
+    double* output = exp_vals_.data() + static_cast<size_t>(action.exp_val) * lane_capacity_;
+    if (!action.active) {
+        std::fill_n(output, active_lanes(), 0.0);
+        return;
+    }
+    const auto signs = evaluate(action.active->sign);
+    for (uint32_t index = 0; index < group_count_; ++index) {
+        const uint32_t group = groups_[index];
+        const auto& projection = action.active->projection;
+        const double value =
+            projection.is_identity() ? 1.0 : expectation_value(states_[group], projection);
+        for (uint32_t shot : lanes(group)) {
+            output[shot] = lane_bit(signs, shot) ? -value : value;
+        }
+    }
+}
 
-void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameExpectation&) noexcept {}
+void SharingExecutor::execute_action(
+    const ExecutablePlan::ExecuteFrameExpectation& action) noexcept {
+    if (output_mode_ == BatchOutputMode::AggregateSurvivors) {
+        return;
+    }
+    double* output = exp_vals_.data() + static_cast<size_t>(action.exp_val) * lane_capacity_;
+    const auto signs = evaluate(action.sign);
+    const auto rows = frame_pauli_rows(action.pauli);
+    for (uint32_t index = 0; index < group_count_; ++index) {
+        const uint32_t group = groups_[index];
+        const SharedFrame& slot = prepare_frame_axis(group, action.pauli);
+        if (slot.axis == SharedFrame::Axis::Dormant) {
+            for (uint32_t shot : lanes(group)) {
+                output[shot] = 0.0;
+            }
+            continue;
+        }
+        const State& state = states_[group];
+        const double value = slot.axis == SharedFrame::Axis::Identity
+                                 ? 1.0
+                                 : expectation_value(state, prepare_pauli_unchecked(
+                                                                slot.active, state.active_width()));
+        for (uint32_t shot : lanes(group)) {
+            const bool sign = lane_bit(signs, shot) ^ slot.axis_sign ^ shot_flips(shot, rows);
+            output[shot] = sign ? -value : value;
+        }
+    }
+}
 
 void SharingExecutor::execute_action(const ExecutablePlan::ExecuteInstrument&) noexcept {
     assert(false && "instrument actions are excluded during sharing setup");
@@ -1457,13 +1498,12 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameClifford&
     }
 }
 
-SharingExecutor::SharedFrame& SharingExecutor::prepare_frame_rotation(
-    uint32_t group, const ExecutablePlan::ExecuteFrameRotation& action) noexcept {
+SharingExecutor::SharedFrame& SharingExecutor::prepare_frame_axis(uint32_t group,
+                                                                  uint32_t pauli) noexcept {
     SharedFrame& slot = frames_[frame_of_[group]];
     if (slot.stamp != frame_stamp_) {
         slot.stamp = frame_stamp_;
-        slot.frame.map(plan_->frame_pauli_x(action.pauli), plan_->frame_pauli_z(action.pauli),
-                       slot.mapped);
+        slot.frame.map(plan_->frame_pauli_x(pauli), plan_->frame_pauli_z(pauli), slot.mapped);
         const PauliStringView axis = slot.mapped.view();
         // Groups that share a tableau have the same active width.
         const uint32_t width = states_[group].active_width();
@@ -1483,7 +1523,7 @@ bool SharingExecutor::frame_rotation_needs_width(
     const ExecutablePlan::ExecuteFrameRotation& action) noexcept {
     for (uint32_t index = 0; index < group_count_; ++index) {
         const uint32_t group = groups_[index];
-        if (prepare_frame_rotation(group, action).axis == SharedFrame::Axis::Dormant &&
+        if (prepare_frame_axis(group, action.pauli).axis == SharedFrame::Axis::Dormant &&
             states_[group].active_width() == state_width_) {
             return true;
         }
@@ -1497,7 +1537,7 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameRotation&
     const uint32_t original_group_count = group_count_;
     for (uint32_t index = 0; index < original_group_count; ++index) {
         const uint32_t group = groups_[index];
-        SharedFrame& slot = prepare_frame_rotation(group, action);
+        SharedFrame& slot = prepare_frame_axis(group, action.pauli);
         if (slot.axis == SharedFrame::Axis::Identity) {
             // Only dormant Z factors remain: the rotation is a global phase.
             continue;

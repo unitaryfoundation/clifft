@@ -97,9 +97,11 @@ tableau $R_j(s)$. A mapped measurement supported only on dormant frame
 coordinates is either deterministic (read from a tableau sign) or an unbiased
 coin flip that updates only $R_j(s)$; it collapses the $2^{k(s)}$ statevector
 only when its image overlaps active coordinates. Likewise, a mapped expectation
-probe returns $0$ when supported on dormant $X$ or $Y$ coordinates, $\pm 1$ from
-tableau and symbolic signs when diagonal on dormant coordinates, and evaluates
-the $2^{k(s)}$ statevector otherwise; a later rotation promotes a dormant frame
+probe returns $0$ if any dormant factor is $X$ or $Y$. Otherwise dormant
+factors contribute $+1$. If the active projection is the identity, only the
+tableau and symbolic signs determine the result. For any other active
+projection, those signs multiply its expectation on the statevector.
+A later rotation promotes a dormant frame
 coordinate only on shots where its mapped axis anticommutes with a dormant
 $|0\rangle$ stabilizer. In shared-trajectory execution, shots in a group share
 the unsigned tableau rows and store one packed sign bit per row, splitting
