@@ -10,6 +10,7 @@
 #include "clifft/tableau/pauli_string.h"
 #include "clifft/util/mask_view.h"
 
+#include <cassert>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -81,6 +82,7 @@ class DormantSubspace {
     // Coordinates outside S are active, except those a conditioned gate has
     // moved to the runtime Clifford frame and no rotation has activated yet.
     [[nodiscard]] uint32_t active_width() const { return num_qubits_ - dimension_ - frame_; }
+    [[nodiscard]] uint32_t frame_coordinates() const { return frame_; }
 
     // Pauli arguments are unsigned bodies; signs do not affect S. The sparse
     // overloads cost time in proportion to the body's support.
@@ -282,19 +284,19 @@ inline bool is_expanding(const HirModule& hir, const HeisenbergOp& op,
     }
 }
 
-// Requires a non-expanding verdict for this op and the current subspace.
-// For rotations, only the stabilizer-versus-active membership test remains.
-// Such a rotation leaves S alone but may activate a frame coordinate.
+// Requires a non-expanding verdict for this op and the current subspace, and
+// a subspace without frame coordinates, which a neutral rotation would
+// activate. For rotations, only the stabilizer-versus-active membership test
+// remains.
 inline WidthTransition apply_non_expanding(const HirModule& hir, const HeisenbergOp& op,
                                            DormantSubspace& subspace,
                                            DormantSubspace::UndoLog* undo = nullptr) {
+    assert(subspace.frame_coordinates() == 0);
     if (op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION) {
         const uint32_t width = subspace.active_width();
-        if (subspace.contains(hir.mask_view(op))) {
-            return {width, width, WidthEffect::RotationStabilizer};
-        }
-        subspace.activate_frame_coordinate(undo);
-        return {width, subspace.active_width(), WidthEffect::RotationNeutral};
+        const bool stabilizer = subspace.contains(hir.mask_view(op));
+        return {width, width,
+                stabilizer ? WidthEffect::RotationStabilizer : WidthEffect::RotationNeutral};
     }
     return classify_and_apply(hir, op, subspace, undo);
 }
