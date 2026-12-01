@@ -79,8 +79,13 @@ struct Program::Data {
     std::array<OutputPreparations, 4> preparations;
 };
 
-Program::Program(sampling::ExecutablePlan original)
-    : data_(std::make_shared<const Data>(std::move(original))) {}
+Program::Program(sampling::ExecutablePlan original, std::string runtime_frame_fallback_reason) {
+    auto data = std::make_shared<Data>(std::move(original));
+    if (!data->original->uses_runtime_frame()) {
+        data->runtime_frame_fallback_reason = std::move(runtime_frame_fallback_reason);
+    }
+    data_ = std::move(data);
+}
 
 Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
 

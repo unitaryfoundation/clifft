@@ -31,7 +31,10 @@ struct SamplingPreparationOptions {
 
 class Program {
   public:
-    explicit Program(sampling::ExecutablePlan original);
+    // Wraps a plan made outside compile(). The reason is reported where the
+    // plan carries no runtime Clifford frame.
+    explicit Program(sampling::ExecutablePlan original,
+                     std::string runtime_frame_fallback_reason = "runtime_frame is disabled");
 
     // An unset reconstruction or runtime_frame selects automatically. With
     // runtime_frame true or unset, the circuit is also planned on a runtime

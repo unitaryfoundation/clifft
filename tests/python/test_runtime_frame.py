@@ -395,6 +395,31 @@ def test_runtime_frame_is_off_unless_requested() -> None:
     _assert_same_distribution(expected, actual)
 
 
+def test_lower_plans_on_a_frame_on_request() -> None:
+    hir = clifft.trace(clifft.parse(RANDOM_OUTCOME))
+    ordinary = clifft.lower(hir)
+    assert not ordinary.original_plan.uses_runtime_frame
+    assert ordinary.runtime_frame_fallback_reason == "runtime_frame is disabled"
+
+    frame = clifft.lower(hir, runtime_frame=True)
+    assert frame.original_plan.uses_runtime_frame
+    assert frame.runtime_frame_fallback_reason == ""
+    compiled = clifft.compile(
+        RANDOM_OUTCOME, hir_passes=None, reconstruction=False, runtime_frame=True
+    )
+    assert np.array_equal(
+        clifft.sample(frame, 2000, seed=6).measurements,
+        clifft.sample(compiled, 2000, seed=6).measurements,
+    )
+
+    # No sign varies here, so the plan is the ordinary one and says why.
+    plain = clifft.trace(clifft.parse("H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n"))
+    requested = clifft.lower(plain, runtime_frame=True)
+    assert not requested.original_plan.uses_runtime_frame
+    assert "needs a runtime Clifford frame" in requested.runtime_frame_fallback_reason
+    assert requested.original_plan.inspect() == clifft.lower(plain).original_plan.inspect()
+
+
 def test_runtime_frame_true_keeps_the_ordinary_plan_where_no_sign_varies() -> None:
     text = "H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n"
     ordinary = clifft.compile(text)

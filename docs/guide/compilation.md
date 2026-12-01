@@ -423,6 +423,25 @@ When optimizing for survivor sampling or normalized syndromes, pass
 those settings through HIR optimization and into `clifft.lower(hir)`
 automatically.
 
+`clifft.lower()` plans without a
+[runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions) unless
+`runtime_frame=True` is passed, which a non-Pauli
+[conditioned gate](#conditioned-gates) requires. The flag is not stored on the
+`HirModule`, and `lower()` plans the HIR once, without the `"auto"` comparison
+that `clifft.compile()` makes against an ordinary plan.
+`clifft.trace(..., normalize_syndromes=True)` and
+`clifft.compute_reference_syndrome()` take the same flag for their reference
+shot.
+
+```python
+import clifft
+
+hir = clifft.trace(clifft.parse("H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1"))
+clifft.default_hir_pass_manager().run(hir)
+program = clifft.lower(hir, runtime_frame=True)
+assert program.original_plan.uses_runtime_frame
+```
+
 Internally, lowering first creates a semantic sampling plan that selects active
 coordinates and records expressions, rotations, measurements, width
 transitions, and outputs. Executable preparation then creates the immutable

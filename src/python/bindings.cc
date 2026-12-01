@@ -1284,7 +1284,7 @@ NB_MODULE(_clifft_core, m) {
         "trace",
         [](const clifft::Circuit& circuit, std::vector<uint8_t> postselection_mask,
            std::vector<uint8_t> expected_detectors, std::vector<uint8_t> expected_observables,
-           bool normalize_syndromes) {
+           bool normalize_syndromes, bool runtime_frame) {
             nb::gil_scoped_release release;
             if (normalize_syndromes &&
                 (!expected_detectors.empty() || !expected_observables.empty())) {
@@ -1293,7 +1293,8 @@ NB_MODULE(_clifft_core, m) {
             }
             clifft::HirModule hir = clifft::trace(circuit);
             if (normalize_syndromes) {
-                auto reference = clifft::compute_reference_syndrome(hir);
+                auto reference =
+                    clifft::compute_reference_syndrome(hir, nullptr, {}, runtime_frame);
                 expected_detectors = std::move(reference.detectors);
                 expected_observables = std::move(reference.observables);
             }
@@ -1305,13 +1306,15 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("circuit"), nb::arg("postselection_mask") = std::vector<uint8_t>{},
         nb::arg("expected_detectors") = std::vector<uint8_t>{},
         nb::arg("expected_observables") = std::vector<uint8_t>{},
-        nb::arg("normalize_syndromes") = false,
+        nb::arg("normalize_syndromes") = false, nb::kw_only(), nb::arg("runtime_frame") = false,
         "Trace a parsed circuit through the Clifford front-end to produce the "
         "Heisenberg IR. Single-qubit rotations within 1e-12 half-turns of a "
         "Clifford angle are canonicalized. Optional postselection_mask, "
         "expected_detectors, expected_observables, and normalize_syndromes "
         "settings are recorded on the returned HirModule for HIR optimization "
-        "passes and lower().");
+        "passes and lower(). With runtime_frame=True, the reference shot of "
+        "normalize_syndromes may be planned on a runtime Clifford frame, which "
+        "a conditioned gate other than a Pauli requires.");
 
     nb::class_<clifft::HirPass>(m, "HirPass", "Abstract base class for HIR optimization passes.");
 
@@ -1449,22 +1452,24 @@ NB_MODULE(_clifft_core, m) {
 
     m.def(
         "compute_reference_syndrome",
-        [](const clifft::HirModule& hir) {
+        [](const clifft::HirModule& hir, bool runtime_frame) {
             clifft::ReferenceSyndrome ref;
             {
                 nb::gil_scoped_release release;
-                ref = clifft::compute_reference_syndrome(hir);
+                ref = clifft::compute_reference_syndrome(hir, nullptr, {}, runtime_frame);
             }
             nb::dict d;
             d["detectors"] = nb::cast(std::move(ref.detectors));
             d["observables"] = nb::cast(std::move(ref.observables));
             return d;
         },
-        nb::arg("hir"),
+        nb::arg("hir"), nb::kw_only(), nb::arg("runtime_frame") = false,
         "Compute noiseless reference syndrome for an HirModule.\n\n"
         "Removes stochastic and readout noise and samples one shot at seed 0.\n"
         "Does not check determinism; coherent rotations remain. For coherent\n"
         "errors, pass the intended ideal circuit's HIR instead.\n"
+        "With runtime_frame=True, the shot may be planned on a runtime Clifford\n"
+        "frame, which a conditioned gate other than a Pauli requires.\n"
         "Returns a dict with 'detectors' and 'observables' lists.");
 
     nb::class_<clifft::HirPassManager>(m, "HirPassManager",
@@ -1720,7 +1725,7 @@ NB_MODULE(_clifft_core, m) {
         "lower",
         [](const clifft::HirModule& hir, std::optional<std::vector<uint8_t>> postselection_mask,
            std::optional<std::vector<uint8_t>> expected_detectors,
-           std::optional<std::vector<uint8_t>> expected_observables) {
+           std::optional<std::vector<uint8_t>> expected_observables, bool runtime_frame) {
             nb::gil_scoped_release release;
             static constexpr uint8_t kZeroFlag = 0;
             auto to_span = [&](const std::optional<std::vector<uint8_t>>& opt) {
@@ -1732,12 +1737,25 @@ NB_MODULE(_clifft_core, m) {
                 }
                 return std::span<const uint8_t>(*opt);
             };
-            return clifft::Program(clifft::sampling::ExecutablePlan(clifft::sampling::plan_sampling(
-                hir, {to_span(postselection_mask), to_span(expected_detectors),
-                      to_span(expected_observables)})));
+            clifft::sampling::ExecutablePlan plan(clifft::sampling::plan_sampling(
+                hir, {.postselection_mask = to_span(postselection_mask),
+                      .expected_detectors = to_span(expected_detectors),
+                      .expected_observables = to_span(expected_observables),
+                      .runtime_frame = runtime_frame}));
+            if (!runtime_frame) {
+                return clifft::Program(std::move(plan));
+            }
+            const std::string_view unsupported =
+                clifft::sampling::runtime_frame_unsupported_reason(hir);
+            return clifft::Program(
+                std::move(plan),
+                std::string(unsupported.empty()
+                                ? "no T region or conditioned gate needs a runtime Clifford frame"
+                                : unsupported));
         },
         nb::arg("hir"), nb::arg("postselection_mask") = nb::none(),
         nb::arg("expected_detectors") = nb::none(), nb::arg("expected_observables") = nb::none(),
+        nb::kw_only(), nb::arg("runtime_frame") = false,
         "Lower a Heisenberg IR module to an executable sampling program.\n\n"
         "Args:\n"
         "    hir: The Heisenberg IR module to lower.\n"
@@ -1746,7 +1764,11 @@ NB_MODULE(_clifft_core, m) {
         "    expected_detectors: Optional noiseless reference parities for detectors.\n"
         "        Defaults to hir.expected_detectors when None.\n"
         "    expected_observables: Optional noiseless reference parities for observables.\n"
-        "        Defaults to hir.expected_observables when None.\n");
+        "        Defaults to hir.expected_observables when None.\n"
+        "    runtime_frame: If True, plan T regions whose signs vary per shot and\n"
+        "        conditioned gates on a runtime Clifford frame. A conditioned gate\n"
+        "        other than a Pauli requires it. program.runtime_frame_fallback_reason\n"
+        "        says why a plan carries no frame.\n");
 
     m.def(
         "_prepare_hir_for_lowering",
