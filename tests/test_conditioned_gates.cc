@@ -309,6 +309,30 @@ TEST_CASE("Conditioned gates on qubits measured soon after keep the frame bounde
                                 compute_exact_plan_distribution(plan));
 }
 
+TEST_CASE("A conditioned gate on a reused qubit finds it released and reset",
+          "[conditioned][sampling]") {
+    // Qubit 1 stays in the frame. Qubit 2 takes a conditioned gate, is
+    // measured and reset, and takes the next one. Each gate first releases the
+    // coordinate the reset fixed, so the reset's outcome stays out of the
+    // gate's sign and every round plans one conditional Clifford.
+    const auto rounds = [](uint32_t count) {
+        std::string source = "H 1\nMX 0\nCS rec[-1] 1\n";
+        for (uint32_t round = 0; round < count; ++round) {
+            source += "H 2\nCS rec[-" + std::to_string(round + 1) + "] 2\nMR 2\n";
+        }
+        return source + "MX 1\n";
+    };
+    for (uint32_t count : {8U, 64U}) {
+        const SamplingPlan plan = frame_plan(clifft::parse(rounds(count)));
+        REQUIRE(plan.frame_width == 2);
+        REQUIRE(count_actions<ApplyConditionalClifford>(plan) == count + 1);
+        REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) == count - 1);
+    }
+    const Circuit small = clifft::parse(rounds(4));
+    require_distributions_equal(compute_dense_circuit_distribution(small),
+                                compute_exact_plan_distribution(frame_plan(small)));
+}
+
 TEST_CASE("Planning a conditioned gate without a runtime frame names the option",
           "[conditioned][sampling]") {
     using Catch::Matchers::ContainsSubstring;
@@ -822,6 +846,19 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
     const SamplingPlan plan = frame_plan(clifft::parse(rounds));
     REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) >= 1);
     require_sampling_follows(plan, 7200);
+
+    // One qubit measured, reset, and gated again each round, which shots
+    // that differ in its outcomes share after each release.
+    const std::string reused =
+        "H 1\nMX 0\nCS rec[-1] 1\n"
+        "H 2\nCS rec[-1] 2\nMR 2\n"
+        "H 2\nCS_DAG rec[-2] 2\nMR 2\n"
+        "CH rec[-1] 2\nMR 2\n"
+        "MX 1\n";
+    CAPTURE(reused);
+    const SamplingPlan reused_plan = frame_plan(clifft::parse(reused));
+    REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(reused_plan) >= 2);
+    require_sampling_follows(reused_plan, 7300);
 }
 
 }  // namespace

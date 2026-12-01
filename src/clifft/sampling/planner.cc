@@ -820,11 +820,13 @@ class FrameRegions {
         const HeisenbergOp& op = hir_.ops[operation];
         scratch_.load(hir_.mask_view(op));
         ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
-        // A gate that would grow the frame first gives back the coordinates
-        // that measurements have fixed. Gates on qubits that are measured
-        // soon after, round after round, then keep the frame bounded while
-        // other qubits hold it live.
-        if (live_ && !known_.empty() && first_x_at_or_above(resolved.body, frame_width_)) {
+        // The frame first gives back the coordinates that measurements have
+        // fixed, as it does at the start of a region. A gate on a qubit that
+        // is measured and reset round after round then finds it dormant in
+        // |0>: the frame stays bounded while other qubits hold it live, the
+        // reset's outcome leaves the gate's sign, and shots that differ only
+        // in that outcome share a frame again.
+        if (live_ && !known_.empty()) {
             settle_known_frame(lines, /*release_partial=*/true);
             resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
         }
@@ -1237,7 +1239,7 @@ class FrameRegions {
     // release_partial the plan then releases those coordinates one by one,
     // and a region that starts here finds them in |0> and can be reduced on
     // them. Called only between regions, and with release_partial only at the
-    // start of one or before a conditioned gate that would grow the frame.
+    // start of one or before a conditioned gate.
     void settle_known_frame(std::span<const uint32_t> lines, bool release_partial) {
         assert(pending_.empty());
         if (!live_) {

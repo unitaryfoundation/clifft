@@ -172,11 +172,11 @@ frame—for instance, after measuring or resetting all qubits of a magic-state
 factory—the planner moves their signs back into $P_j(s)$ and resets each shot's
 tableau to the identity so the next $T$ region starts cleanly. When measurements pin only part of the frame (such as factory ancillas while
 output qubits stay unmeasured), the planner decouples and releases those
-pinned coordinates before the next $T$ region—or before a conditioned gate
-that would promote a new frame coordinate. Static core reduction can then
-still apply to later $T$ regions on the released qubits, and repeated rounds
-of ancilla feed-forward and measurement keep $r_j$ bounded while data qubits
-stay in the frame.
+pinned coordinates before the next $T$ region or conditioned gate. Static core
+reduction can then still apply to later $T$ regions on the released qubits.
+Repeated rounds of ancilla feed-forward, measurement, and reset keep $r_j$
+bounded while data qubits stay in the frame, and a gate conditioned on a
+reused ancilla carries no sign from its reset.
 
 ## Limitations and Tradeoffs
 

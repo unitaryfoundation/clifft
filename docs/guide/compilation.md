@@ -291,8 +291,9 @@ Things to know when choosing it:
   on the same qubits is therefore reduced in every round. When measurements
   fix only part of the frame, such as a factory's ancillas while its output
   stays unmeasured, the planner releases those coordinates before the next T
-  region—or before a [conditioned gate](#conditioned-gates) that would
-  otherwise grow the frame—so later T regions on them can still be reduced.
+  region or [conditioned gate](#conditioned-gates), so later T regions on
+  them can still be reduced and a reset ancilla is conditioned again from
+  $|0\rangle$.
   T gates on qubits that remain in the frame execute one at a time without
   that reduction.
 - The frame plan is built from the circuit before the HIR passes run, because
