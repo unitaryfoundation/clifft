@@ -353,6 +353,8 @@ const char* width_effect_to_str(clifft::WidthEffect effect) {
             return "instrument_activate";
         case clifft::WidthEffect::InstrumentDormantTrap:
             return "instrument_dormant_trap";
+        case clifft::WidthEffect::ConditionalClifford:
+            return "conditional_clifford";
     }
     return "unknown";
 }

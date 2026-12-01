@@ -8,6 +8,7 @@
 
 #include "clifft/circuit/parser.h"
 #include "clifft/frontend/frontend.h"
+#include "clifft/optimizer/active_width_analysis.h"
 #include "clifft/optimizer/commutation.h"
 #include "clifft/optimizer/known_stabilizers.h"
 #include "clifft/optimizer/pass_factory.h"
@@ -392,6 +393,15 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
             REQUIRE(simplify.rotations_removed() == (conditioned ? 0U : 1U));
         }
 
+        // The width analysis counts the disturbed coordinate as active, which
+        // the T gate then acts on, as the frame plan's bound does.
+        const Circuit teleported = clifft::parse("MX 0\nCH rec[-1] 1\nT 1\nMX 1");
+        const ActiveWidthTrace trace = analyze_active_width(clifft::trace(teleported));
+        REQUIRE(trace.transitions.at(1).effect == WidthEffect::ConditionalClifford);
+        REQUIRE(trace.transitions.at(3).effect == WidthEffect::RotationNeutral);
+        REQUIRE(trace.peak_width == 1);
+        REQUIRE(frame_plan(teleported).peak_active_width == 1);
+
         const HirModule traced = clifft::trace(clifft::parse("H 0\nM 0\nCSQRT_X rec[-1] 1\nM 2"));
         KnownStabilizers known(3);
         for (const HeisenbergOp& op : traced.ops) {
@@ -418,8 +428,17 @@ TEST_CASE("A computed bit stays after its inputs and before its readers",
         REQUIRE_FALSE(can_swap(hir.ops[reader_or_input], parity, hir));
         REQUIRE_FALSE(can_swap(parity, hir.ops[reader_or_input], hir));
     }
-    // It touches no qubit, so an unrelated gate may cross it.
+    // It touches no qubit, so an unrelated gate or fault may cross it.
     REQUIRE(can_swap(parity, hir.ops[5], hir));
+    const HirModule noisy =
+        clifft::trace(clifft::parse("M 0\nX_ERROR(0.1) 1\nMPARITY rec[-1]\nZ_ERROR(0.1) 1"));
+    REQUIRE(noisy.ops[2].op_type() == OpType::RECORD_PARITY);
+    for (size_t noise : {size_t{1}, size_t{3}}) {
+        REQUIRE(noisy.ops[noise].op_type() == OpType::NOISE);
+        REQUIRE(can_swap(noisy.ops[noise], noisy.ops[2], noisy));
+        REQUIRE(can_swap(noisy.ops[2], noisy.ops[noise], noisy));
+    }
+
     const auto dependence = detail::ScheduleDependence::build(hir);
     const auto inputs = dependence.predecessors(2);
     REQUIRE(std::ranges::find(inputs, 0U) != inputs.end());

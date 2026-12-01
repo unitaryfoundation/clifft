@@ -78,6 +78,18 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
         return false;
     }
 
+    // DETECTOR, OBSERVABLE, READOUT_NOISE, and RECORD_PARITY have no quantum
+    // Pauli footprint (they only read and write classical data), so they
+    // commute with everything that passes the classical/PRNG checks above.
+    // They carry no mask, so this comes before any mask is read.
+    const auto is_classical = [](OpType type) {
+        return type == OpType::DETECTOR || type == OpType::OBSERVABLE ||
+               type == OpType::READOUT_NOISE || type == OpType::RECORD_PARITY;
+    };
+    if (is_classical(lt) || is_classical(rt)) {
+        return true;
+    }
+
     // Quantum commutativity via symplectic inner product.
     // Both ops carry inline Pauli masks:
     bool left_is_noise = (lt == OpType::NOISE);
@@ -100,17 +112,6 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
     if (right_is_noise) {
         auto ri = static_cast<uint32_t>(right.noise_site_idx());
         return !anti_commutes_with_noise(hir.mask_view(left), hir.noise_sites[ri], hir);
-    }
-
-    // DETECTOR, OBSERVABLE, READOUT_NOISE, and RECORD_PARITY have no quantum
-    // Pauli footprint (they only read and write classical data), so they
-    // commute with everything that passes the classical/PRNG checks above.
-    const auto is_classical = [](OpType type) {
-        return type == OpType::DETECTOR || type == OpType::OBSERVABLE ||
-               type == OpType::READOUT_NOISE || type == OpType::RECORD_PARITY;
-    };
-    if (is_classical(lt) || is_classical(rt)) {
-        return true;
     }
 
     // Standard Pauli anti-commutation check

@@ -61,6 +61,7 @@ bool can_increase_active_width(const HirModule& hir) {
     for (const HeisenbergOp& op : hir.ops) {
         const OpType type = op.op_type();
         if (type == OpType::T_GATE || type == OpType::PHASE_ROTATION ||
+            type == OpType::CONDITIONAL_CLIFFORD ||
             (type == OpType::INSTRUMENT && !detail::instrument_damping_neglected(hir, op))) {
             return true;
         }
@@ -699,9 +700,12 @@ WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
             }
             return WidthTransition{before, before, WidthEffect::InstrumentActive};
         }
-        // A conditioned gate adds no coefficients: the coordinates it
-        // disturbs enter the runtime Clifford frame.
         case OpType::CONDITIONAL_CLIFFORD:
+            if (subspace.apply_rotation(hir.mask_view(op), undo)) {
+                return WidthTransition{before, subspace.active_width(),
+                                       WidthEffect::ConditionalClifford};
+            }
+            return WidthTransition{before, before, WidthEffect::None};
         case OpType::CONDITIONAL_PAULI:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:

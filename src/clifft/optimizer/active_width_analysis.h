@@ -205,6 +205,12 @@ enum class WidthEffect : uint8_t {
     InstrumentActivate,     // p anticommutes with S, damping applies: InstrumentMode::Activate.
     InstrumentDormantTrap,  // p anticommutes with S, damping neglected:
                             // InstrumentMode::DormantTrap.
+    // A conditioned gate whose p anticommutes with S: the stabilizer holds in
+    // some shots only, and its coordinate enters the runtime Clifford frame.
+    // The gate adds no coefficients, but a later rotation there can, so the
+    // coordinate counts as active from here on: an upper bound, as a frame
+    // plan's own width is.
+    ConditionalClifford,
 };
 
 // Schedulers branch on expansions; other effects can be applied eagerly.
