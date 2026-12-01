@@ -36,18 +36,18 @@ while measurements can reduce it.
 Clifft's original design established this factored active-state architecture,
 described in the [Clifft paper](https://arxiv.org/abs/2604.27058).
 [SymFT](https://arxiv.org/abs/2607.28600), by Wang Fang, Huazhe Lou, and Riling
-Li, is the second-generation successor to
-[SOFT](https://arxiv.org/abs/2512.23037). Its planner builds on SOFT's
-generalized-stabilizer simulation and Clifft's dense active-state
-representation. SymFT adds symbolic Clifford-Pauli-frame factorization,
+Li, builds on [SOFT](https://arxiv.org/abs/2512.23037) and Clifft's dense
+active-state representation, adding symbolic Clifford-Pauli-frame factorization,
 adaptive stabilizer-coordinate planning, and direct multi-coordinate kernels.
-Clifft's current sampler adopts these SymFT developments alongside
-Clifft-specific compiler, continuation, and API machinery.
-See the [theoretical overview](https://unitaryfoundation.github.io/clifft/stable/theory/overview/#method-provenance)
-for the fuller lineage and implementation boundaries. The
+Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation,
+adds bounded runtime Clifford frames for noisy `T` regions and noncomputational
+leakage and loss models, and incorporates global reconstruction and
+shared-trajectory execution informed by [Tsim](https://arxiv.org/abs/2604.01059).
+See the [theoretical overview](https://unitaryfoundation.github.io/clifft/stable/theory/overview/#provenance-and-references)
+and [acknowledgments](https://unitaryfoundation.github.io/clifft/stable/acknowledgments/)
+for the full lineage, and the
 [symbolic sampling update](https://unitaryfoundation.github.io/clifft/stable/updates/symbolic-sampling/)
-explains the migration from the original SVM and reports matched release-target
-benchmarks.
+for the v0.8 migration benchmarks.
 
 ## Why Clifft?
 

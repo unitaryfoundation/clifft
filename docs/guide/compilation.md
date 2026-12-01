@@ -108,6 +108,18 @@ With reconstruction, `repr(program)` shows the original and survivor-count
 widths when they differ from the full-output width, and marks unavailable
 plans. Circuit and measurement counts still describe the original circuit.
 
+## Choosing width-reduction options
+
+Clifft offers three complementary ways to reduce active width during
+compilation. Most circuits only need the defaults; enable `runtime_frame` when
+noisy or random-sign $T$ regions dominate active width:
+
+| Mechanism | What it targets | Default | Main tradeoff |
+|---|---|---|---|
+| **[HIR passes and scheduling](#active-width-scheduling)** | Static gate cancellation, phase-polynomial reduction, and operation ordering on the original plan | On (`default_hir_pass_manager`) | Cannot cancel $T$ rotations whose signs vary across shots |
+| **[Global reconstruction](#global-reconstruction-for-sampling)** | Output-specific circuit rewriting for closed-output sampling (`sample()`, `sample_detectors()`, `sample_survivors()`) | `reconstruction="auto"` | Adds compile time; does not apply to exact queries, replay, or fixed-fault sampling |
+| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
+
 ## Active-width scheduling
 
 The default HIR pipeline includes `ActiveWidthSchedulePass` after fusion, phase
@@ -140,8 +152,8 @@ random seed.
 
 See [Optimization Passes](../reference/passes.md#activewidthschedulepass) for
 options, result statistics, and search-budget limits, and the
-[theoretical overview](../theory/overview.md#hir-optimization) for why ordering
-affects active width.
+[theoretical overview](../theory/overview.md#circuit-optimization-and-width-reduction)
+for why ordering affects active width.
 
 ## Global reconstruction for sampling
 
@@ -207,7 +219,7 @@ reconstructed plan can produce different rows for the same seed than
 
 See [the reconstruction theory](../theory/stabilizer-optimization.md#closed-output-global-reconstruction)
 for the transformation, eligibility, and cost guard, and
-[program architecture](../theory/architecture.md#python-bindings) for plan ownership
+[program architecture](../theory/architecture.md#program-and-plan-selection) for plan ownership
 and execution paths.
 
 ## Runtime Clifford frame for noisy T regions
@@ -294,8 +306,8 @@ Things to know when choosing it:
   detector or observable that is random without noise can get a different
   reference value than `runtime_frame=False` gives it.
 
-See [rotations whose signs vary between shots](../theory/stabilizer-optimization.md#rotations-whose-signs-vary-between-shots)
-for the identity behind the frame.
+See [Runtime Clifford Frames](../theory/runtime-clifford-frame.md) for the
+state factorization, sign-splitting identity, and retirement/release lifecycle.
 
 ## Inspect or customize the pipeline
 
@@ -379,7 +391,9 @@ transitions, and outputs. Executable preparation then creates the immutable
 descriptors and dependency tables used by the executor and selects supported
 scalar or SIMD kernels.
 
-These decisions happen before execution. Runtime kernels do not evolve a
-tableau, choose coordinates, localize Paulis, or discover dependencies. See
+On static plans, these decisions happen before execution: runtime kernels do
+not evolve a tableau, choose coordinates, localize Paulis, or discover
+dependencies. On plans compiled with `runtime_frame`, tableau updates and
+localization remain confined to the compiler-bounded frame coordinates. See
 [Software Architecture](../theory/architecture.md) for how HIR, semantic
 planning, executable preparation, and shot execution fit together.

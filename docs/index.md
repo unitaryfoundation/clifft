@@ -30,7 +30,7 @@ A fast exact simulator for near-Clifford quantum circuits.
 
 Clifft is an exact simulator for quantum circuits whose dominant structure is Clifford, but whose behavior depends on localized non-Clifford operations. It accepts Stim circuits, extends them with non-Clifford gates, and compiles them into a high-performance symbolic-coordinate sampling plan.
 
-In its compiled execution modes, Clifft factors each trajectory into an offline
+In its default compiled mode, Clifft factors each trajectory into an offline
 Clifford coordinate map, branch-dependent Pauli corrections represented by
 affine Boolean signs, and a dense active state. Coordinate transformations and
 symbolic dependencies are resolved ahead of time; each shot evaluates the

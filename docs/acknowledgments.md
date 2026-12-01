@@ -34,9 +34,10 @@ also motivated decoupling classical batch capacity from quantum state storage,
 filtering shots with noise-only detector constraints before quantum evolution,
 and skipping unused expectation probes in aggregate survivor sampling.
 
-The [method provenance](theory/overview.md#method-provenance) describes this
-lineage and the implementation boundaries. The [symbolic sampling](updates/symbolic-sampling.md)
-and [packed sampling](updates/packed-sampling.md) updates explain the adaptations.
+The [theoretical overview](theory/overview.md#provenance-and-references)
+summarizes this lineage alongside Clifft's extensions. The
+[symbolic sampling](updates/symbolic-sampling.md) and
+[packed sampling](updates/packed-sampling.md) updates explain the adaptations.
 
 - Riling Li et al., ["SOFT: a high-performance simulator for universal fault-tolerant quantum circuits"](https://arxiv.org/abs/2512.23037)
   (2025).

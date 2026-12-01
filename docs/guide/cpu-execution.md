@@ -174,8 +174,10 @@ postselected shots that fail noise-only entrance checks or completed detector
 checks before later evolution.
 
 `sample()`, `sample_detectors()`, and `sample_survivors()` select shared
-execution automatically on nonzero-width plans when `sharing="auto"` and
-`batch_size="auto"` (independent of thread count) in three plan-driven cases:
+execution automatically when `sharing="auto"` and `batch_size="auto"`
+(independent of thread count) in four plan-driven cases—the first three apply
+to nonzero-width static plans, and the fourth applies to runtime-frame plans
+at any width:
 
 - **Postselected plans** with at least 64 requested shots.
 - **Noiseless unitary-prefix plans** of width at least 8 with at least 16
@@ -199,6 +201,16 @@ execution automatically on nonzero-width plans when `sharing="auto"` and
     limit is an estimate for the whole call: it is capped at 8192 and at the
     number of states `max_worker_state_bytes` holds, and it does not depend on
     the thread count, although each shot worker runs its own smaller batch.
+- **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
+  with at least 64 requested shots, at any width and with or without
+  postselection. Their shots share frame updates as well as coefficients, and a
+  shared batch keeps pace with the scalar executor—the only other executor that
+  runs a frame—even when every shot ends on a frame of its own. The condition
+  of each conditional Clifford counts as a rotation sign here. When a plan
+  without postselection expects more than three sign faults per shot, or more
+  than 12 measurements that decide signs by a fair coin, automatic batches hold
+  256 shots so the frames walked by a batch fit in cache; postselected plans
+  discard shots as they diverge and keep full batches.
 
 The third case cannot tell whether a measurement of the active state is random.
 Circuits with many of them before the last rotation therefore run ordinary
@@ -208,28 +220,17 @@ when the measurements all precede the non-Clifford work. Pass `sharing=True` to
 share a circuit the rule declines, or `sharing=False` to keep ordinary
 execution for one that qualifies.
 
-Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)
-share from 64 shots at any width, with or without postselection. Their shots
-share frame updates as well as coefficients, and a shared batch keeps pace with
-the scalar executor, the only other one that runs a frame, even when every
-shot ends on a frame of its own. The condition of each conditional Clifford
-counts as a rotation sign there. When a plan without postselection expects
-more than three sign faults per shot, or more than 12 measurements that decide
-signs by a fair coin, automatic batches hold 256 shots, which keeps the frames
-a batch walks in the cache. Postselection discards shots as they diverge, so
-those plans keep full batches.
-
-A frame plan's `peak_active_width` is an upper bound that few shots may reach.
-Shared execution reserves a state of that width for every group, as it does
-for an ordinary plan, so a batch holds as many shots as
+For runtime-frame plans, `peak_active_width` is an upper bound that few shots
+may reach. Shared execution reserves a state of that width for every group, as
+it does for an ordinary plan, so a batch holds as many shots as
 `max_worker_state_bytes` holds such states and cannot outgrow the budget. The
 part of a state that no shot reaches is never touched. A plan with room for
-fewer than two such states runs on the scalar executor, which grows its one
-state as a shot needs. Packed batch execution cannot run a frame, so a numeric
-`batch_size` without `sharing=True` runs the scalar executor, and
+fewer than two such states falls back to the scalar executor, which grows its
+one state as a shot needs. Packed batch execution cannot run a frame, so a
+numeric `batch_size` without `sharing=True` runs the scalar executor, and
 `noise_preparation` requires `sharing=True`.
 
-All three require `max_worker_state_bytes` to hold at least two shared states. On first
+All four cases require `max_worker_state_bytes` to hold at least two shared states. On first
 use, `Program` caches the requested output plan, noise metadata, entrance
 checks, and any grouping key. Repeated calls on a `Program` with the same
 execution settings reuse idle shared workers instead of reallocating their
