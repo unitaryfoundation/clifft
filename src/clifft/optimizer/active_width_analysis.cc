@@ -61,7 +61,6 @@ bool can_increase_active_width(const HirModule& hir) {
     for (const HeisenbergOp& op : hir.ops) {
         const OpType type = op.op_type();
         if (type == OpType::T_GATE || type == OpType::PHASE_ROTATION ||
-            type == OpType::CONDITIONAL_CLIFFORD ||
             (type == OpType::INSTRUMENT && !detail::instrument_damping_neglected(hir, op))) {
             return true;
         }
@@ -469,7 +468,11 @@ void DormantSubspace::insert_reduced(UndoLog* undo) {
 void DormantSubspace::rollback(UndoLog& undo) {
     for (auto it = undo.entries_.rbegin(); it != undo.entries_.rend(); ++it) {
         const UndoLog::Entry& e = *it;
-        if (e.kind == UndoLog::Kind::Intersect) {
+        if (e.kind == UndoLog::Kind::FrameGrow) {
+            --frame_;
+        } else if (e.kind == UndoLog::Kind::FrameShrink) {
+            ++frame_;
+        } else if (e.kind == UndoLog::Kind::Intersect) {
             const uint32_t span_len = e.saved_end - e.saved_begin;
             const uint64_t* saved_x = undo.words_.data() + e.word_offset;
             const uint64_t* saved_z = saved_x + span_len;
@@ -509,6 +512,7 @@ DormantSubspace::Snapshot DormantSubspace::snapshot() const {
         }
         result.row_ends_.push_back(result.words_.size());
     }
+    result.frame_ = frame_;
     return result;
 }
 
@@ -517,6 +521,7 @@ void DormantSubspace::restore(const Snapshot& snapshot) {
     while (dimension_ > 0) {
         clear_row(--dimension_);
     }
+    frame_ = snapshot.frame_;
     size_t begin = 0;
     for (const size_t end : snapshot.row_ends_) {
         const std::span<const PauliWord> words(snapshot.words_.data() + begin, end - begin);
@@ -552,6 +557,30 @@ bool DormantSubspace::apply_rotation(PauliMaskView axis, UndoLog* undo) {
     return intersect(axis, undo);
 }
 
+void DormantSubspace::change_frame(bool grow, UndoLog* undo) {
+    frame_ = grow ? frame_ + 1 : frame_ - 1;
+    if (undo != nullptr) {
+        undo->entries_.push_back(
+            UndoLog::Entry{.kind = grow ? UndoLog::Kind::FrameGrow : UndoLog::Kind::FrameShrink});
+    }
+}
+
+bool DormantSubspace::apply_conditioned(PauliMaskView axis, UndoLog* undo) {
+    if (!intersect(axis, undo)) {
+        return false;
+    }
+    change_frame(/*grow=*/true, undo);
+    return true;
+}
+
+bool DormantSubspace::activate_frame_coordinate(UndoLog* undo) {
+    if (frame_ == 0) {
+        return false;
+    }
+    change_frame(/*grow=*/false, undo);
+    return true;
+}
+
 DormantSubspace::MeasurementEffect DormantSubspace::apply_measurement(PauliMaskView body,
                                                                       UndoLog* undo) {
     if (intersect(body, undo)) {
@@ -566,6 +595,9 @@ DormantSubspace::MeasurementEffect DormantSubspace::apply_measurement(PauliMaskV
         return MeasurementEffect::Classical;
     }
     insert_reduced(undo);
+    if (frame_ != 0) {
+        change_frame(/*grow=*/false, undo);
+    }
     return MeasurementEffect::Active;
 }
 
@@ -588,7 +620,7 @@ bool DormantSubspace::contains(PauliMaskView body) const {
 }
 
 void DormantSubspace::verify_invariants() const {
-    if (dimension_ > num_qubits_) {
+    if (dimension_ > num_qubits_ || frame_ > num_qubits_ - dimension_) {
         throw std::logic_error("DormantSubspace: dimension exceeds num_qubits");
     }
     const uint32_t domain = combined_domain(words_per_row_);
@@ -670,7 +702,8 @@ WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
             if (subspace.contains(axis)) {
                 return WidthTransition{before, before, WidthEffect::RotationStabilizer};
             }
-            return WidthTransition{before, before, WidthEffect::RotationNeutral};
+            subspace.activate_frame_coordinate(undo);
+            return WidthTransition{before, subspace.active_width(), WidthEffect::RotationNeutral};
         }
         case OpType::MEASURE: {
             switch (subspace.apply_measurement(hir.mask_view(op), undo)) {
@@ -701,11 +734,10 @@ WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
             return WidthTransition{before, before, WidthEffect::InstrumentActive};
         }
         case OpType::CONDITIONAL_CLIFFORD:
-            if (subspace.apply_rotation(hir.mask_view(op), undo)) {
-                return WidthTransition{before, subspace.active_width(),
-                                       WidthEffect::ConditionalClifford};
-            }
-            return WidthTransition{before, before, WidthEffect::None};
+            return WidthTransition{before, before,
+                                   subspace.apply_conditioned(hir.mask_view(op), undo)
+                                       ? WidthEffect::ConditionalClifford
+                                       : WidthEffect::None};
         case OpType::CONDITIONAL_PAULI:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:

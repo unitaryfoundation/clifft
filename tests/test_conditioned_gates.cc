@@ -393,14 +393,26 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
             REQUIRE(simplify.rotations_removed() == (conditioned ? 0U : 1U));
         }
 
-        // The width analysis counts the disturbed coordinate as active, which
-        // the T gate then acts on, as the frame plan's bound does.
+        // The width analysis moves the disturbed coordinate to the frame at
+        // no width. The T gate may then activate it, as the frame plan's
+        // bound says; without the T gate nothing does.
         const Circuit teleported = clifft::parse("MX 0\nCH rec[-1] 1\nT 1\nMX 1");
         const ActiveWidthTrace trace = analyze_active_width(clifft::trace(teleported));
         REQUIRE(trace.transitions.at(1).effect == WidthEffect::ConditionalClifford);
+        REQUIRE(trace.transitions.at(1).after == 0);
         REQUIRE(trace.transitions.at(3).effect == WidthEffect::RotationNeutral);
+        REQUIRE(trace.transitions.at(3).after == 1);
         REQUIRE(trace.peak_width == 1);
+        REQUIRE(trace.final_width == 0);
         REQUIRE(frame_plan(teleported).peak_active_width == 1);
+        for (const char* clifford_only :
+             {"MX 0\nCH rec[-1] 1\nMX 1", "MX 0\nCH rec[-1] 1\nCCZ rec[-1] 1 2\nH 2\nM 1 2"}) {
+            const ActiveWidthTrace flat =
+                analyze_active_width(clifft::trace(clifft::parse(clifford_only)));
+            REQUIRE(flat.transitions.at(1).effect == WidthEffect::ConditionalClifford);
+            REQUIRE(flat.peak_width == 0);
+            REQUIRE(flat.final_width == 0);
+        }
 
         const HirModule traced = clifft::trace(clifft::parse("H 0\nM 0\nCSQRT_X rec[-1] 1\nM 2"));
         KnownStabilizers known(3);
@@ -413,6 +425,55 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
         z2.set_pauli(2, false, true);
         REQUIRE_FALSE(known.eigenvalue(z1).has_value());
         REQUIRE(known.eigenvalue(z2) == false);
+    }
+}
+
+TEST_CASE("The dormant subspace keeps frame coordinates through undo and snapshots",
+          "[conditioned][optimizer]") {
+    const auto mask = [](const char* text) {
+        const PauliString pauli = PauliString::from_text(text);
+        return PauliMask(pauli.x(), pauli.z(), false);
+    };
+    SECTION("undo") {
+        DormantSubspace subspace(3);
+        DormantSubspace::UndoLog undo;
+        // A conditioned gate about X0 moves qubit 0 to the frame at no width.
+        REQUIRE(subspace.apply_conditioned(mask("+X__"), &undo));
+        REQUIRE_FALSE(subspace.apply_conditioned(mask("+X__"), &undo));
+        REQUIRE(subspace.active_width() == 0);
+        REQUIRE_FALSE(subspace.contains(mask("+Z__")));
+        // One rotation can activate it; a measurement then removes it.
+        REQUIRE(subspace.activate_frame_coordinate(&undo));
+        REQUIRE_FALSE(subspace.activate_frame_coordinate(&undo));
+        REQUIRE(subspace.active_width() == 1);
+        REQUIRE(subspace.apply_measurement(mask("+Z__"), &undo) ==
+                DormantSubspace::MeasurementEffect::Active);
+        REQUIRE(subspace.active_width() == 0);
+        // A measurement of a coordinate still in the frame costs no width.
+        REQUIRE(subspace.apply_conditioned(mask("+_X_"), &undo));
+        REQUIRE(subspace.apply_measurement(mask("+_Z_"), &undo) ==
+                DormantSubspace::MeasurementEffect::Active);
+        REQUIRE(subspace.active_width() == 0);
+        REQUIRE_FALSE(subspace.activate_frame_coordinate(&undo));
+
+        subspace.rollback(undo);
+        subspace.verify_invariants();
+        REQUIRE(subspace.active_width() == 0);
+        REQUIRE(subspace.contains(mask("+Z__")));
+        REQUIRE_FALSE(subspace.activate_frame_coordinate());
+        REQUIRE(subspace.apply_rotation(mask("+X__")));
+        REQUIRE(subspace.active_width() == 1);
+    }
+    SECTION("snapshots") {
+        DormantSubspace subspace(2);
+        REQUIRE(subspace.apply_conditioned(mask("+X_")));
+        const DormantSubspace::Snapshot snapshot = subspace.snapshot();
+        REQUIRE(subspace.activate_frame_coordinate());
+        REQUIRE(subspace.active_width() == 1);
+        subspace.restore(snapshot);
+        subspace.verify_invariants();
+        REQUIRE(subspace.active_width() == 0);
+        REQUIRE(subspace.activate_frame_coordinate());
     }
 }
 
