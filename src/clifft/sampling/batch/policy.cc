@@ -76,6 +76,7 @@ BatchWorkerStorageLayout batch_worker_storage_layout(const ExecutablePlan& plan,
     layout.probability_zero_entries = lane_capacity;
     layout.probability_one_entries = lane_capacity;
     layout.lane_value_entries = lane_capacity;
+    layout.table_entry_entries = plan.has_control_tables() ? lane_capacity : 0;
     return layout;
 }
 
@@ -117,6 +118,7 @@ uint64_t batch_worker_classical_bytes(const ExecutablePlan& plan, uint32_t lane_
     add_entries(layout.probability_zero_entries, sizeof(double));
     add_entries(layout.probability_one_entries, sizeof(double));
     add_entries(layout.lane_value_entries, sizeof(double));
+    add_entries(layout.table_entry_entries, sizeof(uint32_t));
     if (noise && noise->mode() == BatchNoiseMode::SiteRows) {
         add_entries(
             saturating_multiply_u64(lane_capacity, (plan.num_expression_registers() + 63) / 64),

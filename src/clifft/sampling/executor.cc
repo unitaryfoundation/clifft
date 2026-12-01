@@ -543,6 +543,37 @@ void Executor::execute_action(const ExecutablePlan::ExecuteSymbolDefinition& act
 }
 
 template <Executor::ShotMode Mode>
+void Executor::execute_action(const ExecutablePlan::ExecuteControlTable& action,
+                              std::span<const uint8_t> forced_records,
+                              ReplayResult& result) noexcept {
+    uint32_t entry_index = 0;
+    for (uint32_t i = 0; i < action.num_inputs; ++i) {
+        entry_index =
+            (entry_index << 1) |
+            static_cast<uint32_t>(evaluate(plan_->control_table_inputs_[action.input_begin + i]));
+    }
+    const uint32_t entry = plan_->control_table_entries_[action.entry_begin + entry_index];
+    for (uint32_t j = 0; j < action.num_outputs; ++j) {
+        const bool bit = ((entry >> (action.num_outputs - 1 - j)) & 1U) != 0;
+        const uint32_t symbol = plan_->control_table_outputs_[action.output_begin + j];
+        assign_symbol(symbol, bit);
+        if (action.write_records) {
+            const uint32_t record = plan_->control_table_records_[action.output_begin + j];
+            records_[record] = static_cast<uint8_t>(bit);
+            if constexpr (Mode == ShotMode::ReplayRecords) {
+                if (records_[record] != forced_records[record]) {
+                    result.reachable = false;
+                }
+            } else if (forced_record_mask_[record] != 0) {
+                assert(records_[record] == forced_record_values_[record] &&
+                       "forced continuation table record must match its deterministic value");
+                forced_record_mask_[record] = 0;
+            }
+        }
+    }
+}
+
+template <Executor::ShotMode Mode>
 void Executor::execute_action(const ExecutablePlan::ExecuteReadoutNoise& action,
                               std::span<const uint8_t>, ReplayResult& result) noexcept {
     if constexpr (Mode == ShotMode::ReplayRecords) {
@@ -986,7 +1017,8 @@ ReplayResult Executor::execute_actions(std::span<const uint8_t> forced_records,
                                   std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise> ||
                                   std::is_same_v<T, ExecutablePlan::ExecuteDormantMeasurement> ||
                                   std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement> ||
-                                  std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord>) {
+                                  std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord> ||
+                                  std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
                         execute_action<Mode>(typed, forced_records, result);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation>) {
                         execute_action<Backend, IntraShot>(typed, forced_records, result);

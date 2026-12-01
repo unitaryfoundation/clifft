@@ -17,6 +17,7 @@
 //    - Classical feedback: extract rewound Pauli, emit CONDITIONAL_PAULI, or
 //      CONDITIONAL_CLIFFORD for a conditioned phase gate
 //    - MPARITY: emit RECORD_PARITY
+//    - CONTROL_TABLE / MCONTROL: record table definition, emit RECORD_TABLE
 // 3. Return HirModule with all emitted operations
 
 #include "clifft/circuit/circuit.h"
@@ -60,7 +61,7 @@ struct InstrumentTraceOptions {
 // - Absorbs R_X/R_Y/R_Z components within 1e-12 half-turns of a Clifford angle
 // - Emits HeisenbergOps for measurements
 // - Emits HeisenbergOps for classical feedback (CX/CY/CZ and CSPP/CSPP_DAG
-//   with a rec control) and for computed record bits (MPARITY)
+//   with a rec control) and for computed record bits (MPARITY, MCONTROL)
 // - With `instruments` supplied, materializes LEVEL_TRANSITION, LEAKAGE, and
 //   LOSS annotations into INSTRUMENT ops (one per target, at their circuit
 //   positions, mask = the rewound source projector Z_q); without it,

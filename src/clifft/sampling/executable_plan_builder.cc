@@ -352,6 +352,7 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
         output.expression_register_constants_.clear();
         output.record_parity_terms_.clear();
         output.dynamic_fused_rotations_.clear();
+        output.control_table_inputs_.clear();
         ExpressionInterner expressions_out(output.expression_register_constants_);
         expressions_out.reserve(input.num_expression_registers(),
                                 input.expression_dependencies_.targets_.size());
@@ -420,6 +421,25 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                         } else {
                             symbols[typed.symbol] = expand(typed.value);
                         }
+                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
+                        const uint32_t new_input_begin =
+                            static_cast<uint32_t>(output.control_table_inputs_.size());
+                        for (uint32_t i = 0; i < typed.num_inputs; ++i) {
+                            output.control_table_inputs_.push_back(prepare(
+                                expand(input.control_table_inputs_[typed.input_begin + i])));
+                        }
+                        if (typed.write_records) {
+                            for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                                const uint32_t sym =
+                                    input.control_table_outputs_[typed.output_begin + j];
+                                const uint32_t rec =
+                                    input.control_table_records_[typed.output_begin + j];
+                                records[rec] = AffineBool::symbol(SymbolId{sym});
+                            }
+                        }
+                        typed.input_begin = new_input_begin;
+                        typed.write_records = false;
+                        append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                         records[typed.record] ^= AffineBool::symbol(SymbolId{typed.flip});
                         typed.source = prepare(expand(typed.source));
@@ -556,6 +576,25 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::initialize_program() {
 
     output_.num_symbols_ = static_cast<uint32_t>(source_.symbols.size());
 
+    if (!source_.control_tables.empty()) {
+        control_table_entry_begins_.reserve(source_.control_tables.size());
+        size_t total_entries = 0;
+        for (const PlanControlTable& table : source_.control_tables) {
+            if (table.entries.size() > std::numeric_limits<uint32_t>::max() - total_entries) {
+                throw std::length_error(
+                    "sampling executable control-table storage exceeds uint32 range");
+            }
+            total_entries += table.entries.size();
+        }
+        output_.control_table_entries_.reserve(total_entries);
+        for (const PlanControlTable& table : source_.control_tables) {
+            control_table_entry_begins_.push_back(
+                static_cast<uint32_t>(output_.control_table_entries_.size()));
+            output_.control_table_entries_.insert(output_.control_table_entries_.end(),
+                                                  table.entries.begin(), table.entries.end());
+        }
+    }
+
     const ProgramStorageEstimate storage = estimate_program_storage();
     output_.actions_.reserve(source_.actions.size());
     output_.has_postselection_ = storage.has_postselection;
@@ -601,6 +640,10 @@ ExecutablePlanBuilder::estimate_program_storage() const {
                     num_terms += typed.outcome.terms().size();
                 } else if constexpr (std::is_same_v<T, DefineSymbol>) {
                     num_terms += typed.value.terms().size();
+                } else if constexpr (std::is_same_v<T, LookupControlTable>) {
+                    for (const AffineBool& input : typed.inputs) {
+                        num_terms += input.terms().size();
+                    }
                 } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
                     num_terms += typed.source.terms().size();
                 } else if constexpr (std::is_same_v<T, WriteDetector>) {
@@ -764,6 +807,33 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::lower_action(const Plann
             } else if constexpr (std::is_same_v<T, DefineSymbol>) {
                 output_.actions_.emplace_back(ExecutablePlan::ExecuteSymbolDefinition{
                     prepare_expression(typed.value), index(typed.symbol)});
+            } else if constexpr (std::is_same_v<T, LookupControlTable>) {
+                if (typed.inputs.size() > std::numeric_limits<uint32_t>::max() -
+                                              output_.control_table_inputs_.size() ||
+                    typed.outputs.size() > std::numeric_limits<uint32_t>::max() -
+                                               output_.control_table_outputs_.size()) {
+                    throw std::length_error(
+                        "sampling executable control-table operand storage exceeds uint32 range");
+                }
+                const uint32_t input_begin =
+                    static_cast<uint32_t>(output_.control_table_inputs_.size());
+                for (const AffineBool& input : typed.inputs) {
+                    output_.control_table_inputs_.push_back(prepare_expression(input));
+                }
+                const uint32_t output_begin =
+                    static_cast<uint32_t>(output_.control_table_outputs_.size());
+                for (size_t j = 0; j < typed.outputs.size(); ++j) {
+                    output_.control_table_outputs_.push_back(index(typed.outputs[j]));
+                    output_.control_table_records_.push_back(index(typed.records[j]));
+                }
+                output_.actions_.emplace_back(ExecutablePlan::ExecuteControlTable{
+                    .entry_begin = control_table_entry_begins_[index(typed.table)],
+                    .input_begin = input_begin,
+                    .output_begin = output_begin,
+                    .num_inputs = static_cast<uint8_t>(typed.inputs.size()),
+                    .num_outputs = static_cast<uint8_t>(typed.outputs.size()),
+                    .write_records = true,
+                });
             } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
                 output_.has_readout_noise_ = true;
                 double batch_symmetric_inverse_hazard = 0.0;
@@ -1172,6 +1242,35 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::validate_executable_plan
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition>) {
                     validate_expression(typed.value);
                     assert(typed.symbol < output_.num_symbols_ && "defined symbol is out of range");
+                } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
+                    assert(typed.num_inputs >= 1 && typed.num_inputs <= kMaxControlTableInputs &&
+                           "control table input count is out of range");
+                    assert(typed.num_outputs >= 1 && typed.num_outputs <= kMaxControlTableOutputs &&
+                           "control table output count is out of range");
+                    assert(size_t{typed.entry_begin} + (size_t{1} << typed.num_inputs) <=
+                               output_.control_table_entries_.size() &&
+                           "control table entries are out of range");
+                    assert(size_t{typed.input_begin} + typed.num_inputs <=
+                               output_.control_table_inputs_.size() &&
+                           "control table inputs are out of range");
+                    assert(size_t{typed.output_begin} + typed.num_outputs <=
+                               output_.control_table_outputs_.size() &&
+                           output_.control_table_outputs_.size() ==
+                               output_.control_table_records_.size() &&
+                           "control table outputs are out of range");
+                    for (uint32_t i = 0; i < typed.num_inputs; ++i) {
+                        validate_expression(output_.control_table_inputs_[typed.input_begin + i]);
+                    }
+                    for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                        assert(output_.control_table_outputs_[typed.output_begin + j] <
+                                   output_.num_symbols_ &&
+                               "control table output symbol is out of range");
+                        if (typed.write_records) {
+                            assert(output_.control_table_records_[typed.output_begin + j] <
+                                       num_records &&
+                                   "control table record slot is out of range");
+                        }
+                    }
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                     validate_expression(typed.source);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {

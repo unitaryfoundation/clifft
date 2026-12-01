@@ -557,6 +557,8 @@ bool node_is_nonclifford(const AstNode& node) {
         case GateType::CSPP:
         case GateType::CSPP_DAG:
         case GateType::MPARITY:
+        case GateType::CONTROL_TABLE:
+        case GateType::MCONTROL:
         case GateType::UNKNOWN:
             return false;
     }
@@ -570,7 +572,8 @@ SourceScan scan_source(const Circuit& circuit, const ReconstructionLimits& limit
     for (const AstNode& node : circuit.nodes) {
         require_supported(!is_conditioned_phase_gate(node.gate),
                           "conditioned gates require the original program");
-        require_supported(node.gate != GateType::MPARITY,
+        require_supported(node.gate != GateType::MPARITY && node.gate != GateType::CONTROL_TABLE &&
+                              node.gate != GateType::MCONTROL,
                           "computed record bits require the original program");
     }
     require_supported(
@@ -764,6 +767,8 @@ SourceScan scan_source(const Circuit& circuit, const ReconstructionLimits& limit
             case GateType::CSPP:
             case GateType::CSPP_DAG:
             case GateType::MPARITY:
+            case GateType::CONTROL_TABLE:
+            case GateType::MCONTROL:
             case GateType::UNKNOWN:
                 break;
         }
@@ -1343,6 +1348,8 @@ void dispatch_circuit_slice(const Circuit& circuit, size_t begin, size_t end,
             case GateType::CSPP:
             case GateType::CSPP_DAG:
             case GateType::MPARITY:
+            case GateType::CONTROL_TABLE:
+            case GateType::MCONTROL:
             case GateType::UNKNOWN:
                 require_supported(false, "unsupported source operation");
                 break;

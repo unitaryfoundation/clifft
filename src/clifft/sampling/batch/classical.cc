@@ -100,7 +100,8 @@ BatchClassicalState::BatchClassicalState(const ExecutablePlan& plan, BatchOutput
       observables_(storage.observable_columns, storage.lane_capacity),
       forced_readout_(storage.forced_readout_columns, storage.lane_capacity),
       live_words_(storage.live_word_entries, 0),
-      scratch_words_(storage.scratch_word_entries, 0) {
+      scratch_words_(storage.scratch_word_entries, 0),
+      table_entries_(storage.table_entry_entries, 0) {
     if (storage.exp_value_entries > exp_vals_.max_size()) {
         throw std::length_error("batch expectation storage exceeds addressable storage");
     }
@@ -527,6 +528,71 @@ void BatchClassicalState::execute_action(
 void BatchClassicalState::execute_action(
     const ExecutablePlan::ExecuteSymbolDefinition& action) noexcept {
     propagate_symbol(action.symbol, evaluate(action.value));
+}
+
+void BatchClassicalState::lookup_control_table_entries(
+    const ExecutablePlan::ExecuteControlTable& action) noexcept {
+    assert(action.num_inputs >= 1 && action.num_inputs <= kMaxControlTableInputs &&
+           "control table input count must fit stack staging");
+    assert(table_entries_.size() >= active_lanes() &&
+           "control table lane scratch must be preallocated");
+    std::array<std::span<const uint64_t>, kMaxControlTableInputs> inputs{};
+    for (uint32_t i = 0; i < action.num_inputs; ++i) {
+        inputs[i] = evaluate(plan_->control_table_inputs_[action.input_begin + i]);
+    }
+    const uint32_t* entries = plan_->control_table_entries_.data() + action.entry_begin;
+    const size_t words = packed_word_count(active_lanes());
+    for (size_t word = 0; word < words; ++word) {
+        const uint64_t live = live_words_[word];
+        if (live == 0) {
+            continue;
+        }
+        std::array<uint16_t, 64> indices{};
+        for (uint32_t i = 0; i < action.num_inputs; ++i) {
+            const uint16_t bit_weight =
+                static_cast<uint16_t>(uint16_t{1} << (action.num_inputs - 1 - i));
+            for (uint64_t bits = inputs[i][word] & live; bits != 0; bits &= bits - 1) {
+                indices[static_cast<size_t>(std::countr_zero(bits))] |= bit_weight;
+            }
+        }
+        const size_t lane_base = word << 6;
+        for (uint64_t remaining = live; remaining != 0; remaining &= remaining - 1) {
+            const auto offset = static_cast<size_t>(std::countr_zero(remaining));
+            table_entries_[lane_base + offset] = entries[indices[offset]];
+        }
+    }
+}
+
+uint32_t BatchClassicalState::extract_control_table_output(
+    const ExecutablePlan::ExecuteControlTable& action, uint32_t output_offset) noexcept {
+    const uint32_t shift = action.num_outputs - 1 - output_offset;
+    std::ranges::fill(scratch_words_, uint64_t{0});
+    const size_t words = packed_word_count(active_lanes());
+    for (size_t word = 0; word < words; ++word) {
+        uint64_t out_word = 0;
+        const size_t lane_base = word << 6;
+        for (uint64_t remaining = live_words_[word]; remaining != 0; remaining &= remaining - 1) {
+            const auto offset = static_cast<size_t>(std::countr_zero(remaining));
+            const uint32_t entry = table_entries_[lane_base + offset];
+            out_word |= uint64_t{(entry >> shift) & 1U} << offset;
+        }
+        scratch_words_[word] = out_word;
+    }
+    const uint32_t symbol = plan_->control_table_outputs_[action.output_begin + output_offset];
+    propagate_symbol(symbol, scratch_words_);
+    if (action.write_records && records_.num_columns() != 0) {
+        const uint32_t record = plan_->control_table_records_[action.output_begin + output_offset];
+        records_.assign(record, scratch_words_, live_words_);
+    }
+    return symbol;
+}
+
+void BatchClassicalState::execute_action(
+    const ExecutablePlan::ExecuteControlTable& action) noexcept {
+    lookup_control_table_entries(action);
+    for (uint32_t j = 0; j < action.num_outputs; ++j) {
+        (void)extract_control_table_output(action, j);
+    }
 }
 
 void BatchClassicalState::execute_action(

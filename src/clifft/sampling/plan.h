@@ -20,6 +20,7 @@
 // Clifford--Pauli Frames and Stabilizer Coordinates, arXiv:2607.28600.
 
 #include "clifft/tableau/tableau.h"
+#include "clifft/util/config.h"
 #include "clifft/util/numeric.h"
 
 #include <array>
@@ -38,18 +39,20 @@ namespace clifft::sampling {
 // A symbol is a plan-local Boolean variable representing a sampled circuit
 // outcome or a parity derived from earlier symbols.
 enum class SymbolKind : uint8_t {
-    Unused,      // Stable operation-order slot that this compiled plan does not need.
-    Presampled,  // Available before the action stream, such as sampled noise.
-    Derived,     // Computed as a parity of previously available symbols.
-    Branch,      // Sampled while applying a measurement action.
-    Readout,     // Sampled from a record-dependent readout channel.
-    Instrument,  // Records an in-line computational instrument destination flip.
+    Unused,        // Stable operation-order slot that this compiled plan does not need.
+    Presampled,    // Available before the action stream, such as sampled noise.
+    Derived,       // Computed as a parity of previously available symbols.
+    Branch,        // Sampled while applying a measurement action.
+    Readout,       // Sampled from a record-dependent readout channel.
+    Instrument,    // Records an in-line computational instrument destination flip.
+    ControlTable,  // Computed by looking up an entry in a classical control table.
 };
 
 // Strongly typed plan-local indices prevent unrelated storage from being
 // indexed interchangeably.
 enum class SymbolId : uint32_t {};
 enum class RecordSlot : uint32_t {};
+enum class ControlTableId : uint32_t {};
 enum class NoiseSiteId : uint32_t {};
 enum class InstrumentSiteId : uint32_t {};
 enum class DetectorSlot : uint32_t {};
@@ -61,6 +64,9 @@ enum class ExpValSlot : uint32_t {};
 }
 [[nodiscard]] constexpr uint32_t index(RecordSlot slot) noexcept {
     return static_cast<uint32_t>(slot);
+}
+[[nodiscard]] constexpr uint32_t index(ControlTableId id) noexcept {
+    return static_cast<uint32_t>(id);
 }
 [[nodiscard]] constexpr uint32_t index(NoiseSiteId site) noexcept {
     return static_cast<uint32_t>(site);
@@ -261,6 +267,24 @@ struct DefineSymbol {
     AffineBool value;
 };
 
+// Classical lookup table of 2^num_inputs unsigned 32-bit entries (1 <= num_inputs <= 16).
+struct PlanControlTable {
+    uint8_t num_inputs = 0;
+    std::vector<uint32_t> entries;
+
+    friend bool operator==(const PlanControlTable&, const PlanControlTable&) = default;
+};
+
+// Evaluates `inputs` left to right as a binary index into `table`, then writes
+// the low `outputs.size()` bits of the selected entry (most significant bit
+// first) to `outputs` and `records`.
+struct LookupControlTable {
+    ControlTableId table{};
+    std::vector<AffineBool> inputs;
+    std::vector<SymbolId> outputs;
+    std::vector<RecordSlot> records;
+};
+
 // Samples whether a completed measurement record flips. The probability may
 // depend on the record before the flip, so unlike Pauli noise this symbol is
 // defined at its circuit position instead of before the action stream.
@@ -391,10 +415,11 @@ concept FrameAction = requires(std::remove_cvref_t<T> action) {
 
 using SamplingAction =
     std::variant<RotateActivePauli, PromoteDormantRotation, MeasureActivePauli,
-                 MeasureDormantRandom, RecordClassical, DefineSymbol, ApplyReadoutNoise,
-                 WriteDetector, WriteObservable, WriteExpectationValue, ApplyInstrument,
-                 InstrumentBoundary, ApplyConditionalClifford, RotateFramePauli, MeasureFramePauli,
-                 WriteFrameExpectationValue, RetireFrame, ReleaseFrameCoordinate>;
+                 MeasureDormantRandom, RecordClassical, DefineSymbol, LookupControlTable,
+                 ApplyReadoutNoise, WriteDetector, WriteObservable, WriteExpectationValue,
+                 ApplyInstrument, InstrumentBoundary, ApplyConditionalClifford, RotateFramePauli,
+                 MeasureFramePauli, WriteFrameExpectationValue, RetireFrame,
+                 ReleaseFrameCoordinate>;
 
 struct PlannedAction {
     // Dense active-coordinate widths immediately before and after this action.
@@ -479,6 +504,7 @@ struct SamplingPlan {
     // Defining actions and noise-site membership remain owned by the action
     // stream and presampled distributions instead of being duplicated here.
     std::vector<SymbolKind> symbols;
+    std::vector<PlanControlTable> control_tables;
     std::vector<PresampledNoiseSite> presampled_noise_sites;
     std::vector<InstrumentDistribution> instrument_distributions;
     std::vector<PlannedAction> actions;

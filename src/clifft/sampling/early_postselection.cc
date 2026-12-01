@@ -27,6 +27,14 @@ std::vector<size_t> EarlyPostselection::schedule(const ExecutablePlan& plan, boo
                               std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord> ||
                               std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                     record_ready[typed.record] = i + 1;
+                } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
+                    if (typed.write_records) {
+                        for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                            const uint32_t rec =
+                                plan.control_table_records_[typed.output_begin + j];
+                            record_ready[rec] = i + 1;
+                        }
+                    }
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {
                     if (typed.postselected) {
                         ready[i] = 0;
@@ -146,6 +154,16 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                     records[typed.record] = expand(typed.outcome);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition>) {
                     symbols[typed.symbol] = expand(typed.value);
+                } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
+                    if (typed.write_records) {
+                        for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                            const uint32_t sym =
+                                plan.control_table_outputs_[typed.output_begin + j];
+                            const uint32_t rec =
+                                plan.control_table_records_[typed.output_begin + j];
+                            records[rec] = AffineBool::symbol(SymbolId{sym});
+                        }
+                    }
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                     records[typed.record] ^= AffineBool::symbol(SymbolId{typed.flip});
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {

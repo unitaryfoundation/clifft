@@ -25,6 +25,7 @@ namespace clifft {
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
         case OpType::RECORD_PARITY:
+        case OpType::RECORD_TABLE:
         case OpType::NUM_OP_TYPES:
             return false;
     }
@@ -48,6 +49,17 @@ void for_each_classical_record(const HeisenbergOp& op, const HirModule& hir, Cal
                 callback(idx);
             }
             return;
+        case OpType::RECORD_TABLE: {
+            const uint32_t first = op.table_first_meas_record();
+            const uint32_t count = op.table_num_outputs();
+            for (uint32_t offset = 0; offset < count; ++offset) {
+                callback(first + offset);
+            }
+            for (uint32_t idx : hir.table_calls[op.table_call_idx()].input_records) {
+                callback(idx);
+            }
+            return;
+        }
         case OpType::READOUT_NOISE:
             callback(hir.readout_noise[static_cast<uint32_t>(op.readout_noise_idx())].meas_idx);
             return;

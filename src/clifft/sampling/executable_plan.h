@@ -151,6 +151,9 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t num_readout_noise_sites() const noexcept {
         return num_readout_noise_sites_;
     }
+    [[nodiscard]] bool has_control_tables() const noexcept {
+        return !control_table_entries_.empty();
+    }
     // Stochastic noise sites sampled before execution; readout noise is separate.
     [[nodiscard]] size_t num_noise_sites() const noexcept { return noise_sites_.size(); }
     // Expected number of those sites that fire in one shot.
@@ -366,6 +369,20 @@ class ExecutablePlan {
         uint32_t symbol = 0;
     };
 
+    // Evaluates `num_inputs` expressions at `input_begin`, indexes the
+    // 2^num_inputs table entries at `entry_begin`, and assigns the low
+    // `num_outputs` bits (most significant bit first) to symbols and--when
+    // `write_records` is true--record slots at `output_begin`.
+    // `compact_outputs` clears `write_records` when measurements are omitted.
+    struct ExecuteControlTable {
+        uint32_t entry_begin = 0;
+        uint32_t input_begin = 0;
+        uint32_t output_begin = 0;
+        uint8_t num_inputs = 0;
+        uint8_t num_outputs = 0;
+        bool write_records = true;
+    };
+
     // Stochastic readout and derived circuit outputs.
     struct ExecuteReadoutNoise {
         PreparedExpression source;
@@ -496,9 +513,9 @@ class ExecutablePlan {
     using Action =
         std::variant<ExecuteRotation, ExecuteFusedRotation, ExecuteDynamicFusedRotation,
                      ExecutePromotion, ExecuteActiveMeasurement, ExecuteDormantMeasurement,
-                     ExecuteClassicalRecord, ExecuteSymbolDefinition, ExecuteReadoutNoise,
-                     ExecuteDetector, ExecuteObservable, ExecuteExpectation, ExecuteInstrument,
-                     ExecuteBoundary, ExecuteFrameClifford, ExecuteFrameRotation,
+                     ExecuteClassicalRecord, ExecuteSymbolDefinition, ExecuteControlTable,
+                     ExecuteReadoutNoise, ExecuteDetector, ExecuteObservable, ExecuteExpectation,
+                     ExecuteInstrument, ExecuteBoundary, ExecuteFrameClifford, ExecuteFrameRotation,
                      ExecuteFrameMeasurement, ExecuteFrameExpectation, ExecuteFrameRetirement,
                      ExecuteFrameRelease>;
 
@@ -544,6 +561,12 @@ class ExecutablePlan {
 
     // Packed-only output parities.
     std::vector<uint32_t> record_parity_terms_;
+
+    // Flattened classical lookup tables and per-call operand ranges.
+    std::vector<uint32_t> control_table_entries_;
+    std::vector<PreparedExpression> control_table_inputs_;
+    std::vector<uint32_t> control_table_outputs_;
+    std::vector<uint32_t> control_table_records_;
 
     // Instrument inputs and continuation offsets share the same site index.
     std::vector<InstrumentDistribution> instrument_distributions_;

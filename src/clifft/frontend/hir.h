@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace clifft {
@@ -187,6 +188,26 @@ struct InstrumentSite {
     InstrumentProbabilities probabilities;
 };
 
+/// Classical lookup table defined by CONTROL_TABLE[name](e_0, ..., e_{2^n - 1}).
+struct ControlTable {
+    std::string name;
+    uint8_t num_inputs = 0;
+    std::vector<uint32_t> entries;
+
+    [[nodiscard]] bool operator==(const ControlTable&) const = default;
+};
+
+/// One MCONTROL[name](m) lookup site writing m consecutive records.
+struct ControlTableCall {
+    uint32_t table_idx = 0;
+    uint32_t first_meas_record = 0;
+    uint8_t num_outputs = 0;
+    uint32_t invert_mask = 0;
+    std::vector<uint32_t> input_records;
+
+    [[nodiscard]] bool operator==(const ControlTableCall&) const = default;
+};
+
 // Operation types in the HIR
 enum class OpType : uint8_t {
     T_GATE,             // T or T_dag gate (pi/8 phase) - FLAG_IS_DAGGER distinguishes
@@ -205,6 +226,7 @@ enum class OpType : uint8_t {
     // Paulis act, so passes never move another operation across it.
     CONDITIONAL_CLIFFORD,
     RECORD_PARITY,  // Writes the parity of earlier measurement records to a new record
+    RECORD_TABLE,   // Looks up an integer entry in a classical table and writes m record bits
     NUM_OP_TYPES    // Sentinel: must remain last for binding completeness checks
 };
 
@@ -271,6 +293,22 @@ struct HeisenbergOp {
         assert(type_ == OpType::RECORD_PARITY &&
                "parity_target_list_idx called on non-RECORD_PARITY op");
         return parity_.target_list_idx;
+    }
+
+    [[nodiscard]] uint32_t table_first_meas_record() const {
+        assert(type_ == OpType::RECORD_TABLE &&
+               "table_first_meas_record called on non-RECORD_TABLE op");
+        return table_.first_meas_record;
+    }
+
+    [[nodiscard]] uint8_t table_num_outputs() const {
+        assert(type_ == OpType::RECORD_TABLE && "table_num_outputs called on non-RECORD_TABLE op");
+        return aux_;
+    }
+
+    [[nodiscard]] uint32_t table_call_idx() const {
+        assert(type_ == OpType::RECORD_TABLE && "table_call_idx called on non-RECORD_TABLE op");
+        return table_.call_idx;
     }
 
     [[nodiscard]] NoiseSiteIdx noise_site_idx() const {
@@ -352,6 +390,16 @@ struct HeisenbergOp {
         }
         return op;
     }
+    static HeisenbergOp make_record_table(MeasRecordIdx first_meas_idx, uint8_t num_outputs,
+                                          uint32_t call_idx) {
+        assert(num_outputs >= 1 && num_outputs <= kMaxControlTableOutputs &&
+               "RECORD_TABLE output count must lie in [1, 32]");
+        HeisenbergOp op(OpType::RECORD_TABLE, kNoMask);
+        op.aux_ = num_outputs;
+        op.table_.first_meas_record = static_cast<uint32_t>(first_meas_idx);
+        op.table_.call_idx = call_idx;
+        return op;
+    }
     static HeisenbergOp make_noise(NoiseSiteIdx site_idx) {
         HeisenbergOp op(OpType::NOISE, kNoMask);
         op.noise_.site_idx = static_cast<uint32_t>(site_idx);
@@ -396,6 +444,7 @@ struct HeisenbergOp {
     void reset_to_tgate(bool dagger) {
         type_ = OpType::T_GATE;
         flags_ = 0;
+        aux_ = 0;
         set_dagger(dagger);
         measure_ = {0};
     }
@@ -406,19 +455,22 @@ struct HeisenbergOp {
     void reset_to_phase_rotation(double alpha) {
         type_ = OpType::PHASE_ROTATION;
         flags_ = 0;
+        aux_ = 0;
         phase_.alpha = alpha;
     }
 
   private:
-    HeisenbergOp(OpType t, PauliMaskHandle h) : mask_handle_(h), type_(t), flags_(0), pad_{0, 0} {
+    HeisenbergOp(OpType t, PauliMaskHandle h)
+        : mask_handle_(h), type_(t), flags_(0), aux_(0), pad_(0) {
         measure_ = {0};
     }
 
     PauliMaskHandle mask_handle_;  // 4 bytes (kNoMask for ops with no Pauli)
 
-    OpType type_;                      // 1 byte
-    uint8_t flags_;                    // 1 byte
-    [[maybe_unused]] uint8_t pad_[2];  // Keeps the payload aligned without implicit padding.
+    OpType type_;                   // 1 byte
+    uint8_t flags_;                 // 1 byte
+    uint8_t aux_;                   // 1 byte (RECORD_TABLE output count)
+    [[maybe_unused]] uint8_t pad_;  // Keeps the payload aligned without implicit padding.
 
     // Per-OpType payload variants. Named to keep clang's
     // -Wgnu-anonymous-struct-in-union extension warning quiet.
@@ -454,6 +506,10 @@ struct HeisenbergOp {
         uint32_t meas_record_idx;
         uint32_t target_list_idx;
     };
+    struct TablePayload {
+        uint32_t first_meas_record;
+        uint32_t call_idx;
+    };
 
     union {
         MeasurePayload measure_;
@@ -466,6 +522,7 @@ struct HeisenbergOp {
         ExpValPayload exp_val_;
         InstrumentPayload instrument_;
         ParityPayload parity_;
+        TablePayload table_;
     };
 };
 
@@ -539,6 +596,8 @@ struct HirModule {
     std::vector<std::vector<uint32_t>> detector_targets;
     std::vector<std::vector<uint32_t>> observable_targets;
     std::vector<std::vector<uint32_t>> parity_targets;
+    std::vector<ControlTable> control_tables;
+    std::vector<ControlTableCall> table_calls;
 
     uint32_t num_qubits = 0;
     uint32_t num_measurements = 0;
@@ -717,6 +776,11 @@ struct HirModule {
     HeisenbergOp& append_record_parity(MeasRecordIdx meas_idx, uint32_t target_list_idx,
                                        bool inverted) {
         ops.push_back(HeisenbergOp::make_record_parity(meas_idx, target_list_idx, inverted));
+        return ops.back();
+    }
+    HeisenbergOp& append_record_table(MeasRecordIdx first_meas_idx, uint8_t num_outputs,
+                                      uint32_t call_idx) {
+        ops.push_back(HeisenbergOp::make_record_table(first_meas_idx, num_outputs, call_idx));
         return ops.back();
     }
 

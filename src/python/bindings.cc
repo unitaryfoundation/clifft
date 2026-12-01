@@ -941,8 +941,10 @@ NB_MODULE(_clifft_core, m) {
         // Record-conditioned Pauli-product phase gates
         .value("CSPP", clifft::GateType::CSPP)
         .value("CSPP_DAG", clifft::GateType::CSPP_DAG)
-        // Computed record bit
+        // Computed record bits
         .value("MPARITY", clifft::GateType::MPARITY)
+        .value("CONTROL_TABLE", clifft::GateType::CONTROL_TABLE)
+        .value("MCONTROL", clifft::GateType::MCONTROL)
         // Sentinel for unknown/unsupported gates
         .value("UNKNOWN", clifft::GateType::UNKNOWN);
 
@@ -1097,7 +1099,8 @@ NB_MODULE(_clifft_core, m) {
         .value("EXP_VAL", clifft::OpType::EXP_VAL)
         .value("INSTRUMENT", clifft::OpType::INSTRUMENT)
         .value("CONDITIONAL_CLIFFORD", clifft::OpType::CONDITIONAL_CLIFFORD)
-        .value("RECORD_PARITY", clifft::OpType::RECORD_PARITY);
+        .value("RECORD_PARITY", clifft::OpType::RECORD_PARITY)
+        .value("RECORD_TABLE", clifft::OpType::RECORD_TABLE);
 
     // Python view of a HeisenbergOp paired with the HirModule that owns its
     // mask data. Holds an nb::object ref to the module so the Python
@@ -1148,6 +1151,19 @@ NB_MODULE(_clifft_core, m) {
                         d["parity_target_list_idx"] = op.parity_target_list_idx();
                         d["is_inverted"] = op.is_inverted();
                         break;
+                    case clifft::OpType::RECORD_TABLE: {
+                        const uint32_t call_idx = op.table_call_idx();
+                        d["first_meas_record"] = op.table_first_meas_record();
+                        d["num_outputs"] = static_cast<uint32_t>(op.table_num_outputs());
+                        d["table_call_idx"] = call_idx;
+                        if (call_idx < w.hir->table_calls.size()) {
+                            const uint32_t table_idx = w.hir->table_calls[call_idx].table_idx;
+                            if (table_idx < w.hir->control_tables.size()) {
+                                d["table_name"] = w.hir->control_tables[table_idx].name;
+                            }
+                        }
+                        break;
+                    }
                     case clifft::OpType::NOISE:
                         d["noise_site_idx"] = static_cast<uint32_t>(op.noise_site_idx());
                         break;

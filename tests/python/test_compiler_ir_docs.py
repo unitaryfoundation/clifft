@@ -94,6 +94,8 @@ class TestHirDisplayKeywords:
                 CX rec[-1] 1
                 CS rec[-1] 1
                 MPARITY rec[-1]
+                CONTROL_TABLE[lut](0, 1)
+                MCONTROL[lut] rec[-1]
                 DETECTOR rec[-1]
                 OBSERVABLE_INCLUDE(0) rec[-1]
                 EXP_VAL Z1

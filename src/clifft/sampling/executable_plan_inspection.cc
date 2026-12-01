@@ -89,6 +89,9 @@ std::string ExecutablePlan::inspect() const {
     if (frame_width_ != 0) {
         out << " frame_width=" << frame_width_;
     }
+    if (!control_table_entries_.empty()) {
+        out << " control_table_entries=" << control_table_entries_.size();
+    }
     out << " expression_registers=" << expression_register_constants_.size()
         << " fused_rotations=" << fused_rotations_.size()
         << " dynamic_fused_rotations=" << dynamic_fused_rotations_.size() << '\n';
@@ -171,6 +174,31 @@ std::string ExecutablePlan::inspect_action(size_t action) const {
             },
             [&](const ExecuteSymbolDefinition& typed) {
                 out << "DEFINE_SYMBOL s" << typed.symbol << " value=e" << typed.value.register_id;
+            },
+            [&](const ExecuteControlTable& typed) {
+                out << "CONTROL_TABLE offset=" << typed.entry_begin << " inputs=";
+                for (uint32_t i = 0; i < typed.num_inputs; ++i) {
+                    if (i != 0) {
+                        out << ',';
+                    }
+                    out << 'e' << control_table_inputs_[typed.input_begin + i].register_id;
+                }
+                out << " outputs=";
+                for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                    if (j != 0) {
+                        out << ',';
+                    }
+                    out << 's' << control_table_outputs_[typed.output_begin + j];
+                }
+                if (typed.write_records) {
+                    out << " records=";
+                    for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                        if (j != 0) {
+                            out << ',';
+                        }
+                        out << 'r' << control_table_records_[typed.output_begin + j];
+                    }
+                }
             },
             [&](const ExecuteReadoutNoise& typed) {
                 out << "READOUT_NOISE site=" << typed.site << " flip=s" << typed.flip << " record=r"

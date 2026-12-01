@@ -1,10 +1,11 @@
-"""Conditioned Clifford gates and computed record bits.
+"""Conditioned Clifford gates, parity records, and classical control tables.
 
 A gate named C plus a Clifford gate name applies that gate in the shots where a
-measurement record is 1, and MPARITY appends the parity of earlier records.
-Qiskit Aer checks each gate through deferred measurement: the measured control
-stays a qubit and the gate becomes a controlled unitary whose matrix comes
-from Stim.
+measurement record is 1, MPARITY appends the parity of earlier records, and
+CONTROL_TABLE with MCONTROL appends bits looked up from an integer table.
+Qiskit Aer checks each gate through deferred measurement: the measured controls
+stay qubits and classical lookups or conditioned Cliffords become controlled
+unitaries.
 """
 
 import re
@@ -82,6 +83,8 @@ def test_stim_rejects_each_conditioned_gate(gate: str) -> None:
         "M 0\nCSPP_DAG rec[-1] X1",
         "M 0 1\nMPARITY rec[-1] rec[-2]",
         "M 0\nMPARITY !rec[-1]",
+        "CONTROL_TABLE[lut](0, 1)\nM 0\nMCONTROL[lut] rec[-1]",
+        "CONTROL_TABLE[decode](0, 1, 2, 3)\nM 0 1\nMCONTROL[decode](2) rec[-2] !rec[-1]",
     ],
 )
 def test_stim_rejects_phase_products_and_computed_bits(text: str) -> None:
@@ -169,6 +172,53 @@ def test_a_gate_conditioned_on_a_parity_matches_qiskit(gate: str, preparation: s
     _assert_program_follows(program, *_expected_records(circuit, [0, 3, 4, 1, 2]))
 
 
+def _table_lookup_unitary(
+    inversions: list[bool], num_outputs: int, entries: list[int]
+) -> UnitaryGate:
+    """Reversible lookup U|x>|y> = |x>|y xor table(x)> in Qiskit's little-endian order."""
+    num_inputs = len(inversions)
+    dim = 1 << (num_inputs + num_outputs)
+    matrix = np.zeros((dim, dim), dtype=complex)
+    for col in range(dim):
+        idx = 0
+        for i, inv in enumerate(inversions):
+            bit = ((col >> i) & 1) ^ int(inv)
+            idx = (idx << 1) | bit
+        entry = entries[idx]
+        row = col
+        for j in range(num_outputs):
+            if (entry >> (num_outputs - 1 - j)) & 1:
+                row ^= 1 << (num_inputs + j)
+        matrix[row, col] = 1.0
+    return UnitaryGate(matrix)
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("gate", ["S", "H", "SQRT_X_DAG", "C_XYZ", "CX", "SWAP", "ISWAP", "YCZ"])
+def test_a_gate_conditioned_on_a_control_table_matches_qiskit(gate: str, preparation: str) -> None:
+    """Two measured controls index a 2-bit table; both output bits steer gates."""
+    entries = [0, 2, 3, 1]
+    before, after = PREPARATIONS[preparation]
+    before += "\nH 3\nCX 3 1"
+    targets = [1] if CLIFFORDS[gate] == 1 else [1, 2]
+    text = (
+        f"CONTROL_TABLE[decode]({', '.join(map(str, entries))})\n"
+        f"{before}\nM 0 3\nMCONTROL[decode](2) rec[-2] !rec[-1]\n"
+        f"C{gate} rec[-2] {' '.join(map(str, targets))}\n"
+        f"CZ !rec[-1] 1\n{after}\nM 1 2"
+    )
+    program = clifft.compile(text, runtime_frame="auto")
+    assert (program.original_plan.peak_active_width == 0) == (preparation == "clifford")
+
+    # Qubits 4 and 5 hold the two appended MCONTROL output bits in Aer.
+    circuit = stim_to_qiskit_noiseless(f"{before}\nZ 5")
+    circuit.append(_table_lookup_unitary([False, True], 2, entries), [0, 3, 4, 5])
+    circuit.append(_controlled(_stim_unitary(gate)), [4, *targets])
+    circuit.append(_controlled(_stim_unitary("Z"), control_state=0), [5, 1])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 3, 4, 5, 1, 2]))
+
+
 @pytest.mark.parametrize("dagger", [False, True])
 def test_a_conditioned_phase_product_matches_qiskit(dagger: bool) -> None:
     before, after = PREPARATIONS["with-t"]
@@ -243,6 +293,20 @@ def test_a_record_that_disagrees_with_a_computed_bit_has_probability_zero() -> N
         consistent = int(record[2]) == int(record[0]) ^ int(record[1])
         assert probability == pytest.approx(0.25 if consistent else 0.0)
 
+    table_text = (
+        "CONTROL_TABLE[decode](1, 2, 3, 0)\n"
+        "H 0 1\nM 0 1\nMCONTROL[decode](2) rec[-2] rec[-1]\nCS rec[-2] 2\nM 2\n"
+    )
+    table_program = clifft.compile(table_text, runtime_frame=True)
+    assert table_program.num_measurements == 5
+    entries = [1, 2, 3, 0]
+    table_records = [f"{a}{b}{hi}{lo}0" for a in "01" for b in "01" for hi in "01" for lo in "01"]
+    table_probs = clifft.record_probabilities(table_program, table_records)
+    for record, probability in zip(table_records, table_probs):
+        entry = entries[(int(record[0]) << 1) | int(record[1])]
+        consistent = int(record[2]) == ((entry >> 1) & 1) and int(record[3]) == (entry & 1)
+        assert probability == pytest.approx(0.25 if consistent else 0.0)
+
 
 def test_readout_noise_on_a_record_reaches_the_gate_it_conditions() -> None:
     """The gate reads the recorded bit, after its readout flip."""
@@ -273,6 +337,15 @@ def test_reconstruction_declines_conditioned_circuits() -> None:
     assert "computed record bits" in plan.fallback_reason
     rows = clifft.sample(program, 100, seed=1).measurements
     assert np.array_equal(rows[:, 2], rows[:, 0] ^ rows[:, 1])
+
+    table = (
+        "CONTROL_TABLE[lut](0, 3, 1, 2)\n"
+        "H 0 1\nT 0 1\nH 0 1\nM 0 1\nMCONTROL[lut](2) rec[-2] rec[-1]\nDETECTOR rec[-1]\n"
+    )
+    table_program = clifft.compile(table, reconstruction=True)
+    table_plan = table_program.sampling_plan(keep_records="all")
+    assert not table_plan.reconstruction_selected
+    assert "computed record bits" in table_plan.fallback_reason
 
 
 def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
@@ -364,7 +437,13 @@ def test_the_staged_reference_shot_takes_the_runtime_frame() -> None:
 
 
 def test_noncomputational_sampling_rejects_the_new_instructions() -> None:
-    for text in (CONDITIONED, "M 0\nMPARITY rec[-1]\n", "M 0\nCY rec[-1] 1\n"):
+    for text in (
+        CONDITIONED,
+        "M 0\nMPARITY rec[-1]\n",
+        "CONTROL_TABLE[lut](0, 1)\nM 0\n",
+        "CONTROL_TABLE[lut](0, 1)\nM 0\nMCONTROL[lut] rec[-1]\n",
+        "M 0\nCY rec[-1] 1\n",
+    ):
         with pytest.raises(ValueError, match="not supported in noncomputational sampling"):
             noncomp.sample(text, noncomp.Model(), shots=10, seed=1)
 
@@ -531,3 +610,155 @@ def test_fixed_fault_sampling_runs_a_conditioned_circuit() -> None:
     assert 0.4 < clean.measurements[:, 0].mean() < 0.6
     one_fault = clifft.sample_k(program, shots, 1, seed=62)
     assert 0.2 < one_fault.detectors.mean() < 0.9
+
+
+def _steane_syndrome_table_entries() -> list[int]:
+    """2-bit entries (decoded_branch << 1) | error_detected for 7-bit magic Z readouts.
+
+    Under _steane_encode, the Z stabilizers have supports {0,1,4,5}, {0,2,3,5},
+    and {3,4,5,6}. Every single-qubit readout flip produces a unique nonzero
+    3-bit syndrome and flips the raw 7-bit parity once, so XORing raw parity
+    with (syndrome != 0) recovers the exact logical Z outcome on all weight-0
+    and weight-1 readout error patterns.
+    """
+    entries: list[int] = []
+    for index in range(128):
+        bits = [(index >> (6 - q)) & 1 for q in range(7)]
+        s0 = bits[0] ^ bits[1] ^ bits[4] ^ bits[5]
+        s1 = bits[0] ^ bits[2] ^ bits[3] ^ bits[5]
+        s2 = bits[3] ^ bits[4] ^ bits[5] ^ bits[6]
+        has_error = int((s0 | s1 | s2) != 0)
+        raw_parity = bits[0] ^ bits[1] ^ bits[2] ^ bits[3] ^ bits[4] ^ bits[5] ^ bits[6]
+        decoded_branch = raw_parity ^ has_error
+        entries.append((decoded_branch << 1) | has_error)
+    return entries
+
+
+def _noisy_decoded_steane_t_teleportation(
+    readout_error: float | None, correction: str, *, include_detector: bool = True
+) -> str:
+    entries = ", ".join(map(str, _steane_syndrome_table_entries()))
+    data = " ".join(map(str, range(7)))
+    magic = " ".join(map(str, range(7, 14)))
+    pairs = " ".join(f"{q} {q + 7}" for q in range(7))
+    inputs = " ".join(f"rec[-{k}]" for k in range(7, 0, -1))
+    meas = f"M {magic}" if readout_error is None else f"M({readout_error}) {magic}"
+    detector = "DETECTOR rec[-1]\n" if include_detector else ""
+    return (
+        f"CONTROL_TABLE[steane_decode]({entries})\n"
+        + "H 0\n"
+        + _steane_encode(0)
+        + "H 7\nT 7\n"
+        + _steane_encode(7)
+        + f"CX {pairs}\n{meas}\n"
+        + f"MCONTROL[steane_decode](2) {inputs}\n"
+        + correction
+        + detector
+        + f"MY {data}\n"
+    )
+
+
+def test_decoded_noisy_steane_t_teleportation_recovers_single_faults_and_matches_branches() -> None:
+    """Syndrome-decoded Steane T teleportation written as a single circuit."""
+    p_readout = 0.03
+    table = np.asarray(_steane_syndrome_table_entries(), dtype=np.uint8)
+    decoded_correction = "CS_DAG " + " ".join(f"rec[-2] {q}" for q in range(7)) + "\n"
+    one_circuit = clifft.compile(
+        _noisy_decoded_steane_t_teleportation(p_readout, decoded_correction), runtime_frame="auto"
+    )
+    assert one_circuit.original_plan.uses_runtime_frame
+    assert one_circuit.original_plan.peak_active_width == 1
+
+    branches = [
+        clifft.compile(_noisy_decoded_steane_t_teleportation(p_readout, "")),
+        clifft.compile(_noisy_decoded_steane_t_teleportation(p_readout, "S_DAG 0 1 2 3 4 5 6\n")),
+    ]
+
+    # Fixed-fault check: 0 faults fire no detector; 1 magic readout fault always
+    # fires the syndrome detector, yet the lookup table still recovers the exact
+    # logical T|+> state on every shot (whereas raw parity would apply S_DAG on
+    # the wrong branch).
+    expected_clean_y = np.cos(np.pi / 8) ** 2
+    zero_fault = clifft.sample_k(one_circuit, 8_000, 0, seed=71)
+    assert not zero_fault.detectors.any()
+    one_fault = clifft.sample_k(one_circuit, 12_000, 1, seed=72)
+    assert one_fault.detectors.all()
+    for sample in (zero_fault, one_fault):
+        logical_y = sample.measurements[:, 9:].sum(axis=1) % 2
+        for branch_bit in (0, 1):
+            chosen = sample.measurements[:, 7] == branch_bit
+            assert chosen.sum() > 3_000
+            mean = logical_y[chosen].mean()
+            assert abs(mean - expected_clean_y) < 6 * np.sqrt(0.125 / chosen.sum())
+
+    # Full noisy sampling (scalar/packed and shared) matches the two-branch
+    # circuits on record_probabilities, logical outcomes, detectors, and
+    # postselected survivors. Note record_probabilities requires noiseless
+    # readout, so compare exact record probabilities on the p=0 specialization.
+    clean_one = clifft.compile(
+        _noisy_decoded_steane_t_teleportation(None, decoded_correction, include_detector=False),
+        runtime_frame="auto",
+    )
+    clean_branches = [
+        clifft.compile(_noisy_decoded_steane_t_teleportation(None, "", include_detector=False)),
+        clifft.compile(
+            _noisy_decoded_steane_t_teleportation(
+                None, "S_DAG 0 1 2 3 4 5 6\n", include_detector=False
+            )
+        ),
+    ]
+    clean_patterns = np.unique(clifft.sample(clean_one, 8_000, seed=73).measurements, axis=0)[:300]
+    clean_records = ["".join(map(str, row)) for row in clean_patterns]
+    actual_probs = clifft.record_probabilities(clean_one, clean_records)
+    for branch_bit, branch in enumerate(clean_branches):
+        chosen = clean_patterns[:, 7] == branch_bit
+        assert chosen.sum() > 40
+        expected_probs = clifft.record_probabilities(branch, clean_records)
+        np.testing.assert_allclose(actual_probs[chosen], expected_probs[chosen], rtol=1e-9, atol=0)
+    for bad_col in (7, 8):
+        corrupted = clean_patterns[:80].copy()
+        corrupted[:, bad_col] ^= 1
+        assert not clifft.record_probabilities(
+            clean_one, ["".join(map(str, row)) for row in corrupted]
+        ).any()
+
+    shots = 24_000
+    weights = 1 << np.arange(6, -1, -1)
+    branch_kept_y = []
+    for branch_bit, branch in enumerate(branches):
+        branch_res = clifft.sample(branch, shots, seed=80 + branch_bit)
+        kept = branch_res.measurements[:, 7] == branch_bit
+        branch_kept_y.append(branch_res.measurements[kept, 9:].sum(axis=1) % 2)
+    expected_noisy_y = np.concatenate(branch_kept_y).mean()
+
+    for sharing in (False, True):
+        res = clifft.sample(one_circuit, shots, seed=90 + sharing, sharing=sharing)
+        rows = res.measurements
+        indices = rows[:, :7] @ weights
+        looked_up = table[indices]
+        assert np.array_equal(rows[:, 7], (looked_up >> 1) & 1)
+        assert np.array_equal(rows[:, 8], looked_up & 1)
+        assert np.array_equal(res.detectors[:, 0], rows[:, 8])
+        logical_y = rows[:, 9:].sum(axis=1) % 2
+        assert abs(logical_y.mean() - expected_noisy_y) < 6 * np.sqrt(0.25 / shots)
+
+        det_only = clifft.sample_detectors(one_circuit, shots, seed=100 + sharing, sharing=sharing)
+        _assert_close_counts(int(det_only.sum()), int(res.detectors.sum()), shots)
+
+    with_obs = (
+        _noisy_decoded_steane_t_teleportation(p_readout, decoded_correction)
+        + "OBSERVABLE_INCLUDE(0) "
+        + " ".join(f"rec[-{k}]" for k in range(1, 8))
+        + "\n"
+    )
+    unselected = clifft.sample(clifft.compile(with_obs, runtime_frame="auto"), shots, seed=110)
+    kept_mask = unselected.detectors[:, 0] == 0
+    postselected = clifft.compile(with_obs, postselection_mask=[1], runtime_frame="auto")
+    for sharing in (False, True):
+        survivors = clifft.sample_survivors(
+            postselected, shots, seed=120 + sharing, sharing=sharing
+        )
+        _assert_close_counts(survivors.passed_shots, int(kept_mask.sum()), shots)
+        _assert_close_counts(
+            survivors.logical_errors, int(unselected.observables[kept_mask, 0].sum()), shots
+        )

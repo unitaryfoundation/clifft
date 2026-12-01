@@ -237,3 +237,8 @@ TEST_CASE("CUDA execution rejects a plan with a runtime Clifford frame") {
     REQUIRE(frame.frame_width != 0);
     REQUIRE_THROWS_AS(ExecutablePlan(frame), std::invalid_argument);
 }
+
+TEST_CASE("CUDA execution rejects a plan with control tables") {
+    const SamplingPlan plan = plan_from("CONTROL_TABLE[lut](1, 0)\nM 0\nMCONTROL[lut] rec[-1]\n");
+    REQUIRE_THROWS_WITH(ExecutablePlan(plan), Catch::Matchers::ContainsSubstring("control tables"));
+}

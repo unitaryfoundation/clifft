@@ -1,20 +1,27 @@
 #include "clifft/optimizer/commutation.h"
 
-#include <optional>
-
 namespace clifft {
 
 namespace {
 
-/// Returns the classical measurement index written by this operation, if any.
-std::optional<uint32_t> get_written_meas_idx(const HeisenbergOp& op, const HirModule& hir) {
+/// Visits every classical measurement record index written by `op`.
+template <typename Callback>
+void for_each_written_meas_idx(const HeisenbergOp& op, const HirModule& hir, Callback&& callback) {
     if (op.op_type() == OpType::MEASURE || op.op_type() == OpType::RECORD_PARITY) {
-        return static_cast<uint32_t>(op.meas_record_idx());
+        callback(static_cast<uint32_t>(op.meas_record_idx()));
+        return;
+    }
+    if (op.op_type() == OpType::RECORD_TABLE) {
+        const uint32_t first = op.table_first_meas_record();
+        const uint32_t count = op.table_num_outputs();
+        for (uint32_t offset = 0; offset < count; ++offset) {
+            callback(first + offset);
+        }
+        return;
     }
     if (op.op_type() == OpType::READOUT_NOISE) {
-        return hir.readout_noise[static_cast<uint32_t>(op.readout_noise_idx())].meas_idx;
+        callback(hir.readout_noise[static_cast<uint32_t>(op.readout_noise_idx())].meas_idx);
     }
-    return std::nullopt;
 }
 
 /// Returns true if the operation accesses (reads or writes) the given
@@ -56,12 +63,17 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
 
     // Precise classical dataflow barrier: prevent swapping if one op writes
     // to a classical measurement index that the other accesses.
-    auto left_write = get_written_meas_idx(left, hir);
-    if (left_write.has_value() && accesses_classical_index(right, *left_write, hir)) {
+    bool classical_hazard = false;
+    for_each_written_meas_idx(left, hir, [&](uint32_t written) {
+        classical_hazard |= accesses_classical_index(right, written, hir);
+    });
+    if (classical_hazard) {
         return false;
     }
-    auto right_write = get_written_meas_idx(right, hir);
-    if (right_write.has_value() && accesses_classical_index(left, *right_write, hir)) {
+    for_each_written_meas_idx(right, hir, [&](uint32_t written) {
+        classical_hazard |= accesses_classical_index(left, written, hir);
+    });
+    if (classical_hazard) {
         return false;
     }
 
@@ -78,13 +90,14 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
         return false;
     }
 
-    // DETECTOR, OBSERVABLE, READOUT_NOISE, and RECORD_PARITY have no quantum
-    // Pauli footprint (they only read and write classical data), so they
-    // commute with everything that passes the classical/PRNG checks above.
+    // DETECTOR, OBSERVABLE, READOUT_NOISE, RECORD_PARITY, and RECORD_TABLE have
+    // no quantum Pauli footprint (they only read and write classical data), so
+    // they commute with everything that passes the classical/PRNG checks above.
     // They carry no mask, so this comes before any mask is read.
     const auto is_classical = [](OpType type) {
         return type == OpType::DETECTOR || type == OpType::OBSERVABLE ||
-               type == OpType::READOUT_NOISE || type == OpType::RECORD_PARITY;
+               type == OpType::READOUT_NOISE || type == OpType::RECORD_PARITY ||
+               type == OpType::RECORD_TABLE;
     };
     if (is_classical(lt) || is_classical(rt)) {
         return true;

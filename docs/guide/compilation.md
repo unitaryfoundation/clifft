@@ -323,8 +323,10 @@ Clifford frame:
   circuit's non-Clifford gates.
 - `runtime_frame=False` (the default) raises a `ValueError` pointing to the
   `runtime_frame` option.
-- Pauli feedback (`CX`, `CY`, `CZ` with a record control) and `MPARITY` are
-  tracked in the symbolic Pauli frame and do not require `runtime_frame`.
+- Pauli feedback (`CX`, `CY`, `CZ` with a record control) and
+  [computed record bits](../reference/gates.md#computed-record-bits) (`MPARITY`,
+  `CONTROL_TABLE` / `MCONTROL`) are tracked in the symbolic Pauli frame and do
+  not require `runtime_frame` on their own.
 
 ```python
 import clifft
@@ -342,8 +344,9 @@ assert program.original_plan.peak_active_width == 1
 ```
 
 Global reconstruction declines circuits containing non-Pauli conditioned gates
-or `MPARITY` (retaining the original frame plan), and `clifft.noncomp` rejects
-them.
+or computed record bits (`MPARITY`, `CONTROL_TABLE`, `MCONTROL`), retaining the
+original plan; `clifft.noncomp` rejects them, and GPU backends reject plans with
+runtime Clifford frames or control tables.
 
 See [Runtime Clifford Frames](../theory/runtime-clifford-frame.md) for the
 state factorization, sign-splitting identity, and retirement/release lifecycle.

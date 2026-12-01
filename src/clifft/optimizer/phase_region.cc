@@ -136,7 +136,8 @@ bool PhaseRegion<N>::extend(const HirModule& hir, const KnownStabilizers& fixed,
         observers.push_back({end, std::move(pulled)});
         available.intersect(axis.view());
     } else if (type != OpType::DETECTOR && type != OpType::OBSERVABLE &&
-               type != OpType::READOUT_NOISE && type != OpType::RECORD_PARITY) {
+               type != OpType::READOUT_NOISE && type != OpType::RECORD_PARITY &&
+               type != OpType::RECORD_TABLE) {
         return false;
     }
     ++end;

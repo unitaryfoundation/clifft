@@ -46,7 +46,7 @@ class ParseError : public std::runtime_error {
     uint32_t line_;
 };
 
-// True iff `tag` can appear as a LEVEL_TRANSITION bracket tag and parse
+// True iff `tag` can appear as an instruction bracket tag and parse
 // back to exactly this string: nonempty, no leading or trailing
 // whitespace (tags are trimmed), and no ']' (closes the tag), '#'
 // (starts a comment), or newline (ends the line).
