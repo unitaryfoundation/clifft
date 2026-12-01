@@ -527,7 +527,10 @@ def compile(
             ``"auto"`` plans both ways and keeps the frame when the ordinary
             original plan is too wide for a dense state, or is at least 16
             wide and the frame lowers the active-width bound by 4 or more.
-            ``False`` (default) never uses it. The frame plan replaces the
+            ``False`` (default) never uses it. A circuit with a conditioned
+            gate other than a Pauli, such as ``CS rec[-1] 0``, can only be
+            planned on a frame: ``True`` and ``"auto"`` both take it, and
+            ``False`` raises ``ValueError``. The frame plan replaces the
             original plan, so ``program.original_plan.uses_runtime_frame``
             reports the choice and ``program.runtime_frame_fallback_reason``
             explains a plan without one. The frame is planned from the circuit

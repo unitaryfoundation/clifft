@@ -699,11 +699,15 @@ WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
             }
             return WidthTransition{before, before, WidthEffect::InstrumentActive};
         }
+        // A conditioned gate adds no coefficients: the coordinates it
+        // disturbs enter the runtime Clifford frame.
+        case OpType::CONDITIONAL_CLIFFORD:
         case OpType::CONDITIONAL_PAULI:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
+        case OpType::RECORD_PARITY:
         case OpType::EXP_VAL:
         case OpType::NUM_OP_TYPES:
             return WidthTransition{before, before, WidthEffect::None};

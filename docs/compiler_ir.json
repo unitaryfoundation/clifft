@@ -81,6 +81,22 @@
       "display": [
         "INSTRUMENT"
       ]
+    },
+    "CONDITIONAL_CLIFFORD": {
+      "category": "Feedback",
+      "summary": "Classical feedback: apply a Pauli-product phase gate conditioned on a measurement.",
+      "detail": "If the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) about the shown signed Pauli product, the SPP gate; a negative sign gives its inverse. The parser lowers every conditioned Clifford gate other than a Pauli to these quarter turns, so one source gate such as CCZ rec[-1] 1 2 can produce several. The gate cannot enter the offline Clifford frame because it applies in some shots only, so the planner applies it on a runtime Clifford frame, and HIR passes move no operation across it.",
+      "display": [
+        "SPP"
+      ]
+    },
+    "RECORD_PARITY": {
+      "category": "Feedback",
+      "summary": "Computed record bit: the parity of earlier measurement records.",
+      "detail": "Writes the XOR of the listed measurement record entries, complemented when marked inverted, to a new entry of the measurement record. Emitted for MPARITY. The new entry is an ordinary record: detectors, observables, readout noise, and feedback can read it.",
+      "display": [
+        "RECORD_PARITY"
+      ]
     }
   },
   "plan_actions": {
@@ -99,7 +115,7 @@
     "CONDITIONAL_CLIFFORD": {
       "category": "Rotation",
       "summary": "Applies a Clifford rotation to the runtime Clifford frame on shots where its condition holds.",
-      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates. The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
+      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. A conditioned Clifford gate lowers to the same action, with its measurement record as the condition. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates. The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
       "operands": "Pauli product, rotation, condition"
     },
     "ROTATE_FRAME": {

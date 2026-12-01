@@ -92,6 +92,7 @@ void apply_virtual_s_downstream(HirModule& hir, size_t start_idx, PauliMaskView 
             case OpType::PHASE_ROTATION:
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
+            case OpType::CONDITIONAL_CLIFFORD:
             case OpType::EXP_VAL:
                 conjugate_pauli_by_S(axis, hir.pauli_masks, op.mask_handle(), is_dagger, product);
                 break;
@@ -122,6 +123,7 @@ void apply_virtual_s_downstream(HirModule& hir, size_t start_idx, PauliMaskView 
             case OpType::READOUT_NOISE:
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
+            case OpType::RECORD_PARITY:
             case OpType::NUM_OP_TYPES:
                 break;
         }
@@ -154,6 +156,7 @@ void apply_virtual_pauli_downstream(HirModule& hir, size_t start_idx, PauliMaskV
             case OpType::PHASE_ROTATION:
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
+            case OpType::CONDITIONAL_CLIFFORD:
             case OpType::EXP_VAL:
                 conjugate_mask(op.mask_handle());
                 break;
@@ -172,6 +175,7 @@ void apply_virtual_pauli_downstream(HirModule& hir, size_t start_idx, PauliMaskV
             case OpType::READOUT_NOISE:
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
+            case OpType::RECORD_PARITY:
             case OpType::NUM_OP_TYPES:
                 break;
         }
@@ -218,14 +222,16 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
         case OpType::EXP_VAL:
             return true;
 
-        // Positional barrier: nothing commutes past an instrument site
-        // regardless of mask commutation (see can_swap).
+        // Positional barriers: nothing commutes past an instrument site or
+        // a conditioned gate regardless of mask commutation (see can_swap).
         case OpType::INSTRUMENT:
+        case OpType::CONDITIONAL_CLIFFORD:
             return true;
 
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
         case OpType::READOUT_NOISE:
+        case OpType::RECORD_PARITY:
             return false;
 
         default:

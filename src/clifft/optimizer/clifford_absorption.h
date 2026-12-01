@@ -52,6 +52,7 @@ class CliffordAbsorption {
             case OpType::PHASE_ROTATION:
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
+            case OpType::CONDITIONAL_CLIFFORD:
             case OpType::EXP_VAL:
                 transform_mask(hir.pauli_masks, op.mask_handle());
                 break;
@@ -72,6 +73,7 @@ class CliffordAbsorption {
             case OpType::READOUT_NOISE:
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
+            case OpType::RECORD_PARITY:
             case OpType::NUM_OP_TYPES:
                 break;
         }

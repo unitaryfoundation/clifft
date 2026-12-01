@@ -8,7 +8,7 @@ namespace {
 
 /// Returns the classical measurement index written by this operation, if any.
 std::optional<uint32_t> get_written_meas_idx(const HeisenbergOp& op, const HirModule& hir) {
-    if (op.op_type() == OpType::MEASURE) {
+    if (op.op_type() == OpType::MEASURE || op.op_type() == OpType::RECORD_PARITY) {
         return static_cast<uint32_t>(op.meas_record_idx());
     }
     if (op.op_type() == OpType::READOUT_NOISE) {
@@ -70,8 +70,10 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
     // INSTRUMENT is a positional barrier for a stronger reason: a trap at
     // the site defines the remaining work as "the circuit's operations
     // after it", and re-entry requires prefix compilation to be a function
-    // of the prefix alone. Both carry Pauli masks, so without these
-    // clauses the symplectic test below would let commuting ops cross.
+    // of the prefix alone. CONDITIONAL_CLIFFORD is one so that the plan
+    // applies each conditioned gate where the circuit does. All three carry
+    // Pauli masks, so without these clauses the symplectic test below would
+    // let commuting ops cross.
     if (is_positional_barrier(lt) || is_positional_barrier(rt)) {
         return false;
     }
@@ -100,14 +102,14 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
         return !anti_commutes_with_noise(hir.mask_view(left), hir.noise_sites[ri], hir);
     }
 
-    // DETECTOR, OBSERVABLE, READOUT_NOISE have no quantum Pauli footprint
-    // (they only read classical data), so they commute with everything
-    // that passes the classical/PRNG checks above.
-    bool left_classical =
-        (lt == OpType::DETECTOR || lt == OpType::OBSERVABLE || lt == OpType::READOUT_NOISE);
-    bool right_classical =
-        (rt == OpType::DETECTOR || rt == OpType::OBSERVABLE || rt == OpType::READOUT_NOISE);
-    if (left_classical || right_classical) {
+    // DETECTOR, OBSERVABLE, READOUT_NOISE, and RECORD_PARITY have no quantum
+    // Pauli footprint (they only read and write classical data), so they
+    // commute with everything that passes the classical/PRNG checks above.
+    const auto is_classical = [](OpType type) {
+        return type == OpType::DETECTOR || type == OpType::OBSERVABLE ||
+               type == OpType::READOUT_NOISE || type == OpType::RECORD_PARITY;
+    };
+    if (is_classical(lt) || is_classical(rt)) {
         return true;
     }
 

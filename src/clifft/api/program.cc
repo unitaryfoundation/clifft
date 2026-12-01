@@ -87,22 +87,43 @@ Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, bool passes_preserve_sampling,
                          const ReconstructionLimits& limits, std::optional<bool> runtime_frame) {
+    const auto plan_on_frame = [&] {
+        std::optional<HirModule> traced;
+        if (passes_preserve_sampling) {
+            traced.emplace(trace(source));
+            traced->postselection = original_hir.postselection;
+        }
+        return sampling::ExecutablePlan(
+            sampling::plan_sampling(traced ? *traced : original_hir, {.runtime_frame = true}));
+    };
+    // Only a frame plan applies a conditioned gate other than a Pauli, so
+    // where a frame is allowed that plan is the original one at any width.
+    // Without one the planner rejects the circuit.
+    const bool frame_required = runtime_frame != false && original_hir.has_conditional_clifford();
     std::shared_ptr<Data> data;
     try {
-        data =
-            std::make_shared<Data>(sampling::ExecutablePlan(sampling::plan_sampling(original_hir)));
+        data = std::make_shared<Data>(
+            frame_required ? plan_on_frame()
+                           : sampling::ExecutablePlan(sampling::plan_sampling(original_hir)));
+        if (frame_required && !data->original->uses_runtime_frame()) {
+            data->runtime_frame_fallback_reason =
+                "conditioned gates are planned without a runtime Clifford frame";
+        }
     } catch (const std::overflow_error& overflow) {
         if (reconstruction == false && runtime_frame == false) {
             throw;
         }
         data = std::make_shared<Data>(original_hir, overflow.what());
+        if (frame_required) {
+            data->runtime_frame_fallback_reason = overflow.what();
+        }
     }
     // The automatic choice compares a frame plan's upper bound on the active
     // width with an ordinary plan's width. Below this ordinary width,
     // coefficient work costs less than maintaining the frame; at it, one state
     // holds a MiB of coefficients.
     constexpr uint32_t kMinOrdinaryWidthForRuntimeFrame = 16;
-    if (runtime_frame != false) {
+    if (runtime_frame != false && !frame_required) {
         // With this much less width, a frame plan on the scalar executor
         // still samples faster than the ordinary plan shared or packed.
         constexpr uint32_t kMinRuntimeFrameWidthReduction = 4;
@@ -120,13 +141,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             reason = unsupported;
         } else {
             try {
-                std::optional<HirModule> traced;
-                if (passes_preserve_sampling) {
-                    traced.emplace(trace(source));
-                    traced->postselection = original_hir.postselection;
-                }
-                sampling::ExecutablePlan frame(sampling::plan_sampling(
-                    traced ? *traced : original_hir, {.runtime_frame = true}));
+                sampling::ExecutablePlan frame = plan_on_frame();
                 // Signed regions can reduce without leaving a frame action:
                 // their corrections cancel or compose to Paulis. That plan
                 // runs on every executor, so any width it saves is kept.

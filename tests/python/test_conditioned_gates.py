@@ -1,0 +1,484 @@
+"""Conditioned Clifford gates and computed record bits.
+
+A gate named C plus a Clifford gate name applies that gate in the shots where a
+measurement record is 1, and MPARITY appends the parity of earlier records.
+Qiskit Aer checks each gate through deferred measurement: the measured control
+stays a qubit and the gate becomes a controlled unitary whose matrix comes
+from Stim.
+"""
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import pytest
+import stim
+from qiskit.circuit.library import UnitaryGate
+from utils_qiskit import qiskit_statevector, stim_to_qiskit_noiseless
+
+import clifft
+from clifft import noncomp
+
+FIXTURES = Path(__file__).parent.parent / "fixtures"
+
+
+def _cliffords_with_fixed_targets() -> dict[str, int]:
+    """Stim's one- and two-qubit unitary gates that Clifft also names, without the identities."""
+    gates = {}
+    for name, data in stim.gate_data().items():
+        if not data.is_unitary or name not in clifft.GateType.__members__:
+            continue
+        if not (data.is_single_qubit_gate or data.is_two_qubit_gate):
+            continue
+        tableau = stim.Tableau.from_named_gate(name)
+        if tableau != stim.Tableau(len(tableau)):
+            gates[name] = len(tableau)
+    return gates
+
+
+CLIFFORDS = _cliffords_with_fixed_targets()
+# Stim's own feedback gates, which Clifft reads the same way.
+STIM_FEEDBACK = {"CX", "CY", "CZ"}
+
+# Preparations of qubits 1 and 2, entangled with the control qubit 0, and a
+# basis change before the final measurement. The first is a stabilizer state;
+# the second needs two active coordinates.
+PREPARATIONS = {
+    "clifford": ("H 0 1\nCX 0 2\nS 1\nH 2\nCX 1 2\nS 2\nH 2", "H 1\nS 2\nH 2\nCX 2 1\nH 1"),
+    "with-t": (
+        "H 0 1\nCX 0 2\nT 1\nH 2\nCX 1 2\nT 2\nH 2",
+        "H 1\nT 1\nS 2\nH 2\nCX 2 1\nH 1",
+    ),
+}
+
+
+def test_the_gate_list_covers_the_clifford_registry() -> None:
+    assert len(CLIFFORDS) > 40
+    assert {"H", "S", "S_DAG", "SQRT_X", "C_XYZ", "CX", "SWAP", "ISWAP", "XCZ"} <= set(CLIFFORDS)
+
+
+@pytest.mark.parametrize("gate", sorted(CLIFFORDS))
+def test_stim_rejects_each_conditioned_gate(gate: str) -> None:
+    """A circuit that uses the extension cannot run in Stim by mistake."""
+    targets = "1" if CLIFFORDS[gate] == 1 else "1 2"
+    plain = f"M 0\nC{gate} rec[-1] {targets}"
+    inverted = f"M 0\nC{gate} !rec[-1] {targets}"
+    clifft.parse(plain)
+    clifft.parse(inverted)
+    with pytest.raises(ValueError):
+        stim.Circuit(inverted)
+    if f"C{gate}" in STIM_FEEDBACK:
+        stim.Circuit(plain)
+    else:
+        with pytest.raises(ValueError):
+            stim.Circuit(plain)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "M 0\nCSPP rec[-1] Z1*Z2",
+        "M 0\nCSPP_DAG rec[-1] X1",
+        "M 0 1\nMPARITY rec[-1] rec[-2]",
+        "M 0\nMPARITY !rec[-1]",
+    ],
+)
+def test_stim_rejects_phase_products_and_computed_bits(text: str) -> None:
+    clifft.parse(text)
+    with pytest.raises(ValueError):
+        stim.Circuit(text)
+
+
+def _controlled(matrix: np.ndarray, control_state: int = 1) -> UnitaryGate:
+    """The unitary applied where the first of the gate's qubits is in control_state."""
+    size = matrix.shape[0]
+    controlled = np.eye(2 * size, dtype=complex)
+    # The control is the lowest bit of the basis index.
+    controlled[control_state::2, control_state::2] = matrix
+    return UnitaryGate(controlled)
+
+
+def _stim_unitary(gate: str) -> np.ndarray:
+    return np.asarray(stim.Tableau.from_named_gate(gate).to_unitary_matrix(endian="little"))
+
+
+def _expected_records(circuit: object, order: list[int]) -> tuple[list[str], np.ndarray]:
+    """Record strings in the given qubit order with Aer's probabilities."""
+    probabilities = np.abs(qiskit_statevector(circuit)) ** 2
+    records = [
+        "".join(str((index >> qubit) & 1) for qubit in order) for index in range(probabilities.size)
+    ]
+    return records, probabilities
+
+
+def _assert_program_follows(program: object, records: list[str], expected: np.ndarray) -> None:
+    np.testing.assert_allclose(clifft.record_probabilities(program, records), expected, atol=1e-12)
+    shots = 20_000
+    weights = 1 << np.arange(len(records[0]))
+    index_of = {
+        sum(int(bit) << i for i, bit in enumerate(record)): k for k, record in enumerate(records)
+    }
+    for sharing in (False, True):
+        rows = clifft.sample(program, shots, seed=11 + sharing, sharing=sharing).measurements
+        counts = np.zeros(len(records))
+        values, value_counts = np.unique(rows @ weights, return_counts=True)
+        for value, count in zip(values, value_counts):
+            counts[index_of[int(value)]] = count
+        sigma = np.sqrt(expected * (1 - expected) / shots)
+        assert np.all(np.abs(counts / shots - expected) <= 6 * sigma + 1e-12)
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("inverted", [False, True], ids=["plain", "inverted"])
+@pytest.mark.parametrize("gate", sorted(CLIFFORDS))
+def test_a_conditioned_gate_matches_a_controlled_gate_in_qiskit(
+    gate: str, inverted: bool, preparation: str
+) -> None:
+    before, after = PREPARATIONS[preparation]
+    targets = [1] if CLIFFORDS[gate] == 1 else [1, 2]
+    control = "!rec[-1]" if inverted else "rec[-1]"
+    text = f"{before}\nM 0\nC{gate} {control} {' '.join(map(str, targets))}\n{after}\nM 1 2"
+    program = clifft.compile(text, runtime_frame=True)
+    assert (program.original_plan.peak_active_width == 0) == (preparation == "clifford")
+
+    circuit = stim_to_qiskit_noiseless(before)
+    circuit.append(_controlled(_stim_unitary(gate), 0 if inverted else 1), [0, *targets])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 1, 2]))
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("gate", ["S", "H", "SQRT_X_DAG", "C_XYZ", "CX", "SWAP", "ISWAP", "YCZ"])
+def test_a_gate_conditioned_on_a_parity_matches_qiskit(gate: str, preparation: str) -> None:
+    """Qubit 3 is a second control, and qubit 4 holds the parity in Aer."""
+    before, after = PREPARATIONS[preparation]
+    before += "\nH 3\nCX 3 1"
+    targets = [1] if CLIFFORDS[gate] == 1 else [1, 2]
+    text = (
+        f"{before}\nM 0 3\nMPARITY rec[-2] !rec[-1]\n"
+        f"C{gate} rec[-1] {' '.join(map(str, targets))}\n{after}\nM 1 2"
+    )
+    program = clifft.compile(text, runtime_frame="auto")
+    assert (program.original_plan.peak_active_width == 0) == (preparation == "clifford")
+
+    circuit = stim_to_qiskit_noiseless(before + "\nCX 0 4 3 4\nX 4")
+    circuit.append(_controlled(_stim_unitary(gate)), [4, *targets])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    # Records: the two controls, the parity, then the final measurements.
+    _assert_program_follows(program, *_expected_records(circuit, [0, 3, 4, 1, 2]))
+
+
+@pytest.mark.parametrize("dagger", [False, True])
+def test_a_conditioned_phase_product_matches_qiskit(dagger: bool) -> None:
+    before, after = PREPARATIONS["with-t"]
+    name = "CSPP_DAG" if dagger else "CSPP"
+    program = clifft.compile(
+        f"{before}\nM 0\n{name} rec[-1] X1*!Y2\n{after}\nM 1 2", runtime_frame=True
+    )
+    # SPP !P is the quarter turn about -P, which is SPP_DAG P.
+    rotation = stim.Circuit("SPP X0*Y1" if dagger else "SPP_DAG X0*Y1")
+    circuit = stim_to_qiskit_noiseless(before)
+    matrix = rotation.to_tableau().to_unitary_matrix(endian="little")
+    circuit.append(_controlled(matrix), [0, 1, 2])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 1, 2]))
+
+
+CONDITIONED = "H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\n"
+
+
+def test_a_conditioned_gate_needs_the_runtime_frame() -> None:
+    with pytest.raises(ValueError, match="runtime_frame=True"):
+        clifft.compile(CONDITIONED)
+    with pytest.raises(ValueError, match="runtime_frame=True"):
+        clifft.compile(CONDITIONED, runtime_frame=False)
+    with pytest.raises(ValueError, match="runtime_frame=True"):
+        clifft.compile(CONDITIONED + "DETECTOR rec[-1]", normalize_syndromes=True)
+    choices: tuple[bool | Literal["auto"], ...] = (True, "auto")
+    for runtime_frame in choices:
+        program = clifft.compile(CONDITIONED, runtime_frame=runtime_frame)
+        assert program.original_plan.uses_runtime_frame
+        assert program.runtime_frame_fallback_reason == ""
+        assert program.original_plan.peak_active_width == 0
+        np.testing.assert_allclose(
+            clifft.record_probabilities(program, ["00", "01", "10", "11"]),
+            [0.5, 0.0, 0.25, 0.25],
+            atol=1e-12,
+        )
+
+
+def test_conditioned_paulis_and_computed_bits_need_no_frame() -> None:
+    text = (
+        "H 0 1 2\nM 0 1\nMPARITY rec[-1] rec[-2]\nCY rec[-1] 2\nCX !rec[-2] 3\n"
+        "H 2\nM 2 3\nDETECTOR rec[-1] rec[-4]\n"
+    )
+    program = clifft.compile(text)
+    assert not program.original_plan.uses_runtime_frame
+    result = clifft.sample(program, 4000, seed=2)
+    rows = result.measurements
+    assert set(np.unique(rows[:, 2] ^ rows[:, 0] ^ rows[:, 1])) == {0}
+    # Y on |+> gives |->, which H maps to |1>.
+    assert np.array_equal(rows[:, 3], rows[:, 2])
+    # X on |0> unless the second record is 1.
+    assert np.array_equal(rows[:, 4], 1 - rows[:, 1])
+    assert result.detectors.all()
+
+
+def test_a_gate_on_a_fixed_record_is_planned_without_a_frame() -> None:
+    text = "X 0\nM 0\nH 1\nCS rec[-1] 1\nCS rec[-1] 1\nH 1\nM 1\n"
+    program = clifft.compile(text, runtime_frame="auto")
+    assert not program.original_plan.uses_runtime_frame
+    assert "without a runtime Clifford frame" in program.runtime_frame_fallback_reason
+    assert clifft.record_probabilities(program, ["11"])[0] == pytest.approx(1.0)
+
+
+def test_a_record_that_disagrees_with_a_computed_bit_has_probability_zero() -> None:
+    text = "H 0 1\nM 0 1\nMPARITY rec[-1] rec[-2]\nCS rec[-1] 2\nM 2\n"
+    program = clifft.compile(text, runtime_frame=True)
+    assert program.num_measurements == 4
+    records = [f"{a}{b}{p}0" for a in "01" for b in "01" for p in "01"]
+    probabilities = clifft.record_probabilities(program, records)
+    for record, probability in zip(records, probabilities):
+        consistent = int(record[2]) == int(record[0]) ^ int(record[1])
+        assert probability == pytest.approx(0.25 if consistent else 0.0)
+
+
+def test_readout_noise_on_a_record_reaches_the_gate_it_conditions() -> None:
+    """The gate reads the recorded bit, after its readout flip."""
+    text = "M 0\nREADOUT_NOISE(0.3) rec[-1]\nH 1\nCZ rec[-1] 1\nCH rec[-1] 2\nH 1\nM 1 2\n"
+    program = clifft.compile(text, runtime_frame=True)
+    shots = 40_000
+    for sharing in (False, True):
+        rows = clifft.sample(program, shots, seed=3 + sharing, sharing=sharing).measurements
+        flipped = rows[:, 0] == 1
+        assert abs(flipped.mean() - 0.3) < 6 * np.sqrt(0.21 / shots)
+        # Z on |+> reads 1 after H, and H on |0> reads a fair coin.
+        assert np.array_equal(rows[:, 1], rows[:, 0])
+        assert not rows[~flipped, 2].any()
+        assert abs(rows[flipped, 2].mean() - 0.5) < 6 * np.sqrt(0.25 / flipped.sum())
+
+
+def test_reconstruction_declines_conditioned_circuits() -> None:
+    text = "H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\nDETECTOR rec[-2]\n"
+    program = clifft.compile(text, runtime_frame=True, reconstruction=True)
+    for keep_records in ("syndromes", "all"):
+        plan = program.sampling_plan(keep_records=keep_records)
+        assert not plan.reconstruction_selected
+        assert "conditioned gates" in plan.fallback_reason
+    parity = "H 0 1\nT 0 1\nH 0 1\nM 0 1\nMPARITY rec[-1] rec[-2]\nDETECTOR rec[-1]\n"
+    program = clifft.compile(parity, reconstruction=True)
+    plan = program.sampling_plan(keep_records="all")
+    assert not plan.reconstruction_selected
+    assert "computed record bits" in plan.fallback_reason
+    rows = clifft.sample(program, 100, seed=1).measurements
+    assert np.array_equal(rows[:, 2], rows[:, 0] ^ rows[:, 1])
+
+
+def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
+    noisy = (
+        "H 0 1 2\nT 2\nM 0\nX_ERROR(0.3) 1\nZ_ERROR(0.3) 2\nCS rec[-1] 1\nCCX rec[-1] 2 1\n"
+        "T 1\nH 1 2\nM 1 2\n"
+    )
+    clean = "\n".join(line for line in noisy.splitlines() if "ERROR" not in line)
+    records = [f"{value:03b}" for value in range(8)]
+    expected = clifft.record_probabilities(
+        clifft.compile(clean, hir_passes=None, runtime_frame=True), records
+    )
+    assert np.count_nonzero(expected > 1e-9) > 4
+
+    # A pass that changes the distribution makes the frame plan follow the
+    # optimized HIR, where the conditioned gates are barriers.
+    passes = clifft.default_hir_pass_manager()
+    passes.add(clifft.RemoveNoisePass())
+    stripped = clifft.compile(noisy, hir_passes=passes, runtime_frame=True)
+    np.testing.assert_allclose(clifft.record_probabilities(stripped, records), expected, atol=1e-12)
+
+    optimized = clifft.compile(clean, runtime_frame=True)
+    np.testing.assert_allclose(
+        clifft.record_probabilities(optimized, records), expected, atol=1e-12
+    )
+
+
+def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
+    # Two conditioned S gates are a Z that copies the coin onto qubit 1, and
+    # qubit 2 adds a fixed 1 that only normalization removes.
+    text = (
+        "H 0 1\nX 2\nM 0\nCS rec[-1] 1\nCS rec[-1] 1\nH 1\nM 1 2\n"
+        "DETECTOR rec[-1] rec[-2] rec[-3]\n"
+    )
+    plain = clifft.compile(text, runtime_frame=True)
+    assert clifft.sample(plain, 500, seed=4).detectors.all()
+    program = clifft.compile(text, runtime_frame=True, normalize_syndromes=True)
+    assert program.original_plan.uses_runtime_frame
+    assert not clifft.sample(program, 500, seed=4).detectors.any()
+
+
+def test_noncomputational_sampling_rejects_the_new_instructions() -> None:
+    for text in (CONDITIONED, "M 0\nMPARITY rec[-1]\n", "M 0\nCY rec[-1] 1\n"):
+        with pytest.raises(ValueError, match="not supported in noncomputational sampling"):
+            noncomp.sample(text, noncomp.Model(), shots=10, seed=1)
+
+
+def _unconditioned(text: str, coin: int) -> str:
+    """The Stim circuit a conditioned fixture runs when its coin has a fixed value."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("MX 17"):
+            lines.append(f"MPAD {coin}")
+        elif "rec[" in line and line.startswith(("CCZ", "CS")):
+            if coin:
+                name = line.split()[0]
+                targets = re.sub(r"rec\[-\d+\] ", "", line[len(name) :])
+                lines.append({"CCZ": "CZ", "CS": "S", "CS_DAG": "S_DAG"}[name] + targets)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def test_two_conditioned_fold_transversal_s_gates_apply_a_logical_z() -> None:
+    """Chen et al.'s d=3 circuit with both folds on one fair coin."""
+    text = (FIXTURES / "chen_double_fold_s_d3.stim").read_text()
+    # Stim runs each branch: no gate leaves logical X at 0, both folds flip it.
+    for fixed_coin in (0, 1):
+        branch = stim.Circuit(_unconditioned(text, fixed_coin))
+        rows = branch.compile_sampler(seed=fixed_coin).sample(256)
+        assert np.all((rows[:, -8] ^ rows[:, -5] ^ rows[:, -2]) == fixed_coin)
+
+    program = clifft.compile(text, runtime_frame="auto")
+    assert program.original_plan.uses_runtime_frame
+    assert program.original_plan.peak_active_width == 0
+    for sharing in (False, True):
+        result = clifft.sample(program, 4096, seed=5 + sharing, sharing=sharing)
+        coin = result.measurements[:, 0]
+        assert 0.4 < coin.mean() < 0.6
+        assert np.array_equal(result.observables[:, 0], coin)
+
+
+# The [[7,1,3]] Steane code on seven qubits starting at `first`: a state on
+# the first qubit spreads along the logical X on three qubits, and three
+# pivots add the X stabilizers.
+def _steane_encode(first: int) -> str:
+    q = [first + i for i in range(7)]
+    return (
+        f"CX {q[0]} {q[1]} {q[0]} {q[2]}\n"
+        f"H {q[3]} {q[4]} {q[5]}\n"
+        f"CX {q[4]} {q[0]} {q[4]} {q[2]} {q[4]} {q[6]}\n"
+        f"CX {q[5]} {q[1]} {q[5]} {q[2]} {q[5]} {q[6]}\n"
+        f"CX {q[3]} {q[0]} {q[3]} {q[1]} {q[3]} {q[6]}\n"
+    )
+
+
+def _steane_t_teleportation(correction: str) -> str:
+    """Logical |+> on qubits 0-6 takes a T gate from a magic state on 7-13.
+
+    The transversal CX and Z measurement of the magic block leave T or its
+    inverse on the data, by the parity of the seven outcomes. Transversal
+    S_DAG is the logical S that turns the inverse into T.
+    """
+    data = " ".join(map(str, range(7)))
+    magic = " ".join(map(str, range(7, 14)))
+    pairs = " ".join(f"{q} {q + 7}" for q in range(7))
+    return (
+        "H 0\n"
+        + _steane_encode(0)
+        + "H 7\nT 7\n"
+        + _steane_encode(7)
+        + f"CX {pairs}\nM {magic}\n"
+        + "MPARITY "
+        + " ".join(f"rec[-{k}]" for k in range(1, 8))
+        + "\n"
+        + correction
+        + f"MY {data}\n"
+    )
+
+
+def test_steane_t_teleportation_matches_one_circuit_per_branch() -> None:
+    decoded = "CS_DAG " + " ".join(f"rec[-1] {q}" for q in range(7)) + "\n"
+    one_circuit = clifft.compile(_steane_t_teleportation(decoded), runtime_frame="auto")
+    assert one_circuit.original_plan.uses_runtime_frame
+    assert one_circuit.original_plan.peak_active_width == 1
+    # One circuit per branch, as a tool without feed-forward has to run it.
+    branches = [
+        clifft.compile(_steane_t_teleportation("")),
+        clifft.compile(_steane_t_teleportation("S_DAG 0 1 2 3 4 5 6\n")),
+    ]
+
+    shots = 20_000
+    rows = clifft.sample(one_circuit, shots, seed=7).measurements
+    decoded_bit = rows[:, 7]
+    assert np.array_equal(decoded_bit, rows[:, :7].sum(axis=1) % 2)
+    assert 0.45 < decoded_bit.mean() < 0.55
+
+    # Each record of the one circuit has the probability its branch gives it,
+    # and no probability with the other value of the decoded bit.
+    patterns = np.unique(rows, axis=0)[:400]
+    records = ["".join(map(str, row)) for row in patterns]
+    actual = clifft.record_probabilities(one_circuit, records)
+    for branch_bit, branch in enumerate(branches):
+        chosen = patterns[:, 7] == branch_bit
+        assert chosen.sum() > 50
+        expected = clifft.record_probabilities(branch, records)
+        np.testing.assert_allclose(actual[chosen], expected[chosen], rtol=1e-9, atol=0)
+    flipped = patterns.copy()
+    flipped[:, 7] ^= 1
+    assert not clifft.record_probabilities(
+        one_circuit, ["".join(map(str, row)) for row in flipped]
+    ).any()
+
+    # The data holds T|+> after either outcome: the parity of the Y
+    # measurements, which reads -Y, is 1 with probability cos^2(pi/8).
+    logical_y = rows[:, 8:].sum(axis=1) % 2
+    expected_mean = np.cos(np.pi / 8) ** 2
+    for bit in (0, 1):
+        mean = logical_y[decoded_bit == bit].mean()
+        assert abs(mean - expected_mean) < 6 * np.sqrt(0.125 / (shots / 2.2))
+    # Filtered shots of each branch give the same statistics. The shots the
+    # uncorrected branch drops hold the inverse T gate instead.
+    for branch_bit, branch in enumerate(branches):
+        branch_rows = clifft.sample(branch, shots, seed=20 + branch_bit).measurements
+        kept = branch_rows[branch_rows[:, 7] == branch_bit]
+        assert abs((kept[:, 8:].sum(axis=1) % 2).mean() - expected_mean) < 0.03
+        if branch_bit == 0:
+            dropped = branch_rows[branch_rows[:, 7] == 1]
+            assert abs((dropped[:, 8:].sum(axis=1) % 2).mean() - (1 - expected_mean)) < 0.03
+
+
+# A T gate teleported onto qubit 1 and undone, so qubit 1 reads 0 unless a
+# fault reaches it or flips the record that switches the S correction.
+NOISY_TELEPORTATION = (
+    "H 0 1\nT 0\nCX 1 0\nX_ERROR(0.1) 0\nZ_ERROR(0.1) 1\nM 0\nCS rec[-1] 1\nT_DAG 1\nH 1\nM 1\n"
+    "DETECTOR rec[-1]\nH 2\nCX 2 3\nX_ERROR(0.2) 3\nM 2 3\n"
+    "OBSERVABLE_INCLUDE(0) rec[-1] rec[-2] rec[-4]\n"
+)
+
+
+def _assert_close_counts(a: int, b: int, shots: int) -> None:
+    pooled = (a + b) / (2 * shots)
+    assert abs(a - b) / shots <= 6 * np.sqrt(2 * pooled * (1 - pooled) / shots) + 1e-12
+
+
+@pytest.mark.parametrize("sharing", [False, True])
+def test_postselected_survivors_follow_the_unselected_rows(sharing: bool) -> None:
+    shots = 40_000
+    rows = clifft.sample(
+        clifft.compile(NOISY_TELEPORTATION, runtime_frame=True), shots, seed=51, sharing=sharing
+    )
+    kept = rows.detectors[:, 0] == 0
+    assert 0.05 < 1 - kept.mean() < 0.4
+
+    selected = clifft.compile(NOISY_TELEPORTATION, postselection_mask=[1], runtime_frame=True)
+    survivors = clifft.sample_survivors(selected, shots, seed=52, sharing=sharing)
+    _assert_close_counts(survivors.passed_shots, int(kept.sum()), shots)
+    _assert_close_counts(survivors.logical_errors, int(rows.observables[kept, 0].sum()), shots)
+
+
+def test_fixed_fault_sampling_runs_a_conditioned_circuit() -> None:
+    """With no fault the teleportation is exact; one fault can break it."""
+    program = clifft.compile(NOISY_TELEPORTATION, runtime_frame=True)
+    shots = 20_000
+    clean = clifft.sample_k(program, shots, 0, seed=61)
+    assert not clean.detectors.any()
+    assert 0.4 < clean.measurements[:, 0].mean() < 0.6
+    one_fault = clifft.sample_k(program, shots, 1, seed=62)
+    assert 0.2 < one_fault.detectors.mean() < 0.9

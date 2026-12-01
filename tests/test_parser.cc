@@ -205,7 +205,6 @@ TEST_CASE("Parse CH supports multiple pairs", "[parser]") {
 TEST_CASE("Parse CH rejects malformed targets", "[parser]") {
     CHECK_THROWS_AS(parse("CH 0"), ParseError);
     CHECK_THROWS_AS(parse("CH(0.1) 0 1"), ParseError);
-    CHECK_THROWS_AS(parse("M 0\nCH rec[-1] 1"), ParseError);
     CHECK_THROWS_AS(parse("CH !0 1"), ParseError);
     CHECK_THROWS_AS(parse("CH 0 0"), ParseError);
     CHECK_THROWS_AS(parse("CH 0 1", 2), ParseError);
@@ -292,7 +291,6 @@ TEST_CASE("Parse CCZ and CCX reject malformed targets", "[parser]") {
     CHECK_THROWS_AS(parse("CCZ 0 1"), ParseError);
     CHECK_THROWS_AS(parse("CCX 0 1 2 3"), ParseError);
     CHECK_THROWS_AS(parse("CCZ(0.1) 0 1 2"), ParseError);
-    CHECK_THROWS_AS(parse("M 0\nCCZ rec[-1] 1 2"), ParseError);
     CHECK_THROWS_AS(parse("CCX !0 1 2"), ParseError);
     CHECK_THROWS_AS(parse("CCZ 0 0 1"), ParseError);
     CHECK_THROWS_AS(parse("CCX 0 1 1"), ParseError);
@@ -602,7 +600,7 @@ TEST_CASE("Inverted targets are rejected on non-measurement gates", "[parser]") 
     CHECK_THROWS_AS(parse("CX !0 1"), ParseError);
     CHECK_THROWS_AS(parse("R !0"), ParseError);
     CHECK_THROWS_AS(parse("X_ERROR(0.1) !0"), ParseError);
-    CHECK_THROWS_AS(parse("M 0\nCX !rec[-1] 1"), ParseError);
+    CHECK_THROWS_AS(parse("M 0\nCX rec[-1] !1"), ParseError);
     check_parse_error("CORRELATED_ERROR(0.1) !X0",
                       "Line 1: Target !X0 has invalid modifiers for gate type "
                       "'CORRELATED_ERROR'");
@@ -906,10 +904,10 @@ TEST_CASE("Error: stray closing brace", "[parser]") {
 }
 
 TEST_CASE("Error: rec target on non-feedback gate", "[parser]") {
-    // rec targets are only valid for CX/CZ feedback
+    // A record conditions a gate only through the gate's C-prefixed name.
     REQUIRE_THROWS_AS(parse("M 0\nH rec[-1]"), ParseError);
     REQUIRE_THROWS_AS(parse("M 0\nM rec[-1]"), ParseError);
-    REQUIRE_THROWS_AS(parse("M 0\nCY rec[-1] 1"), ParseError);
+    REQUIRE_THROWS_AS(parse("M 0\nSWAP rec[-1] 1"), ParseError);
 }
 
 TEST_CASE("Error: invalid feedback syntax", "[parser]") {

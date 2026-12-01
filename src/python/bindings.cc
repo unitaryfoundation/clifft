@@ -936,6 +936,11 @@ NB_MODULE(_clifft_core, m) {
         .value("CH", clifft::GateType::CH)
         .value("CCX", clifft::GateType::CCX)
         .value("CCZ", clifft::GateType::CCZ)
+        // Record-conditioned Pauli-product phase gates
+        .value("CSPP", clifft::GateType::CSPP)
+        .value("CSPP_DAG", clifft::GateType::CSPP_DAG)
+        // Computed record bit
+        .value("MPARITY", clifft::GateType::MPARITY)
         // Sentinel for unknown/unsupported gates
         .value("UNKNOWN", clifft::GateType::UNKNOWN);
 
@@ -1088,7 +1093,9 @@ NB_MODULE(_clifft_core, m) {
         .value("DETECTOR", clifft::OpType::DETECTOR)
         .value("OBSERVABLE", clifft::OpType::OBSERVABLE)
         .value("EXP_VAL", clifft::OpType::EXP_VAL)
-        .value("INSTRUMENT", clifft::OpType::INSTRUMENT);
+        .value("INSTRUMENT", clifft::OpType::INSTRUMENT)
+        .value("CONDITIONAL_CLIFFORD", clifft::OpType::CONDITIONAL_CLIFFORD)
+        .value("RECORD_PARITY", clifft::OpType::RECORD_PARITY);
 
     // Python view of a HeisenbergOp paired with the HirModule that owns its
     // mask data. Holds an nb::object ref to the module so the Python
@@ -1131,7 +1138,13 @@ NB_MODULE(_clifft_core, m) {
                         d["meas_record_idx"] = static_cast<uint32_t>(op.meas_record_idx());
                         break;
                     case clifft::OpType::CONDITIONAL_PAULI:
+                    case clifft::OpType::CONDITIONAL_CLIFFORD:
                         d["controlling_meas"] = static_cast<uint32_t>(op.controlling_meas());
+                        break;
+                    case clifft::OpType::RECORD_PARITY:
+                        d["meas_record_idx"] = static_cast<uint32_t>(op.meas_record_idx());
+                        d["parity_target_list_idx"] = op.parity_target_list_idx();
+                        d["is_inverted"] = op.is_inverted();
                         break;
                     case clifft::OpType::NOISE:
                         d["noise_site_idx"] = static_cast<uint32_t>(op.noise_site_idx());
@@ -1813,7 +1826,8 @@ NB_MODULE(_clifft_core, m) {
         "        uses the original plan for all outputs.\n"
         "    input_format: 'stim' (default) or 'qasm2'.\n"
         "    runtime_frame: False (default), True, or 'auto'. Plans signed T\n"
-        "        regions on a runtime Clifford frame; see clifft.compile().\n");
+        "        regions and conditioned gates on a runtime Clifford frame; see\n"
+        "        clifft.compile().\n");
 
     m.def(
         "sample",

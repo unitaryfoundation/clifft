@@ -359,11 +359,13 @@ bool operation_supports_final_state_queries(OpType type) {
             return true;
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:
         case OpType::INSTRUMENT:
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
+        case OpType::RECORD_PARITY:
         case OpType::NUM_OP_TYPES:
             return false;
     }
@@ -411,8 +413,10 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
             case OpType::EXP_VAL:
                 break;
             case OpType::CONDITIONAL_PAULI:
+            case OpType::CONDITIONAL_CLIFFORD:
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
+            case OpType::RECORD_PARITY:
                 break;
             case OpType::NUM_OP_TYPES:
                 throw std::invalid_argument("sampling planner does not support HIR operation " +
@@ -666,6 +670,11 @@ std::optional<double> quarter_turn(double alpha) {
 // later region that do not touch the frame's coordinates are reduced the same
 // way; the others are applied one at a time through the frame.
 //
+// A conditioned gate is a quarter turn that a record bit switches on, so it
+// becomes conditional Clifford actions directly. It starts a frame when none is
+// live and adds the dormant coordinate its Pauli has X support on, as a later
+// rotation does.
+//
 // A frame ends when the plan knows its state. Every frame measurement leaves a
 // stabilizer whose eigenvalue bit is the measurement's branch symbol, and it
 // holds until an action that anticommutes with it. Once such stabilizers fix
@@ -792,6 +801,76 @@ class FrameRegions {
             lines);
         active_width_ = after;
         plan_.peak_active_width = std::max(plan_.peak_active_width, active_width_);
+    }
+
+    // A conditioned gate: the quarter turn exp(-i pi/4 P) about the Pauli of
+    // a CONDITIONAL_CLIFFORD operation on the shots where its record bit is 1,
+    // called after begin_operation().
+    //
+    // Let U be the turn with its sign s, and split the record bit m and the
+    // sign into constants and symbol parities, m = c ^ m' and s = d ^ t. Where
+    // c is set, U^m = U (U^-1)^m', so U is applied to every shot and its
+    // inverse takes the condition m'. With A the turn in the fixed direction
+    // d, U is A on the shots with t = 0 and A^-1 on the others, so U^m' counts
+    // m' (1 - 2 t) = (m' ^ t) - t turns of A: the conditional Cliffords A on
+    // m' ^ t and A^-1 on t, and A on m' alone when the sign has no symbols.
+    void conditional_quarter_turn(size_t operation, AffineBool condition,
+                                  std::span<const uint32_t> lines) {
+        assert(pending_.empty());
+        const HeisenbergOp& op = hir_.ops[operation];
+        scratch_.load(hir_.mask_view(op));
+        ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
+        // An inert Z on a dormant coordinate would enter the sign and become
+        // a conditional Clifford of its own.
+        drop_inert_frame_terms(&resolved.body);
+        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
+                        (hir_.sign(op) != resolved.body.sign());
+        resolved.body.set_sign(false);
+        if (condition.constant()) {
+            apply_quarter_turn(resolved);
+            condition ^= true;
+            resolved.sign ^= true;
+        }
+        if (condition.terms().empty()) {
+            return;
+        }
+        if (!live_) {
+            frame_width_ = active_width_;
+        }
+        if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
+            coordinates_.promote_dormant(resolved.body, frame_width_, *pivot);
+            coordinates_changed_ = true;
+            resolved.body = Pauli(hir_.num_qubits);
+            resolved.body.set_pauli(frame_width_, true, false);
+            ++frame_width_;
+        }
+        FramePauli pauli = frame_projection(resolved.body);
+        if (pauli.is_identity()) {
+            // Only Z factors on dormant |0> coordinates: a phase.
+            if (!live_) {
+                frame_width_ = 0;
+            }
+            return;
+        }
+        disturb(resolved.body);
+        const CliffordRotation forward =
+            resolved.sign.constant() ? CliffordRotation::SQRT_DAG : CliffordRotation::SQRT;
+        const CliffordRotation backward =
+            resolved.sign.constant() ? CliffordRotation::SQRT : CliffordRotation::SQRT_DAG;
+        const auto emit_turn = [&](CliffordRotation rotation, AffineBool on) {
+            if (on.terms().empty()) {
+                return;
+            }
+            append_action(plan_,
+                          PlannedAction{active_width_, active_width_,
+                                        ApplyConditionalClifford{pauli, rotation, std::move(on)}},
+                          lines);
+            live_ = true;
+        };
+        const AffineBool sign_symbols =
+            AffineBool::from_canonical_terms(false, resolved.sign.terms());
+        emit_turn(forward, condition ^ sign_symbols);
+        emit_turn(backward, sign_symbols);
     }
 
     // A measurement after the frame is live. An X pivot outside the frame is
@@ -1061,6 +1140,26 @@ class FrameRegions {
         known_.intersect(axis.x(), axis.z());
     }
 
+    // Applies the quarter turn exp(-i pi/4 (-1)^s P) about a resolved Pauli,
+    // whose physical mask scratch_ holds, to every shot. The turn in the
+    // direction of the constant part of s is a basis change: the
+    // coefficients, the frame, and the dormant |0> coordinates keep their
+    // values in the rotated coordinates. The symbol parity of s reverses the
+    // turn, which is the Pauli P on those shots.
+    void apply_quarter_turn(const ResolvedPauli& resolved) {
+        disturb(resolved.body);
+        Pauli axis = resolved.body;
+        axis.set_sign(resolved.sign.constant());
+        Tableau turn(hir_.num_qubits);
+        turn.prepend_pauli_rotation(axis.view(), false);
+        coordinates_.change_basis(turn);
+        coordinates_changed_ = true;
+        if (!resolved.sign.terms().empty()) {
+            symbolic_frame_.apply(scratch_.x(), scratch_.z(),
+                                  AffineBool::from_canonical_terms(false, resolved.sign.terms()));
+        }
+    }
+
     // Records that the frame's state is an eigenstate of an unsigned
     // current-coordinate Pauli with the given eigenvalue bit.
     void learn(const Pauli& body, AffineBool eigenvalue) {
@@ -1097,10 +1196,14 @@ class FrameRegions {
     // rotation with X on that coordinate, and a region starting here would
     // turn it into a conditional Clifford on symbols that cannot matter, such
     // as the faults and outcomes of an earlier round that ended in resets.
-    // Removes those terms before a region reads its entry signs.
-    void drop_inert_frame_terms() {
+    // Removes those terms before a region reads its entry signs, or, given a
+    // current-coordinate Pauli, only where that Pauli has an X factor.
+    void drop_inert_frame_terms(const Pauli* touched = nullptr) {
         const Tableau& generators = coordinates_.current_to_initial();
         for (uint32_t q = live_ ? frame_width_ : active_width_; q < hir_.num_qubits; ++q) {
+            if (touched != nullptr && !touched->x().bit_get(q)) {
+                continue;
+            }
             const PauliStringView flip = generators.x_output(q);
             const AffineBool carried = symbolic_frame_.sign_for(flip.x(), flip.z());
             if (carried.constant() || !carried.terms().empty()) {
@@ -1652,6 +1755,35 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
                 dense.load(hir.mask_view(op));
                 apply_frame_pauli(dense.x(), dense.z(), require_record(controller, i));
+                break;
+            }
+            case OpType::CONDITIONAL_CLIFFORD: {
+                if (!regions) {
+                    const std::string_view unsupported =
+                        options.runtime_frame ? runtime_frame_unsupported_reason(hir) : "";
+                    throw std::invalid_argument(
+                        "a conditioned gate other than a Pauli needs a runtime Clifford frame" +
+                        (unsupported.empty() ? "; compile with runtime_frame=True or "
+                                               "runtime_frame=\"auto\""
+                                             : ", but " + std::string(unsupported)));
+                }
+                const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
+                regions->begin_operation(source_lines);
+                regions->conditional_quarter_turn(i, require_record(controller, i), source_lines);
+                break;
+            }
+            case OpType::RECORD_PARITY: {
+                const RecordSlot record{static_cast<uint32_t>(op.meas_record_idx())};
+                const uint32_t targets_index = op.parity_target_list_idx();
+                if (targets_index >= hir.parity_targets.size()) {
+                    throw std::invalid_argument("sampling planner parity record is out of range");
+                }
+                AffineBool value =
+                    record_parity(hir.parity_targets[targets_index], i) ^ op.is_inverted();
+                append_action(
+                    plan, PlannedAction{active_width, active_width, RecordClassical{value, record}},
+                    source_lines);
+                assign_record(record, std::move(value), i);
                 break;
             }
             case OpType::NOISE: {

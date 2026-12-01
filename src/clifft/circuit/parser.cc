@@ -1,5 +1,7 @@
 #include "clifft/circuit/parser.h"
 
+#include "clifft/tableau/quarter_turns.h"
+#include "clifft/tableau/tableau.h"
 #include "clifft/util/config.h"
 #include "clifft/util/numeric.h"
 
@@ -10,6 +12,7 @@
 #include <fast_float/fast_float.h>
 #include <fstream>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -56,6 +59,24 @@ constexpr GateType find_gate(std::string_view name) {
     return GateType::UNKNOWN;
 }
 
+// A name made of C and a Clifford gate name is that gate applied in the shots
+// where a measurement record is 1: CS is a conditioned S and CCZ a conditioned
+// CZ. Returns the Clifford gate, or UNKNOWN for any other name.
+constexpr GateType conditioned_clifford(std::string_view name) {
+    if (name.size() < 2 || name.front() != 'C') {
+        return GateType::UNKNOWN;
+    }
+    const GateType base = find_gate(name.substr(1));
+    return is_clifford(base) ? base : GateType::UNKNOWN;
+}
+
+bool is_rec_token(std::string_view token) {
+    if (token.starts_with('!')) {
+        token.remove_prefix(1);
+    }
+    return token.starts_with("rec[");
+}
+
 // Coordinate annotations to silently discard (no AST nodes emitted).
 bool is_discarded_annotation(std::string_view name) {
     return name == "QUBIT_COORDS" || name == "SHIFT_COORDS";
@@ -65,6 +86,13 @@ bool is_discarded_annotation(std::string_view name) {
                                                  std::string_view gate_name, uint32_t line_num) {
     throw ParseError("Target " + std::string(target) + " has invalid modifiers for gate type '" +
                          std::string(gate_name) + "'",
+                     line_num);
+}
+
+[[noreturn]] void throw_qubit_control(std::string_view gate_name, uint32_t line_num) {
+    throw ParseError("Gate " + std::string(gate_name) +
+                         " takes a measurement record as the first target of each group; a "
+                         "qubit control is not supported",
                      line_num);
 }
 
@@ -309,7 +337,18 @@ class Parser {
 
         // Look up gate type.
         GateType gate = find_gate(gate_name);
-        if (gate == GateType::UNKNOWN) {
+        // An alias such as CNOT conditions what its gate's own name does.
+        const GateType conditioned =
+            conditioned_clifford(gate == GateType::UNKNOWN ? gate_name : clifft::gate_name(gate));
+        if (gate == GateType::UNKNOWN && conditioned == GateType::UNKNOWN) {
+            if (const GateType base = find_gate(gate_name.substr(1));
+                gate_name.front() == 'C' && is_unitary(base) && !is_identity_noop(base)) {
+                throw ParseError("Gate " + std::string(gate_name) +
+                                     " would condition the non-Clifford gate " +
+                                     std::string(clifft::gate_name(base)) +
+                                     "; only Clifford gates can be conditioned",
+                                 line_num);
+            }
             throw ParseError("Unknown gate: " + std::string(gate_name), line_num);
         }
 
@@ -322,20 +361,16 @@ class Parser {
         previous_correlated_error_link_ =
             gate == GateType::CORRELATED_ERROR || gate == GateType::ELSE_CORRELATED_ERROR;
 
-        // CH/CCX/CCZ are lowered immediately, so the AST never contains their
-        // nodes; MXX/MYY/MZZ lower inside the pair-arity path below.
-        if (gate == GateType::CH) {
-            if (!args.empty()) {
-                throw ParseError("CH takes no arguments", line_num);
-            }
-            parse_ch_rewrite(rest, line_num, circuit);
-            return;
-        }
-        if (gate == GateType::CCX || gate == GateType::CCZ) {
+        // A name made of C and a Clifford gate is lowered here: a record in
+        // the control slot conditions the gate, and a qubit there selects CH,
+        // CCX, or CCZ, which are rewritten, so the AST never contains their
+        // nodes. CX, CY, and CZ on qubits alone are ordinary gates below.
+        if (conditioned != GateType::UNKNOWN &&
+            (!is_clifford(gate) || rest.find("rec[") != std::string_view::npos)) {
             if (!args.empty()) {
                 throw ParseError(std::string(gate_name) + " takes no arguments", line_num);
             }
-            parse_three_qubit_rewrite(gate_name, rest, line_num, circuit);
+            parse_conditioned_gate(gate_name, gate, conditioned, rest, line_num, circuit);
             return;
         }
 
@@ -443,7 +478,7 @@ class Parser {
                 throw ParseError(name + " probability must be finite and lie in [0, 1]", line_num);
             }
         }
-        if (is_noncomputational_herald(gate) && !args.empty()) {
+        if ((is_noncomputational_herald(gate) || gate == GateType::MPARITY) && !args.empty()) {
             throw ParseError(std::string(clifft::gate_name(gate)) +
                                  " takes no arguments; use READOUT_NOISE on its record bit",
                              line_num);
@@ -486,6 +521,9 @@ class Parser {
                 break;
             case GateType::DETECTOR:
                 parse_detector(rest, line_num, circuit);
+                break;
+            case GateType::MPARITY:
+                parse_mparity(rest, line_num, circuit);
                 break;
             case GateType::OBSERVABLE_INCLUDE:
                 parse_observable_include(rest, line_num, circuit, arg);
@@ -535,84 +573,183 @@ class Parser {
         append_rewrite_pair(GateType::CX, b, c, line_num, circuit);
     }
 
-    std::vector<Target> parse_plain_qubit_targets(std::string_view gate_name,
-                                                  std::string_view targets_str, uint32_t line_num,
-                                                  Circuit& circuit) {
-        std::vector<Target> targets;
-        std::string_view remaining = targets_str;
-
-        while (true) {
-            std::string_view token = next_token(remaining);
-            if (token.empty())
-                break;
-
-            if (targets.size() >= kMaxTargetsPerInstruction) {
-                throw ParseError(
-                    "Too many targets (limit: " + std::to_string(kMaxTargetsPerInstruction) + ")",
-                    line_num);
-            }
-
-            Target target = parse_target(token, line_num, circuit);
-            if (target.is_rec()) {
-                throw ParseError("Gate " + std::string(gate_name) + " does not accept rec targets",
-                                 line_num);
-            }
-            if (target.is_inverted()) {
-                throw_invalid_target_modifiers(token, gate_name, line_num);
-            }
-            targets.push_back(target);
-        }
-        return targets;
-    }
-
-    void parse_ch_rewrite(std::string_view targets_str, uint32_t line_num, Circuit& circuit) {
-        std::vector<Target> targets =
-            parse_plain_qubit_targets("CH", targets_str, line_num, circuit);
-
-        if (targets.empty() || targets.size() % 2 != 0) {
-            throw ParseError("Gate CH requires pairs of targets", line_num);
-        }
-
-        for (size_t i = 0; i < targets.size(); i += 2) {
-            uint32_t control = targets[i].value();
-            uint32_t target = targets[i + 1].value();
-            if (control == target) {
-                throw ParseError("Gate CH requires distinct qubit targets", line_num);
-            }
-
-            append_rewrite_single(GateType::R_Y, target, line_num, circuit, {0.25});
-            append_rewrite_pair(GateType::CX, control, target, line_num, circuit);
-            append_rewrite_single(GateType::R_Y, target, line_num, circuit, {-0.25});
-        }
-    }
-
-    void parse_three_qubit_rewrite(std::string_view gate_name, std::string_view targets_str,
-                                   uint32_t line_num, Circuit& circuit) {
-        std::vector<Target> targets =
-            parse_plain_qubit_targets(gate_name, targets_str, line_num, circuit);
-
-        if (targets.empty() || targets.size() % 3 != 0) {
-            throw ParseError("Gate " + std::string(gate_name) + " requires triples of targets",
-                             line_num);
-        }
-
-        for (size_t i = 0; i < targets.size(); i += 3) {
-            uint32_t a = targets[i].value();
-            uint32_t b = targets[i + 1].value();
-            uint32_t c = targets[i + 2].value();
-            if (a == b || a == c || b == c) {
+    // Appends one group of a gate whose control is a qubit: CX, CY, and CZ as
+    // themselves, CH, CCX, and CCZ through their rewrites.
+    void append_qubit_controlled(std::string_view gate_name, GateType gate,
+                                 std::span<const uint32_t> qubits, uint32_t line_num,
+                                 Circuit& circuit) {
+        for (size_t i = 0; i < qubits.size(); ++i) {
+            if (std::find(qubits.begin(), qubits.begin() + i, qubits[i]) != qubits.begin() + i) {
                 throw ParseError(
                     "Gate " + std::string(gate_name) + " requires distinct qubit targets",
                     line_num);
             }
+        }
+        switch (gate) {
+            case GateType::CX:
+            case GateType::CY:
+            case GateType::CZ:
+                append_rewrite_pair(gate, qubits[0], qubits[1], line_num, circuit);
+                break;
+            case GateType::CH:
+                append_rewrite_single(GateType::R_Y, qubits[1], line_num, circuit, {0.25});
+                append_rewrite_pair(GateType::CX, qubits[0], qubits[1], line_num, circuit);
+                append_rewrite_single(GateType::R_Y, qubits[1], line_num, circuit, {-0.25});
+                break;
+            case GateType::CCX:
+                append_rewrite_single(GateType::H, qubits[2], line_num, circuit);
+                append_ccz_decomposition(qubits[0], qubits[1], qubits[2], line_num, circuit);
+                append_rewrite_single(GateType::H, qubits[2], line_num, circuit);
+                break;
+            case GateType::CCZ:
+                append_ccz_decomposition(qubits[0], qubits[1], qubits[2], line_num, circuit);
+                break;
+            default:
+                throw_qubit_control(gate_name, line_num);
+        }
+    }
 
-            if (gate_name == "CCX") {
-                append_rewrite_single(GateType::H, c, line_num, circuit);
+    // Appends the Clifford gate `base` on `qubits` under a record control. A
+    // classical condition cannot enter a tableau, so the gate becomes its
+    // quarter turns and Pauli, each under the control: CSPP and CSPP_DAG
+    // nodes, then Pauli feedback. A gate under an inverted control is the gate
+    // itself followed by its inverse under the plain control.
+    void append_conditioned_clifford(GateType base, Target control,
+                                     std::span<const uint32_t> qubits, uint32_t line_num,
+                                     Circuit& circuit) {
+        if (control.is_inverted()) {
+            std::vector<Target> targets;
+            for (uint32_t qubit : qubits) {
+                targets.push_back(Target::qubit(qubit));
             }
-            append_ccz_decomposition(a, b, c, line_num, circuit);
-            if (gate_name == "CCX") {
-                append_rewrite_single(GateType::H, c, line_num, circuit);
+            AstNode node{base, std::move(targets), {}, line_num};
+            update_circuit_stats(node, circuit);
+            circuit.nodes.push_back(std::move(node));
+            base = Tableau::inverse_named_gate(base);
+            control = Target::rec(control.value());
+        }
+        const QuarterTurnDecomposition& decomposition = quarter_turn_decomposition(base);
+        const auto pauli_flag = [](LocalPauli pauli, size_t i) {
+            const bool x = ((pauli.x >> i) & 1) != 0;
+            const bool z = ((pauli.z >> i) & 1) != 0;
+            return x && z ? Target::kPauliY : x ? Target::kPauliX : z ? Target::kPauliZ : 0;
+        };
+        for (const QuarterTurn& turn : decomposition.turns) {
+            AstNode node{
+                turn.dagger ? GateType::CSPP_DAG : GateType::CSPP, {control}, {}, line_num};
+            for (size_t i = 0; i < qubits.size(); ++i) {
+                if (const uint32_t flag = pauli_flag(turn.axis, i); flag != 0) {
+                    node.targets.push_back(Target::pauli(qubits[i], flag));
+                }
             }
+            update_circuit_stats(node, circuit);
+            circuit.nodes.push_back(std::move(node));
+        }
+        for (size_t i = 0; i < qubits.size(); ++i) {
+            const uint32_t flag = pauli_flag(decomposition.pauli, i);
+            if (flag == 0) {
+                continue;
+            }
+            const GateType feedback = flag == Target::kPauliX   ? GateType::CX
+                                      : flag == Target::kPauliY ? GateType::CY
+                                                                : GateType::CZ;
+            AstNode node{feedback, {control, Target::qubit(qubits[i])}, {}, line_num};
+            update_circuit_stats(node, circuit);
+            circuit.nodes.push_back(std::move(node));
+        }
+    }
+
+    // Parses an instruction named C plus the Clifford gate `base`. Its targets
+    // come in groups of a control followed by the targets of `base`. A record
+    // control conditions `base`. A qubit control is accepted for the gates
+    // that have one (`gate`), which keep their meaning.
+    void parse_conditioned_gate(std::string_view gate_name, GateType gate, GateType base,
+                                std::string_view targets_str, uint32_t line_num, Circuit& circuit) {
+        const std::string name{gate_name};
+        std::vector<std::string_view> tokens;
+        while (true) {
+            const std::string_view token = next_token(targets_str);
+            if (token.empty()) {
+                break;
+            }
+            if (tokens.size() >= kMaxTargetsPerInstruction) {
+                throw ParseError(
+                    "Too many targets (limit: " + std::to_string(kMaxTargetsPerInstruction) + ")",
+                    line_num);
+            }
+            tokens.push_back(token);
+        }
+        const bool product = gate_arity(base) == GateArity::MULTI;
+        const size_t group = product || gate_arity(base) == GateArity::SINGLE ? 2 : 3;
+        if (tokens.empty() || tokens.size() % group != 0) {
+            throw ParseError(
+                "Gate " + name + " requires " + (group == 2 ? "pairs" : "triples") + " of targets",
+                line_num);
+        }
+
+        for (size_t begin = 0; begin < tokens.size(); begin += group) {
+            if (product) {
+                if (!is_rec_token(tokens[begin])) {
+                    throw_qubit_control(name, line_num);
+                }
+                const Target control = parse_target(tokens[begin], line_num, circuit);
+                const GateType phase = base == GateType::SPP ? GateType::CSPP : GateType::CSPP_DAG;
+                std::vector<Target> paulis =
+                    parse_pauli_product(tokens[begin + 1], phase, line_num, circuit);
+                // Under an inverted control: the phase gate itself, then its
+                // inverse under the plain control.
+                GateType conditioned = phase;
+                if (control.is_inverted()) {
+                    circuit.nodes.push_back({base, paulis, {}, line_num});
+                    conditioned = phase == GateType::CSPP ? GateType::CSPP_DAG : GateType::CSPP;
+                }
+                AstNode node{conditioned, {Target::rec(control.value())}, {}, line_num};
+                node.targets.insert(node.targets.end(), paulis.begin(), paulis.end());
+                circuit.nodes.push_back(std::move(node));
+                continue;
+            }
+
+            std::vector<Target> targets;
+            for (size_t i = begin; i < begin + group; ++i) {
+                targets.push_back(parse_target(tokens[i], line_num, circuit));
+            }
+            // CZ is symmetric, so its record may come second. Two records
+            // contribute only an unobservable branch phase.
+            if (gate == GateType::CZ && targets[1].is_rec()) {
+                if (targets[0].is_rec()) {
+                    if (targets[0].value() == targets[1].value()) {
+                        throw ParseError("Gate CZ requires distinct record targets", line_num);
+                    }
+                    continue;
+                }
+                std::swap(targets[0], targets[1]);
+                std::swap(tokens[begin], tokens[begin + 1]);
+            }
+            std::vector<uint32_t> qubits;
+            for (size_t i = 1; i < targets.size(); ++i) {
+                if (targets[i].is_rec()) {
+                    throw ParseError("Gate " + name +
+                                         " takes one measurement record, as the first target of "
+                                         "each group",
+                                     line_num);
+                }
+                if (targets[i].is_inverted()) {
+                    throw_invalid_target_modifiers(tokens[begin + i], name, line_num);
+                }
+                qubits.push_back(targets[i].value());
+            }
+            if (!targets[0].is_rec()) {
+                if (targets[0].is_inverted()) {
+                    throw_invalid_target_modifiers(tokens[begin], name, line_num);
+                }
+                qubits.insert(qubits.begin(), targets[0].value());
+                append_qubit_controlled(name, gate, qubits, line_num, circuit);
+                continue;
+            }
+            if (qubits.size() == 2 && qubits[0] == qubits[1]) {
+                throw ParseError("Gate " + name + " requires distinct qubit targets", line_num);
+            }
+            append_conditioned_clifford(base, targets[0], qubits, line_num, circuit);
         }
     }
 
@@ -785,10 +922,9 @@ class Parser {
             }
 
             const bool inverted = token.front() == '!';
-            const bool is_rec_token =
-                token.starts_with("rec[") || (inverted && token.substr(1).starts_with("rec["));
+            const bool is_rec = is_rec_token(token);
 
-            if (gate == GateType::READOUT_NOISE && !is_rec_token) {
+            if (gate == GateType::READOUT_NOISE && !is_rec) {
                 throw ParseError("READOUT_NOISE targets must be rec references", line_num);
             }
             if (gate == GateType::READOUT_NOISE && inverted) {
@@ -801,13 +937,9 @@ class Parser {
                 throw_invalid_target_modifiers(token, clifft::gate_name(gate), line_num);
             }
 
-            // Validate rec targets are only used for CX/CZ feedback forms
-            // and READOUT_NOISE record flips.
-            if (is_rec_token && gate != GateType::CX && gate != GateType::CZ &&
-                gate != GateType::READOUT_NOISE) {
+            if (is_rec && gate != GateType::READOUT_NOISE) {
                 throw ParseError(
-                    "rec targets are only supported as feedback controls for CX/CZ gates "
-                    "and as READOUT_NOISE targets",
+                    "Gate " + std::string(gate_name(gate)) + " does not accept rec targets",
                     line_num);
             }
             Target target = parse_target(token, line_num, circuit);
@@ -881,8 +1013,7 @@ class Parser {
                 // Check before parity measurements desugar into Pauli products.
                 if (is_unitary(gate) || is_noise_gate(gate) || is_physical_measurement(gate)) {
                     for (size_t i = 0; i < targets.size(); i += 2) {
-                        if (!targets[i].is_rec() && !targets[i + 1].is_rec() &&
-                            targets[i].value() == targets[i + 1].value()) {
+                        if (targets[i].value() == targets[i + 1].value()) {
                             throw ParseError("Gate " + std::string(gate_name(gate)) +
                                                  " requires distinct qubit targets",
                                              line_num);
@@ -931,21 +1062,6 @@ class Parser {
                 for (size_t i = 0; i < targets.size(); i += 2) {
                     Target t0 = targets[i];
                     Target t1 = targets[i + 1];
-
-                    // CZ is symmetric, so put its classical control first for tracing.
-                    // Two classical operands contribute only an unobservable branch phase.
-                    if (gate == GateType::CZ && t1.is_rec()) {
-                        if (t0.is_rec()) {
-                            if (t0.value() == t1.value()) {
-                                throw ParseError("Gate CZ requires distinct record targets",
-                                                 line_num);
-                            }
-                            continue;
-                        }
-                        std::swap(t0, t1);
-                    } else if (gate == GateType::CX && t1.is_rec()) {
-                        throw ParseError("Feedback syntax requires: CX rec[-k] qubit", line_num);
-                    }
 
                     if (is_noncomputational_interaction(gate) &&
                         (t0.has_pauli() || t1.has_pauli() || t0.value() == t1.value())) {
@@ -1080,7 +1196,8 @@ class Parser {
                 const bool supports_inversion =
                     is_physical_measurement(gate) || gate == GateType::SPP ||
                     gate == GateType::SPP_DAG || gate == GateType::TPP ||
-                    gate == GateType::TPP_DAG || gate == GateType::R_PAULI;
+                    gate == GateType::TPP_DAG || gate == GateType::R_PAULI ||
+                    is_conditioned_phase_gate(gate);
                 if (!supports_inversion) {
                     throw_invalid_target_modifiers(target_token_at(product_str, pos), gate_name,
                                                    line_num);
@@ -1376,6 +1493,32 @@ class Parser {
         auto pauli_targets = parse_pauli_product(product_str, GateType::R_PAULI, line_num, circuit);
 
         circuit.nodes.push_back({GateType::R_PAULI, std::move(pauli_targets), args, line_num});
+    }
+
+    // Parse MPARITY: the parity of its rec[-k] targets becomes one new record.
+    // A `!` on a target inverts that bit.
+    void parse_mparity(std::string_view targets_str, uint32_t line_num, Circuit& circuit) {
+        std::vector<Target> targets;
+        while (true) {
+            const std::string_view token = next_token(targets_str);
+            if (token.empty()) {
+                break;
+            }
+            if (targets.size() >= kMaxTargetsPerInstruction) {
+                throw ParseError("Too many MPARITY targets (limit: " +
+                                     std::to_string(kMaxTargetsPerInstruction) + ")",
+                                 line_num);
+            }
+            if (!is_rec_token(token)) {
+                throw ParseError("MPARITY targets must be rec[-k] references", line_num);
+            }
+            targets.push_back(parse_target(token, line_num, circuit));
+        }
+        if (targets.empty()) {
+            throw ParseError("Gate MPARITY requires targets", line_num);
+        }
+        circuit.nodes.push_back({GateType::MPARITY, std::move(targets), {}, line_num});
+        circuit.num_measurements++;
     }
 
     // Parse DETECTOR with rec[-k] targets.

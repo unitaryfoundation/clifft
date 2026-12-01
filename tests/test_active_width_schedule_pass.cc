@@ -88,7 +88,11 @@ bool ops_equal(const HirModule& a, const HeisenbergOp& op_a, const HirModule& b,
         case OpType::MEASURE:
             return op_a.meas_record_idx() == op_b.meas_record_idx();
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
             return op_a.controlling_meas() == op_b.controlling_meas();
+        case OpType::RECORD_PARITY:
+            return op_a.meas_record_idx() == op_b.meas_record_idx() &&
+                   op_a.parity_target_list_idx() == op_b.parity_target_list_idx();
         case OpType::NOISE:
             return op_a.noise_site_idx() == op_b.noise_site_idx();
         case OpType::READOUT_NOISE:

@@ -52,6 +52,10 @@ std::string op_type_to_str(OpType type) {
             return "EXP_VAL";
         case OpType::INSTRUMENT:
             return "INSTRUMENT";
+        case OpType::CONDITIONAL_CLIFFORD:
+            return "CONDITIONAL_CLIFFORD";
+        case OpType::RECORD_PARITY:
+            return "RECORD_PARITY";
         default:
             return "UNKNOWN";
     }
@@ -96,6 +100,15 @@ std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> m
         case OpType::INSTRUMENT:
             ss << "INSTRUMENT " << format_pauli_mask(*mask)
                << " site=" << static_cast<uint32_t>(op.instrument_site_idx());
+            break;
+        case OpType::CONDITIONAL_CLIFFORD:
+            ss << "IF rec[" << static_cast<uint32_t>(op.controlling_meas()) << "] THEN SPP "
+               << format_pauli_mask(*mask);
+            break;
+        case OpType::RECORD_PARITY:
+            ss << "RECORD_PARITY target_list=" << op.parity_target_list_idx()
+               << (op.is_inverted() ? " (inverted)" : "") << " -> rec["
+               << static_cast<uint32_t>(op.meas_record_idx()) << "]";
             break;
         case OpType::NUM_OP_TYPES:
             break;

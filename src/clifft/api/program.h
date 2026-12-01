@@ -40,7 +40,9 @@ class Program {
     // sampling distribution, and from original_hir otherwise. When the plan
     // carries a frame it becomes the original plan: always for true, and for
     // the automatic choice when the ordinary plan is unavailable or enough
-    // wider.
+    // wider. A circuit with a conditioned gate other than a Pauli has no
+    // ordinary plan: it takes the frame plan under either setting, and
+    // runtime_frame false throws std::invalid_argument.
     [[nodiscard]] static Program compile(const Circuit& source, const HirModule& original_hir,
                                          std::optional<bool> reconstruction = std::nullopt,
                                          bool passes_preserve_sampling = true,
