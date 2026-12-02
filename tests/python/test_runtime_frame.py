@@ -256,7 +256,13 @@ def test_calibration_tunes_the_shared_capacity_of_a_frame_plan() -> None:
     assert report.sharing is True
     assert result.execution.executor == "shared"
     repeated = clifft.sample_survivors(
-        frame, 4096, seed=5, sharing=True, batch_size=report.batch_size
+        frame,
+        4096,
+        seed=5,
+        sharing=True,
+        batch_size=report.batch_size,
+        group_by_noise=report.group_by_noise,
+        noise_preparation=report.noise_preparation,
     )
     assert result.passed_shots == repeated.passed_shots
 
@@ -543,11 +549,14 @@ def test_shared_survivor_sampling_follows_the_ordinary_plan(
     if controls.get("keep_records"):
         assert actual.measurements.shape == (actual.passed_shots, 8 + active_qubits)
         assert not actual.detectors.any()
-    # A seeded call repeats at the capacity it reports.
+    # A seeded call repeats with the settings it reports.
     replayed = {
         name: value
         for name, value in controls.items()
         if name not in ("batch_size", "tuning_budget_seconds")
+    } | {
+        "group_by_noise": actual.execution.group_by_noise,
+        "noise_preparation": actual.execution.noise_preparation,
     }
     again = clifft.sample_survivors(
         frame, shots, seed=52, sharing=True, batch_size=actual.execution.batch_size, **replayed

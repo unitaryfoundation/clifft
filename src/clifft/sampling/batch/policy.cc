@@ -200,6 +200,8 @@ BatchExecutionPolicy resolve_batch_execution_policy(
         }
         return {};
     }
+    // A packed batch without a supplied preparation propagates noise densely.
+    const BatchNoiseMode noise_mode = noise ? noise->mode() : BatchNoiseMode::Dense;
     if (requested_batch_size.has_value()) {
         const uint32_t capacity =
             std::max(uint32_t{1}, std::min({*requested_batch_size, shots, kMaxExplicitBatchShots}));
@@ -210,7 +212,8 @@ BatchExecutionPolicy resolve_batch_execution_policy(
                 "batch_size");
         }
         return {.lane_capacity = capacity,
-                .worker_count = batch_worker_count(shots, shot_workers, capacity)};
+                .worker_count = batch_worker_count(shots, shot_workers, capacity),
+                .noise_mode = capacity > 1 ? std::optional(noise_mode) : std::nullopt};
     }
     if (!automatic_batch_eligible(plan, shots, intra_shot_workers, output_mode)) {
         return {};
@@ -249,7 +252,8 @@ BatchExecutionPolicy resolve_batch_execution_policy(
                 1, kDefaultBatchTotalWorkerBudget / std::max<uint64_t>(1, worker_bytes));
             return {.lane_capacity = capacity,
                     .worker_count = static_cast<uint32_t>(
-                        std::min<uint64_t>(requested_workers, memory_workers))};
+                        std::min<uint64_t>(requested_workers, memory_workers)),
+                    .noise_mode = noise_mode};
         }
         capacity = std::bit_floor(capacity - 1);
     }

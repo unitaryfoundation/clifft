@@ -496,6 +496,7 @@ Result sample_configured(const ExecutablePlan& plan, uint32_t shots, std::option
         tuning->baseline_batch_size = policy.lane_capacity;
         tuning->shot_workers = policy.worker_count;
         tuning->intra_shot_workers = layout.intra_shot_workers;
+        tuning->noise_preparation = policy.noise_mode;
         if (shots == 0) {
             tuning->stop_reason = "zero_shots";
         } else if (*tuning_budget_seconds == 0) {

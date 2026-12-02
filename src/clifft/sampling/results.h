@@ -31,6 +31,8 @@ struct BatchTuningTrial {
     bool sharing = false;
     uint32_t batch_size = 1;
     uint32_t shot_workers = 1;
+    std::optional<BatchNoiseMode> noise_preparation;
+    bool group_by_noise = false;
     uint64_t warmup_shots = 0;
     uint64_t shots = 0;
     double setup_seconds = 0;
@@ -53,6 +55,8 @@ struct BatchTuningReport {
     uint32_t baseline_batch_size = 1;
     uint32_t shot_workers = 1;
     uint32_t intra_shot_workers = 1;
+    std::optional<BatchNoiseMode> noise_preparation;
+    bool group_by_noise = false;
     uint64_t trial_shots = 0;
     double elapsed_seconds = 0;
     bool sufficient_measurements = false;
