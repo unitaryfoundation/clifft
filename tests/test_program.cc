@@ -333,6 +333,48 @@ TEST_CASE("Frame selection keeps an ordinary plan beside a T region left unreduc
     REQUIRE(program.runtime_frame_fallback_reason().find(limit) != std::string::npos);
 }
 
+TEST_CASE("The reference shot keeps the frame planner's error beside the ordinary one",
+          "[reconstruction]") {
+    // A T gate on each of 640 |+> qubits needs an active qubit apiece in an
+    // ordinary plan. Two more about the product of every Z couple each pair of
+    // axes, more pairs than the reducer's term limit, so the frame plan fails
+    // as well, and its error is the one that names a limit.
+    constexpr uint32_t kQubits = 640;
+    std::string text;
+    std::string chain;
+    std::string unchain;
+    std::string product;
+    for (uint32_t q = 0; q < kQubits; ++q) {
+        const std::string name = std::to_string(q);
+        text += "H " + name + "\nT " + name + "\n";
+        product += (q == 0 ? "X" : "*X") + name;
+        if (q + 1 < kQubits) {
+            const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
+            chain += step;
+            unchain = step + unchain;
+        }
+    }
+    const std::string last = std::to_string(kQubits - 1);
+    text += chain + "T " + last + "\nT " + last + "\n" + unchain;
+    text += "MPP " + product + "\nDETECTOR rec[-1]\n";
+    const HirModule hir = trace(parse(text));
+    const std::string limit = std::to_string(phase_detail::WideBudget().max_terms);
+    const auto error_of = [&](bool runtime_frame) {
+        try {
+            (void)compute_reference_syndrome(hir, nullptr, {}, runtime_frame);
+        } catch (const std::overflow_error& overflow) {
+            return std::string(overflow.what());
+        }
+        return std::string();
+    };
+    const std::string ordinary = error_of(false);
+    REQUIRE_FALSE(ordinary.empty());
+    REQUIRE(ordinary.find(limit) == std::string::npos);
+    const std::string with_frame = error_of(true);
+    REQUIRE(with_frame.starts_with(ordinary));
+    REQUIRE(with_frame.find(limit) != std::string::npos);
+}
+
 TEST_CASE("Automatic frame selection takes a reconstruction below its width floor",
           "[reconstruction]") {
     // Bell pairs with a signed T pair each. A second T layer on eight of them

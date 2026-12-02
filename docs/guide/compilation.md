@@ -296,14 +296,13 @@ Things to know when choosing it:
   $|0\rangle$.
   T gates on qubits that remain in the frame execute one at a time without
   that reduction.
-- A T region is reduced as a whole over the independent axes of its
-  rotations. A transversal layer on encoded blocks has about one axis for
-  every data qubit that the blocks' stabilizers leave independent, a few
-  hundred for a factory on a few thousand qubits, and planning time grows
-  with that count. A region with more than 2,048 independent axes is not
-  reduced. Unreduced it needs an active qubit for every independent axis,
-  which no dense state fits, so the `OverflowError` names the limit, or
-  `program.runtime_frame_fallback_reason` does where another plan is kept.
+- Frame reduction handles T regions with up to 2,048 independent rotation axes
+  (about one per data qubit that the stabilizers of the encoded blocks leave
+  independent—a few hundred for a factory on a few thousand qubits), and
+  planning time grows with that count. Larger regions are not reduced, so
+  compilation either keeps an ordinary plan (reporting the limit in
+  `program.runtime_frame_fallback_reason`) or raises `OverflowError` naming
+  the limit.
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the
