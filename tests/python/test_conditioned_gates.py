@@ -1,10 +1,10 @@
-"""Conditioned Clifford gates, parity records, and classical control tables.
+"""Conditioned unitary gates, parity records, and classical control tables.
 
-A gate named C plus a Clifford gate name applies that gate in the shots where a
+A gate named C plus a unitary gate name applies that gate in the shots where a
 measurement record is 1, MPARITY appends the parity of earlier records, and
 CONTROL_TABLE with MCONTROL appends bits looked up from an integer table.
 Qiskit Aer checks each gate through deferred measurement: the measured controls
-stay qubits and classical lookups or conditioned Cliffords become controlled
+stay qubits and classical lookups or conditioned gates become controlled
 unitaries.
 """
 
@@ -81,6 +81,23 @@ def test_stim_rejects_each_conditioned_gate(gate: str) -> None:
     [
         "M 0\nCSPP rec[-1] Z1*Z2",
         "M 0\nCSPP_DAG rec[-1] X1",
+        "M 0\nCT rec[-1] 1",
+        "M 0\nCT !rec[-1] 1",
+        "M 0\nCT_DAG rec[-1] 1",
+        "M 0\nCTPP rec[-1] X1*!Y2",
+        "M 0\nCTPP_DAG !rec[-1] Z1*X2",
+        "M 0\nCR_X(0.3) rec[-1] 1",
+        "M 0\nCR_Y(-0.2) !rec[-1] 1",
+        "M 0\nCR_Z(0.25) rec[-1] 1",
+        "M 0\nCU3(0.1, 0.2, 0.3) rec[-1] 1",
+        "M 0\nCU(0.1, 0.2, 0.3) !rec[-1] 1",
+        "M 0\nCR_XX(0.3) rec[-1] 1 2",
+        "M 0\nCR_YY(0.3) rec[-1] 1 2",
+        "M 0\nCR_ZZ(0.3) rec[-1] 1 2",
+        "M 0\nCR_PAULI(0.3) rec[-1] X1*Z2",
+        "M 0\nCCH rec[-1] 1 2",
+        "M 0\nCCCX rec[-1] 1 2 3",
+        "M 0\nCCCZ !rec[-1] 1 2 3",
         "M 0 1\nMPARITY rec[-1] rec[-2]",
         "M 0\nMPARITY !rec[-1]",
         "CONTROL_TABLE[lut](0, 1)",
@@ -234,6 +251,158 @@ def test_a_conditioned_phase_product_matches_qiskit(dagger: bool) -> None:
     circuit.append(_controlled(matrix), [0, 1, 2])
     circuit = circuit.compose(stim_to_qiskit_noiseless(after))
     _assert_program_follows(program, *_expected_records(circuit, [0, 1, 2]))
+
+
+def _pauli_product_matrix(
+    num_qubits: int, terms: list[tuple[str, int]], sign: int = 1
+) -> np.ndarray:
+    paulis = {
+        "I": np.eye(2, dtype=complex),
+        "X": np.array([[0, 1], [1, 0]], dtype=complex),
+        "Y": np.array([[0, -1j], [1j, 0]], dtype=complex),
+        "Z": np.array([[1, 0], [0, -1]], dtype=complex),
+    }
+    factors = ["I"] * num_qubits
+    for axis, qubit in terms:
+        factors[qubit] = axis
+    # Little-endian tensor product: qubit 0 is the least-significant bit.
+    op = np.array([[complex(sign)]], dtype=complex)
+    for axis in reversed(factors):
+        op = np.kron(op, paulis[axis])
+    return op
+
+
+def _pauli_rotation_matrix(
+    num_qubits: int, terms: list[tuple[str, int]], half_turns: float, sign: int = 1
+) -> np.ndarray:
+    half_angle = 0.5 * np.pi * half_turns
+    op = _pauli_product_matrix(num_qubits, terms, sign=sign)
+    return np.asarray(
+        np.cos(half_angle) * np.eye(1 << num_qubits, dtype=complex) - 1j * np.sin(half_angle) * op,
+        dtype=complex,
+    )
+
+
+def _noiseless_unitary(stim_line: str) -> np.ndarray:
+    from qiskit.quantum_info import Operator
+
+    return np.asarray(Operator(stim_to_qiskit_noiseless(stim_line)).data, dtype=complex)
+
+
+NON_CLIFFORD_CASES: dict[str, tuple[str, list[int], np.ndarray]] = {
+    "CT": ("CT {ctrl} 1", [1], _noiseless_unitary("T 0")),
+    "CT_DAG": ("CT_DAG {ctrl} 1", [1], _noiseless_unitary("T_DAG 0")),
+    "CTPP": (
+        "CTPP {ctrl} X1*!Y2",
+        [1, 2],
+        _pauli_rotation_matrix(2, [("X", 0), ("Y", 1)], 0.25, -1),
+    ),
+    "CTPP_DAG": (
+        "CTPP_DAG {ctrl} Z1*X2",
+        [1, 2],
+        _pauli_rotation_matrix(2, [("Z", 0), ("X", 1)], -0.25),
+    ),
+    "CR_X": ("CR_X(0.37) {ctrl} 1", [1], _noiseless_unitary("R_X(0.37) 0")),
+    "CR_Y": ("CR_Y(-0.41) {ctrl} 2", [2], _noiseless_unitary("R_Y(-0.41) 0")),
+    "CR_Z": ("CR_Z(0.29) {ctrl} 1", [1], _noiseless_unitary("R_Z(0.29) 0")),
+    "CR_Z_clifford": ("CR_Z(0.5) {ctrl} 1", [1], _noiseless_unitary("R_Z(0.5) 0")),
+    "CU3": (
+        "CU3(0.31, -0.23, 0.47) {ctrl} 1",
+        [1],
+        _noiseless_unitary("U3(0.31, -0.23, 0.47) 0"),
+    ),
+    "CU": ("CU(0.19, 0.43, -0.17) {ctrl} 2", [2], _noiseless_unitary("U(0.19, 0.43, -0.17) 0")),
+    "CR_XX": ("CR_XX(0.33) {ctrl} 1 2", [1, 2], _noiseless_unitary("R_XX(0.33) 0 1")),
+    "CR_YY": ("CR_YY(-0.27) {ctrl} 1 2", [1, 2], _noiseless_unitary("R_YY(-0.27) 0 1")),
+    "CR_ZZ": ("CR_ZZ(0.43) {ctrl} 1 2", [1, 2], _noiseless_unitary("R_ZZ(0.43) 0 1")),
+    "CR_PAULI": (
+        "CR_PAULI(0.21) {ctrl} X1*!Z2",
+        [1, 2],
+        _pauli_rotation_matrix(2, [("X", 0), ("Z", 1)], 0.21, -1),
+    ),
+    "CCH": ("CCH {ctrl} 1 2", [1, 2], _noiseless_unitary("CH 0 1")),
+}
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("inverted", [False, True], ids=["plain", "inverted"])
+@pytest.mark.parametrize("case_name", sorted(NON_CLIFFORD_CASES))
+def test_a_conditioned_non_clifford_gate_matches_qiskit(
+    case_name: str, inverted: bool, preparation: str
+) -> None:
+    before, after = PREPARATIONS[preparation]
+    template, targets, matrix = NON_CLIFFORD_CASES[case_name]
+    control = "!rec[-1]" if inverted else "rec[-1]"
+    text = f"{before}\nM 0\n{template.format(ctrl=control)}\n{after}\nM 1 2"
+    program = clifft.compile(text, runtime_frame="auto")
+
+    circuit = stim_to_qiskit_noiseless(before)
+    circuit.append(_controlled(matrix, 0 if inverted else 1), [0, *targets])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 1, 2]))
+
+
+@pytest.mark.parametrize("inverted", [False, True], ids=["plain", "inverted"])
+@pytest.mark.parametrize("gate", ["CCX", "CCZ"])
+def test_conditioned_three_qubit_rewrite_gates_match_qiskit(gate: str, inverted: bool) -> None:
+    before = "H 0 1 2 3\nCX 0 2\nT 1\nS 3\nH 3"
+    after = "H 1 2 3\nS 2\nH 2"
+    control = "!rec[-1]" if inverted else "rec[-1]"
+    text = f"{before}\nM 0\nC{gate} {control} 1 2 3\n{after}\nM 1 2 3"
+    program = clifft.compile(text, runtime_frame="auto")
+
+    circuit = stim_to_qiskit_noiseless(before)
+    circuit.append(
+        _controlled(_noiseless_unitary(f"{gate} 0 1 2"), 0 if inverted else 1), [0, 1, 2, 3]
+    )
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 1, 2, 3]))
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("case_name", ["CT", "CTPP", "CR_Z", "CR_PAULI", "CU3", "CCH"])
+def test_a_non_clifford_gate_conditioned_on_a_parity_matches_qiskit(
+    case_name: str, preparation: str
+) -> None:
+    before, after = PREPARATIONS[preparation]
+    before += "\nH 3\nCX 3 1"
+    template, targets, matrix = NON_CLIFFORD_CASES[case_name]
+    text = (
+        f"{before}\nM 0 3\nMPARITY rec[-2] !rec[-1]\n"
+        f"{template.format(ctrl='rec[-1]')}\n{after}\nM 1 2"
+    )
+    program = clifft.compile(text, runtime_frame="auto")
+
+    circuit = stim_to_qiskit_noiseless(before + "\nCX 0 4 3 4\nX 4")
+    circuit.append(_controlled(matrix), [4, *targets])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 3, 4, 1, 2]))
+
+
+@pytest.mark.parametrize("preparation", PREPARATIONS)
+@pytest.mark.parametrize("case_name", ["CT", "CTPP_DAG", "CR_Z", "CR_XX", "CU3", "CCH"])
+def test_a_non_clifford_gate_conditioned_on_a_control_table_matches_qiskit(
+    case_name: str, preparation: str
+) -> None:
+    entries = [0, 2, 3, 1]
+    before, after = PREPARATIONS[preparation]
+    before += "\nH 3\nCX 3 1"
+    template, targets, matrix = NON_CLIFFORD_CASES[case_name]
+    text = (
+        f"CONTROL_TABLE[decode]({', '.join(map(str, entries))})\n"
+        f"{before}\nM 0 3\nMCONTROL[decode](2) rec[-2] !rec[-1]\n"
+        f"{template.format(ctrl='rec[-2]')}\n"
+        f"CT_DAG !rec[-1] 2\n{after}\nM 1 2"
+    )
+    program = clifft.compile(text, runtime_frame="auto")
+
+    # Z 5 is a phase no-op on |0> that sizes the circuit to six qubits (0..5).
+    circuit = stim_to_qiskit_noiseless(f"{before}\nZ 5")
+    circuit.append(_table_lookup_unitary([False, True], 2, entries), [0, 3, 4, 5])
+    circuit.append(_controlled(matrix), [4, *targets])
+    circuit.append(_controlled(_noiseless_unitary("T_DAG 0"), control_state=0), [5, 2])
+    circuit = circuit.compose(stim_to_qiskit_noiseless(after))
+    _assert_program_follows(program, *_expected_records(circuit, [0, 3, 4, 5, 1, 2]))
 
 
 CONDITIONED = "H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\n"
@@ -440,6 +609,8 @@ def test_the_staged_reference_shot_takes_the_runtime_frame() -> None:
 def test_noncomputational_sampling_rejects_the_new_instructions() -> None:
     for text in (
         CONDITIONED,
+        "M 0\nCT rec[-1] 1\n",
+        "M 0\nCR_Z(0.3) rec[-1] 1\n",
         "M 0\nMPARITY rec[-1]\n",
         "CONTROL_TABLE[lut](0, 1)\nM 0\n",
         "CONTROL_TABLE[lut](0, 1)\nM 0\nMCONTROL[lut] rec[-1]\n",
@@ -801,3 +972,57 @@ def test_shared_control_table_keeps_entrance_symbols_and_bounds_fanout() -> None
     )
     assert grouped.measurements.shape == (256, 11)
     assert np.all(grouped.measurements[:, 1:9] == grouped.measurements[:, [0]])
+
+
+def test_star_teleported_small_angle_rotation_supports_sampling_replay_and_sample_k() -> None:
+    """Teleporting R_Z(theta) corrects the m=1 branch with CR_Z(2*theta) rec[-1]."""
+    theta = 0.17
+    noisy_star = (
+        f"H 0 1\nR_Z({theta}) 0\nCX 1 0\n"
+        "X_ERROR(0.08) 0\nZ_ERROR(0.06) 1\n"
+        f"M 0\nCR_Z({2 * theta}) rec[-1] 1\n"
+        f"EXP_VAL X1 Y1\nR_Z({-theta}) 1\nH 1\nM 1\n"
+        "DETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-2]\n"
+    )
+    program = clifft.compile(noisy_star, runtime_frame="auto")
+    assert program.original_plan.uses_runtime_frame
+    assert program.original_plan.peak_active_width == 1
+
+    # Zero faults undo R_Z(theta) on both branches, leaving detector=0 and exact <X1>, <Y1>.
+    clean_k = clifft.sample_k(program, 2_000, 0, seed=131)
+    assert not clean_k.detectors.any()
+    assert 0.4 < clean_k.measurements[:, 0].mean() < 0.6
+    np.testing.assert_allclose(clean_k.exp_vals[:, 0], np.cos(np.pi * theta), atol=1e-12)
+    np.testing.assert_allclose(clean_k.exp_vals[:, 1], np.sin(np.pi * theta), atol=1e-12)
+
+    faulted_k = clifft.sample_k(program, 4_000, 1, seed=132)
+    assert faulted_k.detectors.mean() > 0.2
+
+    shots = 20_000
+    scalar = clifft.sample(program, shots, seed=133, sharing=False)
+    shared = clifft.sample(program, shots, seed=134, sharing=True)
+    _assert_close_counts(int(scalar.detectors.sum()), int(shared.detectors.sum()), shots)
+    np.testing.assert_allclose(
+        scalar.exp_vals.mean(axis=0), shared.exp_vals.mean(axis=0), atol=0.03
+    )
+
+    postselected = clifft.compile(noisy_star, postselection_mask=[1], runtime_frame="auto")
+    kept = scalar.detectors[:, 0] == 0
+    for sharing in (False, True):
+        survivors = clifft.sample_survivors(
+            postselected, shots, seed=140 + sharing, sharing=sharing
+        )
+        _assert_close_counts(survivors.passed_shots, int(kept.sum()), shots)
+        _assert_close_counts(
+            survivors.logical_errors, int(scalar.observables[kept, 0].sum()), shots
+        )
+    k1_survivors = clifft.sample_k_survivors(postselected, 4_000, 1, seed=145)
+    assert 0 < k1_survivors.passed_shots < 4_000
+
+    without_probes = "\n".join(
+        line for line in noisy_star.splitlines() if not line.startswith("EXP_VAL")
+    )
+    rec_program = clifft.compile(without_probes, runtime_frame="auto", reconstruction=True)
+    rec_plan = rec_program.sampling_plan(keep_records="syndromes")
+    assert not rec_plan.reconstruction_selected
+    assert "conditioned gates" in rec_plan.fallback_reason

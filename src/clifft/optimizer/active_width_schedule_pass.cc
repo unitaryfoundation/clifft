@@ -811,7 +811,7 @@ void ActiveWidthSchedulePass::run(HirModule& hir) {
     // width after a set of independent operations depends on their order and
     // a neutral rotation can raise it, neither of which the search allows
     // for. The incumbent statistics still describe the input.
-    if (incumbent_peak_ == 0 || !has_rotation_op(hir) || hir.has_conditional_clifford()) {
+    if (incumbent_peak_ == 0 || !has_rotation_op(hir) || hir.has_conditioned_gate()) {
         result_peak_ = incumbent_peak_;
         result_dense_work_ = incumbent_dense_work_;
         applied_ = false;

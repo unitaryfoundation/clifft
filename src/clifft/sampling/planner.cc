@@ -360,6 +360,7 @@ bool operation_supports_final_state_queries(OpType type) {
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:
         case OpType::INSTRUMENT:
@@ -418,6 +419,12 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
             case OpType::RECORD_PARITY:
+                break;
+            case OpType::CONDITIONAL_ROTATION:
+                if (op.conditional_rotation_angle_idx() >= hir.conditional_rotation_angles.size()) {
+                    throw std::invalid_argument(
+                        "sampling planner conditional rotation angle is out of range");
+                }
                 break;
             case OpType::RECORD_TABLE: {
                 const uint32_t call_idx = op.table_call_idx();
@@ -927,6 +934,63 @@ class FrameRegions {
             AffineBool::from_canonical_terms(false, resolved.sign.terms());
         emit_turn(forward, condition ^ sign_symbols);
         emit_turn(backward, sign_symbols);
+    }
+
+    // A conditioned non-Clifford rotation exp(-i alpha pi/2 P) on the shots
+    // selected by `condition`, called after begin_operation(). A fixed false
+    // condition is a no-op and a fixed true condition plans an unconditional
+    // rotation without forcing a frame; a shot-dependent condition emits a
+    // RotateFramePauli gated by `condition`.
+    void conditional_rotation(size_t operation, double half_turns, AffineBool condition,
+                              std::span<const uint32_t> lines) {
+        assert(pending_.empty());
+        const HeisenbergOp& op = hir_.ops[operation];
+        scratch_.load(hir_.mask_view(op));
+        ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
+        if (live_ && !known_.empty()) {
+            settle_known_frame(lines, /*release_partial=*/true);
+            resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
+        }
+        drop_inert_frame_terms(&resolved.body);
+        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
+                        (hir_.sign(op) != resolved.body.sign());
+        resolved.body.set_sign(false);
+        if (condition.terms().empty()) {
+            if (condition.constant()) {
+                emit(std::move(resolved.body), std::move(resolved.sign), half_turns, lines);
+            }
+            return;
+        }
+        if (!live_) {
+            frame_width_ = active_width_;
+        }
+        if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
+            coordinates_.promote_dormant(resolved.body, frame_width_, *pivot);
+            coordinates_changed_ = true;
+            resolved.body = Pauli(hir_.num_qubits);
+            resolved.body.set_pauli(frame_width_, true, false);
+            ++frame_width_;
+        }
+        FramePauli pauli = frame_projection(resolved.body);
+        if (pauli.is_identity()) {
+            // Only Z factors on dormant |0> coordinates: a phase.
+            if (!live_) {
+                frame_width_ = 0;
+            }
+            return;
+        }
+        disturb(resolved.body);
+        live_ = true;
+        const uint32_t after =
+            std::min({active_width_ + 1, frame_width_, kDenseActiveWidthLimit - 1});
+        append_action(
+            plan_,
+            PlannedAction{active_width_, after,
+                          RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
+                                           std::move(condition)}},
+            lines);
+        active_width_ = after;
+        plan_.peak_active_width = std::max(plan_.peak_active_width, active_width_);
     }
 
     // A measurement after the frame is live. An X pivot outside the frame is
@@ -1828,6 +1892,23 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
                 regions->begin_operation(source_lines);
                 regions->conditional_quarter_turn(i, require_record(controller, i), source_lines);
+                break;
+            }
+            case OpType::CONDITIONAL_ROTATION: {
+                if (!regions) {
+                    const std::string_view unsupported =
+                        options.runtime_frame ? runtime_frame_unsupported_reason(hir) : "";
+                    throw std::invalid_argument(
+                        "a conditioned gate other than a Pauli needs a runtime Clifford frame" +
+                        (unsupported.empty() ? "; compile with runtime_frame=True or "
+                                               "runtime_frame=\"auto\""
+                                             : ", but " + std::string(unsupported)));
+                }
+                const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
+                regions->begin_operation(source_lines);
+                regions->conditional_rotation(i, hir.conditional_rotation_angle(op),
+                                              require_record(controller, i) ^ op.is_inverted(),
+                                              source_lines);
                 break;
             }
             case OpType::RECORD_PARITY: {

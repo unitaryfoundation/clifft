@@ -311,16 +311,20 @@ Things to know when choosing it:
 
 ### Conditioned gates
 
-Unitary feed-forward—such as the `S` correction in `T`-gate teleportation or a
-conditioned transversal Clifford on a code block—applies a non-Pauli Clifford
-gate only on shots where a measurement record is 1. Because static coordinate
-planning cannot absorb a Clifford gate that varies across shots, non-Pauli
+Unitary feed-forward—such as the `S` correction in `T`-gate teleportation, a
+`CR_Z(2*theta)` correction in a teleported small-angle rotation, or a
+conditioned transversal Clifford on a code block—applies a non-Pauli unitary
+gate only on shots where a measurement record matches its control. Because static
+coordinate planning cannot absorb a Clifford update or an active-coordinate
+promotion that varies across shots, non-Pauli
 [conditioned gates](../reference/gates.md#conditioned-gates) require a runtime
 Clifford frame:
 
 - `runtime_frame=True` and `runtime_frame="auto"` both select the frame plan
-  regardless of circuit width, keeping dense active width bounded by the
-  circuit's non-Clifford gates.
+  regardless of circuit width. Conditioned Cliffords stay in the frame without
+  promoting dense coordinates, while conditioned non-Clifford rotations promote a
+  coordinate only on shots where the condition fires and the axis anticommutes
+  with the dormant $|0\rangle$ stabilizers.
 - `runtime_frame=False` (the default) raises a `ValueError` pointing to the
   `runtime_frame` option.
 - Pauli feedback (`CX`, `CY`, `CZ` with a record control) and

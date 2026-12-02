@@ -207,7 +207,8 @@ at any width:
   postselection. Their shots share frame updates as well as coefficients, and a
   shared batch keeps pace with the scalar executor—the only other executor that
   runs a frame—even when every shot ends on a frame of its own. The condition
-  of each conditional Clifford counts as a rotation sign here. When a plan
+  of each conditional Clifford or conditioned frame rotation counts as a
+  rotation sign here. When a plan
   without postselection expects more than three sign faults per shot, or more
   than 12 measurements that decide signs by a fair coin, automatic batches hold
   256 shots so the frames walked by a batch fit in cache; postselected plans

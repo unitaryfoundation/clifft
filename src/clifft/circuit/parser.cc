@@ -61,15 +61,15 @@ constexpr GateType find_gate(std::string_view name) {
     return GateType::UNKNOWN;
 }
 
-// A name made of C and a Clifford gate name is that gate applied in the shots
-// where a measurement record is 1: CS is a conditioned S and CCZ a conditioned
-// CZ. Returns the Clifford gate, or UNKNOWN for any other name.
-constexpr GateType conditioned_clifford(std::string_view name) {
+// A name made of C and a unitary gate name is that gate applied in the shots
+// where a measurement record is 1: CS is a conditioned S, CT a conditioned T,
+// and CR_Z a conditioned R_Z. Returns the base gate, or UNKNOWN otherwise.
+constexpr GateType conditioned_unitary(std::string_view name) {
     if (name.size() < 2 || name.front() != 'C') {
         return GateType::UNKNOWN;
     }
     const GateType base = find_gate(name.substr(1));
-    return is_clifford(base) ? base : GateType::UNKNOWN;
+    return is_unitary(base) && !is_identity_noop(base) ? base : GateType::UNKNOWN;
 }
 
 bool is_rec_token(std::string_view token) {
@@ -356,16 +356,8 @@ class Parser {
         GateType gate = find_gate(gate_name);
         // An alias such as CNOT conditions what its gate's own name does.
         const GateType conditioned =
-            conditioned_clifford(gate == GateType::UNKNOWN ? gate_name : clifft::gate_name(gate));
+            conditioned_unitary(gate == GateType::UNKNOWN ? gate_name : clifft::gate_name(gate));
         if (gate == GateType::UNKNOWN && conditioned == GateType::UNKNOWN) {
-            if (const GateType base = find_gate(gate_name.substr(1));
-                gate_name.front() == 'C' && is_unitary(base) && !is_identity_noop(base)) {
-                throw ParseError("Gate " + std::string(gate_name) +
-                                     " would condition the non-Clifford gate " +
-                                     std::string(clifft::gate_name(base)) +
-                                     "; only Clifford gates can be conditioned",
-                                 line_num);
-            }
             throw ParseError("Unknown gate: " + std::string(gate_name), line_num);
         }
 
@@ -378,16 +370,30 @@ class Parser {
         previous_correlated_error_link_ =
             gate == GateType::CORRELATED_ERROR || gate == GateType::ELSE_CORRELATED_ERROR;
 
-        // A name made of C and a Clifford gate is lowered here: a record in
+        // A name made of C and a unitary gate is lowered here: a record in
         // the control slot conditions the gate, and a qubit there selects CH,
         // CCX, or CCZ, which are rewritten, so the AST never contains their
         // nodes. CX, CY, and CZ on qubits alone are ordinary gates below.
         if (conditioned != GateType::UNKNOWN &&
             (!is_clifford(gate) || rest.find("rec[") != std::string_view::npos)) {
-            if (!args.empty()) {
+            if (conditioned == GateType::R_X || conditioned == GateType::R_Y ||
+                conditioned == GateType::R_Z || conditioned == GateType::R_XX ||
+                conditioned == GateType::R_YY || conditioned == GateType::R_ZZ ||
+                conditioned == GateType::R_PAULI) {
+                if (args.size() != 1) {
+                    throw ParseError(
+                        std::string(gate_name) + " requires exactly 1 argument (alpha)", line_num);
+                }
+            } else if (conditioned == GateType::U3) {
+                if (args.size() != 3) {
+                    throw ParseError(std::string(gate_name) +
+                                         " requires exactly 3 arguments (theta, phi, lambda)",
+                                     line_num);
+                }
+            } else if (!args.empty()) {
                 throw ParseError(std::string(gate_name) + " takes no arguments", line_num);
             }
-            parse_conditioned_gate(gate_name, gate, conditioned, rest, line_num, circuit);
+            parse_conditioned_gate(gate_name, gate, conditioned, args, rest, line_num, circuit);
             return;
         }
 
@@ -676,12 +682,93 @@ class Parser {
         }
     }
 
-    // Parses an instruction named C plus the Clifford gate `base`. Its targets
+    // Appends the non-Clifford gate `base` on `qubits` under a record control
+    // as CR_PAULI nodes (and conditioned CX for CCH). Unlike a Clifford gate,
+    // an inverted control stays on CR_PAULI so shots that skip it do not
+    // promote a coordinate.
+    void append_conditioned_non_clifford(GateType base, Target control,
+                                         std::span<const uint32_t> qubits,
+                                         std::span<const double> args, uint32_t line_num,
+                                         Circuit& circuit) {
+        const auto emit = [&](std::initializer_list<Target> paulis, double alpha) {
+            AstNode node{GateType::CR_PAULI, {control}, {alpha}, line_num};
+            node.targets.insert(node.targets.end(), paulis.begin(), paulis.end());
+            update_circuit_stats(node, circuit);
+            circuit.nodes.push_back(std::move(node));
+        };
+        switch (base) {
+            case GateType::T:
+                emit({Target::pauli(qubits[0], Target::kPauliZ)}, 0.25);
+                break;
+            case GateType::T_DAG:
+                emit({Target::pauli(qubits[0], Target::kPauliZ)}, -0.25);
+                break;
+            case GateType::R_X:
+                emit({Target::pauli(qubits[0], Target::kPauliX)}, args[0]);
+                break;
+            case GateType::R_Y:
+                emit({Target::pauli(qubits[0], Target::kPauliY)}, args[0]);
+                break;
+            case GateType::R_Z:
+                emit({Target::pauli(qubits[0], Target::kPauliZ)}, args[0]);
+                break;
+            case GateType::U3:
+                emit({Target::pauli(qubits[0], Target::kPauliZ)}, args[2]);
+                emit({Target::pauli(qubits[0], Target::kPauliY)}, args[0]);
+                emit({Target::pauli(qubits[0], Target::kPauliZ)}, args[1]);
+                break;
+            case GateType::R_XX:
+                emit({Target::pauli(qubits[0], Target::kPauliX),
+                      Target::pauli(qubits[1], Target::kPauliX)},
+                     args[0]);
+                break;
+            case GateType::R_YY:
+                emit({Target::pauli(qubits[0], Target::kPauliY),
+                      Target::pauli(qubits[1], Target::kPauliY)},
+                     args[0]);
+                break;
+            case GateType::R_ZZ:
+                emit({Target::pauli(qubits[0], Target::kPauliZ),
+                      Target::pauli(qubits[1], Target::kPauliZ)},
+                     args[0]);
+                break;
+            case GateType::CH:
+                // CH(a, b) = CX(a, b) * exp(+i pi/8 Z_a Y_b) * exp(-i pi/8 Y_b).
+                emit({Target::pauli(qubits[1], Target::kPauliY)}, 0.25);
+                emit({Target::pauli(qubits[0], Target::kPauliZ),
+                      Target::pauli(qubits[1], Target::kPauliY)},
+                     -0.25);
+                append_conditioned_clifford(GateType::CX, control, qubits, line_num, circuit);
+                break;
+            case GateType::CCZ:
+            case GateType::CCX: {
+                // CCZ phase polynomial on Z_a, Z_b, Z_c; CCX conjugates c by H (Z_c -> X_c).
+                const Target za = Target::pauli(qubits[0], Target::kPauliZ);
+                const Target zb = Target::pauli(qubits[1], Target::kPauliZ);
+                const Target pc = Target::pauli(
+                    qubits[2], base == GateType::CCX ? Target::kPauliX : Target::kPauliZ);
+                emit({za}, 0.25);
+                emit({zb}, 0.25);
+                emit({pc}, 0.25);
+                emit({za, zb}, -0.25);
+                emit({za, pc}, -0.25);
+                emit({zb, pc}, -0.25);
+                emit({za, zb, pc}, 0.25);
+                break;
+            }
+            default:
+                throw ParseError("Unsupported conditioned gate: " + std::string(gate_name(base)),
+                                 line_num);
+        }
+    }
+
+    // Parses an instruction named C plus the unitary gate `base`. Its targets
     // come in groups of a control followed by the targets of `base`. A record
     // control conditions `base`. A qubit control is accepted for the gates
     // that have one (`gate`), which keep their meaning.
     void parse_conditioned_gate(std::string_view gate_name, GateType gate, GateType base,
-                                std::string_view targets_str, uint32_t line_num, Circuit& circuit) {
+                                std::span<const double> args, std::string_view targets_str,
+                                uint32_t line_num, Circuit& circuit) {
         const std::string name{gate_name};
         std::vector<std::string_view> tokens;
         while (true) {
@@ -697,11 +784,12 @@ class Parser {
             tokens.push_back(token);
         }
         const bool product = gate_arity(base) == GateArity::MULTI;
-        const size_t group = product || gate_arity(base) == GateArity::SINGLE ? 2 : 3;
+        const size_t group = product || gate_arity(base) == GateArity::SINGLE ? 2
+                             : gate_arity(base) == GateArity::PAIR            ? 3
+                                                                              : 4;
         if (tokens.empty() || tokens.size() % group != 0) {
-            throw ParseError(
-                "Gate " + name + " requires " + (group == 2 ? "pairs" : "triples") + " of targets",
-                line_num);
+            const char* group_word = group == 2 ? "pairs" : group == 3 ? "triples" : "quadruples";
+            throw ParseError("Gate " + name + " requires " + group_word + " of targets", line_num);
         }
 
         for (size_t begin = 0; begin < tokens.size(); begin += group) {
@@ -710,6 +798,17 @@ class Parser {
                     throw_qubit_control(name, line_num);
                 }
                 const Target control = parse_target(tokens[begin], line_num, circuit);
+                if (!is_clifford(base)) {
+                    const double alpha = base == GateType::TPP       ? 0.25
+                                         : base == GateType::TPP_DAG ? -0.25
+                                                                     : args[0];
+                    std::vector<Target> paulis = parse_pauli_product(
+                        tokens[begin + 1], GateType::CR_PAULI, line_num, circuit);
+                    AstNode node{GateType::CR_PAULI, {control}, {alpha}, line_num};
+                    node.targets.insert(node.targets.end(), paulis.begin(), paulis.end());
+                    circuit.nodes.push_back(std::move(node));
+                    continue;
+                }
                 const GateType phase = base == GateType::SPP ? GateType::CSPP : GateType::CSPP_DAG;
                 std::vector<Target> paulis =
                     parse_pauli_product(tokens[begin + 1], phase, line_num, circuit);
@@ -763,10 +862,17 @@ class Parser {
                 append_qubit_controlled(name, gate, qubits, line_num, circuit);
                 continue;
             }
-            if (qubits.size() == 2 && qubits[0] == qubits[1]) {
-                throw ParseError("Gate " + name + " requires distinct qubit targets", line_num);
+            for (size_t i = 0; i < qubits.size(); ++i) {
+                if (std::find(qubits.begin(), qubits.begin() + i, qubits[i]) !=
+                    qubits.begin() + i) {
+                    throw ParseError("Gate " + name + " requires distinct qubit targets", line_num);
+                }
             }
-            append_conditioned_clifford(base, targets[0], qubits, line_num, circuit);
+            if (is_clifford(base)) {
+                append_conditioned_clifford(base, targets[0], qubits, line_num, circuit);
+            } else {
+                append_conditioned_non_clifford(base, targets[0], qubits, args, line_num, circuit);
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+#include "clifft/sampling/executable_plan.h"
 #include "clifft/sampling/plan.h"
 #include "clifft/util/numeric.h"
 
@@ -902,6 +903,54 @@ TEST_CASE("Sampling plan validates control table lookups") {
     SECTION("input expression references lookup output before assignment") {
         std::get<LookupControlTable>(plan.actions[2].action).inputs[0] =
             AffineBool::symbol(SymbolId{2});
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Sampling plan validates and formats conditioned frame rotations") {
+    SamplingPlan plan;
+    plan.num_qubits = 2;
+    plan.frame_width = 2;
+    plan.peak_active_width = 2;
+    plan.num_visible_records = 1;
+    plan.symbols = {SymbolKind::Presampled, SymbolKind::Branch};
+    plan.presampled_noise_sites = {
+        PresampledNoiseSite{0.25, {PresampledNoiseOutcome{SymbolId{0}, 0.25}}},
+    };
+    plan.actions = {
+        PlannedAction{
+            0, 0,
+            MeasureDormantRandom{0, SymbolId{1}, AffineBool::symbol(SymbolId{1}), RecordSlot{0}}},
+        PlannedAction{0, 1, RotateFramePauli{FramePauli{{1}, {0}}, 0.25, AffineBool{}}},
+        PlannedAction{1, 2,
+                      RotateFramePauli{FramePauli{{2}, {0}}, 0.3, AffineBool::symbol(SymbolId{0}),
+                                       AffineBool::symbol(SymbolId{1})}},
+    };
+
+    REQUIRE_NOTHROW(plan.validate());
+    CHECK(plan.inspect_action(1).find("condition=") == std::string::npos);
+    CHECK(plan.inspect_action(2).find("ROTATE_FRAME X1 half_turns=0.3 sign=s0 condition=s1") !=
+          std::string::npos);
+    CHECK(plan.inspect_action_compact(2).find("condition=s1") != std::string::npos);
+
+    const clifft::sampling::ExecutablePlan executable(plan);
+    CHECK(executable.inspect_action(1).find("condition=") == std::string::npos);
+    CHECK(executable.inspect_action(2).find("condition=e") != std::string::npos);
+    CHECK(executable.trajectory_divergence().sign_dormant_measurements == 1);
+
+    SECTION("condition references out-of-range symbol") {
+        std::get<RotateFramePauli>(plan.actions[2].action).condition =
+            AffineBool::symbol(SymbolId{5});
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("condition references symbol before assignment") {
+        std::swap(plan.actions[0], plan.actions[2]);
+        plan.actions[0].active_before = 0;
+        plan.actions[0].active_after = 1;
+        plan.actions[1].active_before = 1;
+        plan.actions[1].active_after = 2;
+        plan.actions[2].active_before = 2;
+        plan.actions[2].active_after = 2;
         REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
     }
 }

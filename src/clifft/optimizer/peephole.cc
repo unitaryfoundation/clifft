@@ -93,6 +93,7 @@ void apply_virtual_s_downstream(HirModule& hir, size_t start_idx, PauliMaskView 
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
             case OpType::CONDITIONAL_CLIFFORD:
+            case OpType::CONDITIONAL_ROTATION:
             case OpType::EXP_VAL:
                 conjugate_pauli_by_S(axis, hir.pauli_masks, op.mask_handle(), is_dagger, product);
                 break;
@@ -158,6 +159,7 @@ void apply_virtual_pauli_downstream(HirModule& hir, size_t start_idx, PauliMaskV
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
             case OpType::CONDITIONAL_CLIFFORD:
+            case OpType::CONDITIONAL_ROTATION:
             case OpType::EXP_VAL:
                 conjugate_mask(op.mask_handle());
                 break;
@@ -228,6 +230,7 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
         // a conditioned gate regardless of mask commutation (see can_swap).
         case OpType::INSTRUMENT:
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             return true;
 
         case OpType::DETECTOR:

@@ -161,8 +161,9 @@ class SharingExecutor : public BatchClassicalState {
         uint32_t users = 0;
         // Value of frame_stamp_ when the fields below were prepared.
         uint32_t stamp = 0;
-        // Conditional quarter turn: the tableau taking the shots that fire.
-        // Measurement of the last active coordinate: the group collecting them.
+        // Conditional quarter turn or promotion: the tableau taking the shots
+        // that fire. Measurement of the last active coordinate: the group
+        // collecting them.
         uint32_t link = 0;
         // Dormant pivot of a promotion or measurement, or the measured active
         // coordinate.

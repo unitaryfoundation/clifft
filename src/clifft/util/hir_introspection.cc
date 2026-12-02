@@ -58,12 +58,15 @@ std::string op_type_to_str(OpType type) {
             return "RECORD_PARITY";
         case OpType::RECORD_TABLE:
             return "RECORD_TABLE";
+        case OpType::CONDITIONAL_ROTATION:
+            return "CONDITIONAL_ROTATION";
         default:
             return "UNKNOWN";
     }
 }
 
-std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> mask) {
+std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> mask,
+                          const HirModule* hir) {
     std::ostringstream ss;
     switch (op.op_type()) {
         case OpType::T_GATE:
@@ -106,6 +109,16 @@ std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> m
         case OpType::CONDITIONAL_CLIFFORD:
             ss << "CSPP rec[" << static_cast<uint32_t>(op.controlling_meas()) << "] "
                << format_pauli_mask(*mask);
+            break;
+        case OpType::CONDITIONAL_ROTATION:
+            ss << "CR_PAULI " << (op.is_inverted() ? "!" : "") << "rec["
+               << static_cast<uint32_t>(op.controlling_meas()) << "] " << format_pauli_mask(*mask);
+            if (hir != nullptr &&
+                op.conditional_rotation_angle_idx() < hir->conditional_rotation_angles.size()) {
+                ss << " alpha=" << hir->conditional_rotation_angle(op);
+            } else {
+                ss << " angle_idx=" << op.conditional_rotation_angle_idx();
+            }
             break;
         case OpType::RECORD_PARITY:
             ss << "RECORD_PARITY target_list=" << op.parity_target_list_idx()

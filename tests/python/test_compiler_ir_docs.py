@@ -93,6 +93,7 @@ class TestHirDisplayKeywords:
                 M(0.01) 0
                 CX rec[-1] 1
                 CS rec[-1] 1
+                CT rec[-1] 1
                 MPARITY rec[-1]
                 CONTROL_TABLE[lut](0, 1)
                 MCONTROL[lut] rec[-1]

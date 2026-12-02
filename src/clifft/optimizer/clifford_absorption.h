@@ -53,6 +53,7 @@ class CliffordAbsorption {
             case OpType::MEASURE:
             case OpType::CONDITIONAL_PAULI:
             case OpType::CONDITIONAL_CLIFFORD:
+            case OpType::CONDITIONAL_ROTATION:
             case OpType::EXP_VAL:
                 transform_mask(hir.pauli_masks, op.mask_handle());
                 break;

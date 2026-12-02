@@ -584,6 +584,55 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 break;
             }
 
+            // A general-angle Pauli-product rotation under a record control.
+            // Clifford angles canonicalize to identity, Pauli feedback, or a
+            // conditional quarter turn; non-Clifford angles stay explicit.
+            case GateType::CR_PAULI: {
+                if (node.targets.size() < 2 || !node.targets[0].is_rec() || node.args.size() != 1) {
+                    throw std::invalid_argument(
+                        "CR_PAULI requires one angle, a measurement record, and a Pauli product");
+                }
+                const ControllingMeasIdx control{node.targets[0].value()};
+                const bool inverted = node.targets[0].is_inverted();
+                const double alpha = node.args[0];
+                const std::vector<Target> product(node.targets.begin() + 1, node.targets.end());
+                bool inversion_parity;
+                auto obs = build_pauli_string(product, circuit.num_qubits, inversion_parity);
+                obs.set_sign(inversion_parity);
+                if (const auto rotation = classify_clifford_rotation(alpha)) {
+                    switch (*rotation) {
+                        case CliffordRotation::IDENTITY:
+                            break;
+                        case CliffordRotation::PAULI: {
+                            if (inverted) {
+                                inverse.prepend_pauli(obs.view());
+                            }
+                            const PauliString rewound = inverse.apply(obs.view());
+                            assign_rewound(mask, rewound.view());
+                            hir.append_conditional(control, mask);
+                            break;
+                        }
+                        case CliffordRotation::SQRT:
+                        case CliffordRotation::SQRT_DAG: {
+                            bool dagger = (*rotation == CliffordRotation::SQRT_DAG);
+                            if (inverted) {
+                                apply_sqrt_pauli_product_clifford(inverse, obs.view(), dagger);
+                                dagger = !dagger;
+                            }
+                            const PauliString rewound = inverse.apply(obs.view());
+                            assign_rewound(mask, rewound.view(), dagger);
+                            hir.append_conditional_clifford(control, mask);
+                            break;
+                        }
+                    }
+                    break;
+                }
+                const PauliString rewound = inverse.apply(obs.view());
+                assign_rewound(mask, rewound.view());
+                hir.append_conditional_rotation(control, inverted, alpha, mask);
+                break;
+            }
+
             case GateType::R_Z: {
                 double alpha = node.args[0];
                 for (const auto& target : node.targets) {

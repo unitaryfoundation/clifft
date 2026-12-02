@@ -427,13 +427,17 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
             // A phase gate under a record control: the first target is the
             // record, the rest the Pauli product.
             case GateType::CSPP:
-            case GateType::CSPP_DAG: {
-                const uint32_t rec_idx = node.targets.at(0).value();
+            case GateType::CSPP_DAG:
+            case GateType::CR_PAULI: {
+                const Target control = node.targets.at(0);
+                const uint32_t rec_idx = control.value();
                 const PauliSpec spec = build_target_pauli_spec(
                     std::vector<Target>(node.targets.begin() + 1, node.targets.end()));
-                const double alpha = node.gate == GateType::CSPP ? 0.5 : -0.5;
+                const double alpha = node.gate == GateType::CR_PAULI ? node.args.at(0)
+                                     : node.gate == GateType::CSPP   ? 0.5
+                                                                     : -0.5;
                 for (TrajectoryBranch& br : active) {
-                    if (br.records[rec_idx] != 0) {
+                    if ((br.records[rec_idx] != 0) != control.is_inverted()) {
                         apply_pauli_rotation(br.psi, circuit.num_qubits, spec, alpha);
                     }
                 }

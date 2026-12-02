@@ -334,6 +334,7 @@ class ExecutablePlan {
     struct ExecuteFrameRotation {
         PreparedPromotion rotation;
         PreparedExpression sign;
+        std::optional<PreparedExpression> condition;
         uint32_t pauli = 0;
     };
 

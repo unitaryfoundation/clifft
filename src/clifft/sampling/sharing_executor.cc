@@ -209,7 +209,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                     // that a rotation sign under the sharing key reads later.
                     return key_ && key_->split_symbols_[typed.branch] ? 4 : 2;
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
-                    return 2;
+                    return typed.condition ? 3 : 2;
                 } else {
                     return 1;
                 }
@@ -1521,6 +1521,7 @@ SharingExecutor::SharedFrame& SharingExecutor::prepare_frame_axis(uint32_t group
     SharedFrame& slot = frames_[frame_of_[group]];
     if (slot.stamp != frame_stamp_) {
         slot.stamp = frame_stamp_;
+        slot.link = kNoShot;
         slot.frame.map(plan_->frame_pauli_x(pauli), plan_->frame_pauli_z(pauli), slot.mapped);
         const PauliStringView axis = slot.mapped.view();
         // Groups that share a tableau have the same active width.
@@ -1539,10 +1540,16 @@ SharingExecutor::SharedFrame& SharingExecutor::prepare_frame_axis(uint32_t group
 
 bool SharingExecutor::frame_rotation_needs_width(
     const ExecutablePlan::ExecuteFrameRotation& action) noexcept {
+    const auto fires = action.condition ? evaluate(*action.condition) : std::span<const uint64_t>{};
     for (uint32_t index = 0; index < group_count_; ++index) {
         const uint32_t group = groups_[index];
-        if (prepare_frame_axis(group, action.pauli).axis == SharedFrame::Axis::Dormant &&
-            states_[group].active_width() == state_width_) {
+        if (states_[group].active_width() != state_width_ ||
+            prepare_frame_axis(group, action.pauli).axis != SharedFrame::Axis::Dormant) {
+            continue;
+        }
+        if (!action.condition || std::ranges::any_of(lanes(group), [&](uint32_t shot) {
+                return lane_bit(fires, shot) != 0;
+            })) {
             return true;
         }
     }
@@ -1553,6 +1560,73 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameRotation&
     const auto signs = evaluate(action.sign);
     const auto rows = frame_pauli_rows(action.pauli);
     const uint32_t original_group_count = group_count_;
+    if (action.condition) {
+        const auto fires = evaluate(*action.condition);
+        uint32_t fired_count = 0;
+        for (uint32_t index = 0; index < original_group_count; ++index) {
+            const uint32_t group = groups_[index];
+            if (prepare_frame_axis(group, action.pauli).axis == SharedFrame::Axis::Identity) {
+                continue;
+            }
+            for (uint32_t shot : lanes(group)) {
+                choices_[shot] = lane_bit(fires, shot);
+            }
+            const uint32_t tail = split(group);
+            const uint32_t fired = tail != kNoShot                       ? tail
+                                   : choices_[lanes(group).front()] != 0 ? group
+                                                                         : kNoShot;
+            if (fired != kNoShot) {
+                fired_groups_[fired_count++] = fired;
+            }
+        }
+        for (uint32_t i = 0; i < fired_count; ++i) {
+            const uint32_t group = fired_groups_[i];
+            const uint32_t source = frame_of_[group];
+            SharedFrame& slot = frames_[source];
+            const uint32_t width = states_[group].active_width();
+            const bool promotes = slot.axis == SharedFrame::Axis::Dormant;
+            const bool axis_sign = slot.axis_sign;
+            const ActivePauli active = slot.active;
+            if (promotes) {
+                assert(width < states_[group].max_active_width() &&
+                       "promotion width is checked before dispatch");
+                // Quiet groups keep the old tableau, so promote a copy when
+                // another group still uses it.
+                if (slot.link != kNoShot || slot.users != 1) {
+                    if (slot.link == kNoShot) {
+                        slot.link = acquire_frame(&slot);
+                        frames_[slot.link].frame.promote(slot.mapped.view(), slot.pivot, width);
+                        frames_[slot.link].changed = true;
+                    }
+                    frame_of_[group] = slot.link;
+                    ++frames_[slot.link].users;
+                    release_frame(source);
+                } else {
+                    slot.frame.promote(slot.mapped.view(), slot.pivot, width);
+                    slot.changed = true;
+                }
+            }
+            for (uint32_t shot : lanes(group)) {
+                choices_[shot] = lane_bit(signs, shot) ^ axis_sign ^ shot_flips(shot, rows);
+            }
+            const auto apply = [&](uint32_t target, bool sign) noexcept {
+                if (promotes) {
+                    apply_promotion(states_[target], action.rotation, sign);
+                } else {
+                    apply_rotation(states_[target],
+                                   {prepare_pauli_unchecked(active, width), action.rotation.cosine,
+                                    action.rotation.sine},
+                                   sign);
+                }
+            };
+            const uint32_t other = split(group);
+            apply(group, choices_[lanes(group).front()] != 0);
+            if (other != kNoShot) {
+                apply(other, true);
+            }
+        }
+        return;
+    }
     for (uint32_t index = 0; index < original_group_count; ++index) {
         const uint32_t group = groups_[index];
         SharedFrame& slot = prepare_frame_axis(group, action.pauli);

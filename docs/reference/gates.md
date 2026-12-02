@@ -90,8 +90,9 @@ distinct frontend, planner, or executor gate types.
 
 When the first target of a group is a measurement record (`rec[-k]`), `CH`,
 `CCZ`, and `CCX` instead parse as
-[conditioned Clifford gates](#conditioned-gates) (`H`, `CZ`, and `CX`
-conditioned on that record).
+[conditioned gates](#conditioned-gates) (`H`, `CZ`, and `CX` conditioned on that
+record); use `CCH`, `CCCZ`, and `CCCX` to condition `CH`, `CCZ`, and `CCX` on a
+measurement record.
 
 ### Continuous Rotations
 
@@ -167,29 +168,39 @@ Two-qubit Cliffords are also absorbed at compile time.
 
 ## Conditioned Gates
 
-Protocols such as state teleportation and transversal Clifford corrections need
-to apply a unitary gate conditioned on an earlier measurement outcome. Prefixing
-any Clifford gate name (or alias) with `C` and placing a measurement record
-first in each target group applies that gate when the referenced record bit is 1:
+Protocols such as gate teleportation, teleported small-angle rotations, and
+transversal corrections need to apply a unitary gate conditioned on an earlier
+measurement outcome. Prefixing any non-identity unitary gate name (or alias)
+with `C` and placing a measurement record first in each target group applies
+that gate when the referenced record bit is 1:
 
 | Gate | Syntax | Notes |
 |------|--------|-------|
 | `CX`, `CY`, `CZ` | `CX rec[-k] q` | Single-qubit Pauli feedback (`CNOT`, `ZCX`, `ZCY`, `ZCZ` aliases supported) |
 | `CS`, `CS_DAG` | `CS rec[-k] q` | Conditioned `S` or `S_DAG` phase gate |
-| `CH` | `CH rec[-k] q` | Conditioned Hadamard |
-| `CSQRT_X_DAG` | `CSQRT_X_DAG rec[-k] q` | Conditioned `SQRT_X_DAG` (all single-qubit Cliffords follow this pattern) |
-| `CCZ`, `CCX` | `CCZ rec[-k] q0 q1` | Conditioned two-qubit `CZ` or `CX` |
-| `CSWAP` | `CSWAP rec[-k] q0 q1` | Conditioned `SWAP` (all two-qubit Cliffords follow this pattern) |
-| `CSPP`, `CSPP_DAG` | `CSPP rec[-k] P` | Conditioned Pauli-product phase gate (`P` uses `SPP` product syntax, e.g. `Z0*Z1*Z2`) |
+| `CH` | `CH rec[-k] q` | Conditioned Hadamard (`CSQRT_X_DAG` and all other single-qubit Cliffords follow this pattern) |
+| `CCZ`, `CCX`, `CSWAP` | `CCZ rec[-k] q0 q1` | Conditioned two-qubit `CZ`, `CX`, or `SWAP` (all two-qubit Cliffords follow this pattern) |
+| `CSPP`, `CSPP_DAG` | `CSPP rec[-k] P` | Conditioned Clifford Pauli-product phase gate (`P` uses `SPP` product syntax, e.g. `Z0*Z1*Z2`) |
+| `CT`, `CT_DAG` | `CT rec[-k] q` | Conditioned `T` or `T_DAG` gate |
+| `CTPP`, `CTPP_DAG` | `CTPP rec[-k] P` | Conditioned Pauli-product $\pi/8$ rotation (`P` uses `TPP` product syntax, e.g. `X0*!Y1`) |
+| `CR_X`, `CR_Y`, `CR_Z` | `CR_Z(alpha) rec[-k] q` | Conditioned single-qubit rotation by `alpha * pi` radians |
+| `CU3`, `CU` | `CU3(theta,phi,lambda) rec[-k] q` | Conditioned general `SU(2)` rotation |
+| `CR_XX`, `CR_YY`, `CR_ZZ` | `CR_ZZ(alpha) rec[-k] q0 q1` | Conditioned two-qubit Ising rotation (`CRXX`, `CRYY`, `CRZZ` aliases supported) |
+| `CR_PAULI` | `CR_PAULI(alpha) rec[-k] P` | Conditioned multi-qubit Pauli-product rotation (`P` uses `MPP` product syntax, e.g. `X0*Z1`) |
+| `CCH`, `CCCZ`, `CCCX` | `CCCZ rec[-k] a b c` | Record-conditioned `CH` (triples `rec[-k] c t`), `CCZ`, or `CCX` (quadruples `rec[-k] a b c`) |
 
 Target and control rules:
 
-- **Supported base gates:** Every single-qubit, two-qubit, and Pauli-product
-  Clifford gate (`SPP`, `SPP_DAG`) has a conditioned form. Non-Clifford gates
-  cannot be conditioned (`CT rec[-1] 0` raises a parse error).
+- **Supported base gates:** Every non-identity unitary gate in Clifft has a
+  conditioned form: all single- and two-qubit Cliffords, `SPP`/`SPP_DAG`,
+  `T`/`T_DAG`, `TPP`/`TPP_DAG`, continuous rotations (`R_X`, `R_Y`, `R_Z`,
+  `U3`/`U`, `R_XX`/`RXX`, `R_YY`/`RYY`, `R_ZZ`/`RZZ`, `R_PAULI`), and rewrite
+  gates (`CH`, `CCZ`, `CCX`). Identity gates (`I`, `II`, `I_ERROR`) have no
+  conditioned form.
 - **Target groups:** Each target group consists of one record target followed by
-  the base gate's targets. Repeat the record to condition multiple operations on
-  one line: `CS rec[-1] 0 rec[-1] 1 rec[-1] 2`.
+  the base gate's targets (`CR_PAULI` takes pairs `rec[-k] P` like `CSPP` and
+  `CTPP`). Repeat the record to condition multiple operations on one line:
+  `CT rec[-1] 0 rec[-1] 1` or `CR_Z(0.2) rec[-1] 0 !rec[-1] 1`.
 - **Inverted controls:** `!rec[-k]` applies the gate when the record bit is 0.
 - **Readout noise:** Conditions read the recorded measurement bit after any
   `READOUT_NOISE` applied to that record.
@@ -198,29 +209,35 @@ Target and control rules:
   record bits first with [`MPARITY` or `MCONTROL`](#computed-record-bits).
 - **Qubit controls and `CZ` symmetry:** When the first target of a group is a
   qubit, only `CX`, `CY`, `CZ`, `CH`, `CCX`, and `CCZ` are valid (retaining their
-  standard controlled-gate definitions); instructions such as `CS 0 1` are
-  rejected. Because `CZ` is symmetric, `CZ q rec[-k]` is equivalent to
+  standard qubit-controlled definitions); instructions such as `CS 0 1`,
+  `CT 0 1`, or `CR_Z(0.2) 0 1` are rejected. Prefix those rewrite gates again
+  (`CCH rec[-k] c t`, `CCCX rec[-k] a b t`, `CCCZ rec[-k] a b c`) to condition
+  them on a record. Because `CZ` is symmetric, `CZ q rec[-k]` is equivalent to
   `CZ rec[-k] q`, and `CZ rec[-a] rec[-b]` on distinct records is a no-op
   (contributing only an unobservable global phase on that classical branch).
 
 Conditioned Pauli gates (`CX`, `CY`, `CZ` with a record control) compile as
 symbolic Pauli feedback without extra runtime structures. All other conditioned
-Clifford gates require a
+gates require a
 [runtime Clifford frame](../guide/compilation.md#conditioned-gates); compile
 such circuits with `runtime_frame=True` or `runtime_frame="auto"`.
 
 ```
 H 0 1
-T 0             # prepare |T> on qubit 0
+R_Z(0.15) 0         # prepare R_Z(theta)|+> resource state on qubit 0
 CX 1 0
-M 0             # leaves T or T_DAG applied to qubit 1
-CS rec[-1] 1    # S correction completes T teleportation when rec[-1] == 1
+M 0                 # leaves R_Z(+theta) or R_Z(-theta) on qubit 1
+CR_Z(0.30) rec[-1] 1  # R_Z(2*theta) correction when rec[-1] == 1
 ```
 
-During parsing, every conditioned Clifford gate lowers into `CSPP`/`CSPP_DAG`
-quarter turns and Pauli feedback under the same record (for example,
-`CS rec[-1] 0` lowers to `CSPP rec[-1] Z0`, and `CH rec[-1] 0` lowers to
-`CSPP rec[-1] Y0` followed by `CX rec[-1] 0`).
+During parsing, conditioned Clifford gates lower into `CSPP`/`CSPP_DAG` quarter
+turns and Pauli feedback under the same record (for example, `CS rec[-1] 0`
+lowers to `CSPP rec[-1] Z0`, and `CH rec[-1] 0` lowers to `CSPP rec[-1] Y0`
+followed by `CX rec[-1] 0`). Conditioned non-Clifford gates lower into
+`CR_PAULI` rotations under the controlling record (plus `CCX` quarter turns for
+`CCH`);
+rotation angles within `1e-12` half-turns of a multiple of `0.5` canonicalize to
+Clifford updates during tracing just like unconditioned rotations.
 
 This `C`-prefixed syntax follows [Magna](../acknowledgments.md#magna). Upstream
 Stim accepts `CX`, `CY`, and `CZ` with uninverted `rec[-k]` controls and rejects

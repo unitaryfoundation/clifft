@@ -378,9 +378,14 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                 [&](auto typed) {
                     using T = std::decay_t<decltype(typed)>;
                     if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation> ||
-                                  std::is_same_v<T, ExecutablePlan::ExecutePromotion> ||
-                                  std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
+                                  std::is_same_v<T, ExecutablePlan::ExecutePromotion>) {
                         typed.sign = prepare(expand(typed.sign));
+                        append(typed);
+                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
+                        typed.sign = prepare(expand(typed.sign));
+                        if (typed.condition) {
+                            typed.condition = prepare(expand(*typed.condition));
+                        }
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
                         typed.condition = prepare(expand(typed.condition));
@@ -625,9 +630,10 @@ ExecutablePlanBuilder::estimate_program_storage() const {
                 using T = std::decay_t<decltype(typed)>;
                 if constexpr (std::is_same_v<T, RotateActivePauli> ||
                               std::is_same_v<T, PromoteDormantRotation> ||
-                              std::is_same_v<T, RotateFramePauli> ||
                               std::is_same_v<T, WriteFrameExpectationValue>) {
                     num_terms += typed.sign.terms().size();
+                } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
+                    num_terms += typed.sign.terms().size() + typed.condition.terms().size();
                 } else if constexpr (std::is_same_v<T, ApplyConditionalClifford>) {
                     num_terms += typed.condition.terms().size();
                 } else if constexpr (std::is_same_v<T, MeasureActivePauli> ||
@@ -940,6 +946,9 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::lower_action(const Plann
                 frame_prefix_.open = false;
                 output_.actions_.emplace_back(ExecutablePlan::ExecuteFrameRotation{
                     prepare_promotion(typed.half_turns), prepare_expression(typed.sign),
+                    typed.condition == AffineBool(true)
+                        ? std::nullopt
+                        : std::optional{prepare_expression(typed.condition)},
                     store_frame_pauli(typed.pauli)});
             } else if constexpr (std::is_same_v<T, MeasureFramePauli>) {
                 frame_prefix_.open = false;
@@ -1304,6 +1313,9 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::validate_executable_plan
                     validate_frame_pauli(typed.pauli);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
                     validate_expression(typed.sign);
+                    if (typed.condition) {
+                        validate_expression(*typed.condition);
+                    }
                     validate_frame_pauli(typed.pauli);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement>) {
                     validate_expression(typed.correction);

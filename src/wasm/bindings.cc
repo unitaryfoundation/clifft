@@ -120,7 +120,7 @@ std::string compile_to_json(const std::string& source, const std::string& passes
     hir_strs.reserve(hir.ops.size());
     for (const auto& op : hir.ops) {
         auto mask = op.has_mask() ? std::optional{hir.mask_view(op)} : std::nullopt;
-        hir_strs.push_back(clifft::format_hir_op(op, mask));
+        hir_strs.push_back(clifft::format_hir_op(op, mask, &hir));
     }
 
     std::vector<std::string> plan_strs;

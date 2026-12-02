@@ -27,6 +27,7 @@ bool has_inline_pauli_mask(const HeisenbergOp& op) {
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             return true;
         case OpType::NOISE:
         case OpType::READOUT_NOISE:

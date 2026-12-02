@@ -18,11 +18,12 @@ dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
 superposition. For user-facing options and selection thresholds, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
-Classical unitary feed-forward introduces the same per-shot Clifford divergence:
-a non-Pauli [conditioned gate](../reference/gates.md#conditioned-gates) applies
-a Clifford transformation conditioned on a measurement outcome, which the
-planner lowers directly onto $R_j(s)$ as described in
-[Conditioned Clifford Gates](#conditioned-clifford-gates).
+Classical unitary feed-forward introduces per-shot frame and promotion
+divergence as well: a non-Pauli
+[conditioned gate](../reference/gates.md#conditioned-gates) applies a Clifford
+update or continuous rotation conditioned on a measurement outcome, which the
+planner lowers onto $R_j(s)$ as described in
+[Conditioned Gates](#conditioned-gates).
 
 ## Bounded Frame State Model
 
@@ -95,13 +96,13 @@ enter without prior shot-dependent Clifford divergence, the planner:
    symbolic Pauli frame or cancelling them—and applies the remaining conditional
    Cliffords to the $r$-coordinate frame $R_j(s)$.
 
-## Conditioned Clifford Gates
+## Conditioned Gates
 
-Unitary feed-forward such as `CS rec[-1] q` applies a Clifford gate conditioned
-on a classical measurement record $m(s) \in \{0, 1\}$. Because no single static
-coordinate map $C_j$ can represent a Clifford transformation applied only on a
-subset of trajectories, non-Pauli conditioned gates lower to conditional
-Clifford updates on the runtime frame $R_j(s)$.
+Unitary feed-forward such as `CS rec[-1] q` or `CR_Z(alpha) rec[-1] q` applies a
+unitary gate conditioned on a classical measurement record $m(s) \in \{0, 1\}$.
+Because no single static coordinate map $C_j$ can represent a Clifford update or
+dormant promotion applied only on a subset of trajectories, non-Pauli
+conditioned gates lower onto the runtime frame $R_j(s)$.
 
 Up to global phase, every Clifford unitary factors into Pauli-product quarter
 turns $S_P = \exp(-i\tfrac{\pi}{4} P)$ followed by a Pauli operator—for example,
@@ -145,6 +146,18 @@ because they no longer hold across both branches of $m$. Conditioned Clifford
 gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
 tableau work without increasing dense active width.
 
+A conditioned non-Clifford rotation $\exp(-i\tfrac{\pi}{2}\alpha P)^m$ (after
+Clifford-angle canonicalization) rewinds through $C_j$ to a signed frame Pauli
+$Q = C_j^{-1}(P)$ with symbolic sign flip $f(s)$ and effective condition
+$c(s)$ (accounting for `!rec[-k]`). Constant-false conditions emit nothing, and
+constant-true conditions emit an ordinary rotation without forcing a runtime
+frame. When $c(s)$ varies across shots, inert dormant $Z$ factors are dropped
+(eliding pure $|0\rangle$ phases), at most one anticommuting dormant coordinate
+joins $R_j(s)$ without promoting into $|\phi_j\rangle$ up front, and the planner
+emits a conditioned `RotateFramePauli` action. At runtime, skipped shots leave
+both $R_j(s)$ and $|\phi_j\rangle$ untouched, while firing shots promote or
+rotate through $R_j(s)$.
+
 ## Evolving and Retiring the Frame
 
 Once a frame is live, rotations, measurements, and expectation-value probes
@@ -161,7 +174,8 @@ A later rotation promotes a dormant frame
 coordinate only on shots where its mapped axis anticommutes with a dormant
 $|0\rangle$ stabilizer. In shared-trajectory execution, shots in a group share
 the unsigned tableau rows and store one packed sign bit per row, splitting
-tableaus only when a conditional Clifford or measurement diverges; see
+tableaus only when a conditional Clifford, conditioned promotion, or measurement
+diverges; see
 [Software Architecture](architecture.md#shared-trajectory-execution) and the
 [Compiler IR Reference](../reference/compiler-ir.md#sampling-plan-actions).
 
@@ -180,14 +194,10 @@ reused ancilla carries no sign from its reset.
 
 ## Limitations and Tradeoffs
 
-- **$T$-family rotations only:** Doubling the $\pi/8$ exponent yields a Clifford
-  $\pi/4$ rotation. Flipping the sign of a generic continuous rotation
-  $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which is non-Clifford and
-  cannot be absorbed into a stabilizer tableau.
-- **Clifford conditions only:** Conditioning a non-Clifford gate such as `T` or
-  `R_Z(alpha)` on a measurement record would change active width on a subset of
-  trajectories and cannot be represented as a stabilizer-tableau update; the
-  parser rejects non-Clifford conditioned gates.
+- **$T$-family rotations only for region synthesis:** Doubling the $\pi/8$
+  exponent yields a Clifford $\pi/4$ rotation. Flipping the sign of a generic
+  continuous rotation $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which
+  is non-Clifford and cannot be absorbed into a stabilizer tableau.
 - **Later rotations on live frame coordinates:** Phase-polynomial reduction
   requires incoming trajectories on the region's coordinates to differ by at
   most Paulis. Operations overlapping coordinates that still carry live
