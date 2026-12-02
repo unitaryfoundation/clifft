@@ -102,6 +102,7 @@ void KnownStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) {
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
         case OpType::RECORD_PARITY:
+        case OpType::RECORD_TABLE:
         case OpType::NUM_OP_TYPES:
             break;
     }

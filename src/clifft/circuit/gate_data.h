@@ -10,7 +10,7 @@
 // - Resets (R, RX) - decomposed by parser into M + feedback
 // - Annotations (TICK)
 // - Classical feedback (CX/CY/CZ and CSPP/CSPP_DAG with a rec control)
-// - Computed record bits (MPARITY)
+// - Computed record bits (MPARITY, CONTROL_TABLE, MCONTROL)
 
 #include <cstdint>
 #include <string_view>
@@ -167,8 +167,10 @@ enum class GateType : uint16_t {
     CSPP,
     CSPP_DAG,
 
-    // Computed record bit: appends the parity of earlier measurement records.
+    // Computed record bits: parity of earlier records or classical table lookup.
     MPARITY,
+    CONTROL_TABLE,
+    MCONTROL,
 
     // Sentinel for unknown/unsupported gates
     UNKNOWN,
@@ -334,8 +336,10 @@ inline constexpr GateTraits kGateTraitsData[] = {
     // Record-conditioned Pauli-product phase gates
     {.arity = ML, .name = "CSPP"},
     {.arity = ML, .name = "CSPP_DAG"},
-    // Computed record bit
+    // Computed record bits
     {.arity = A, .measurement = true, .name = "MPARITY"},
+    {.arity = A, .name = "CONTROL_TABLE"},
+    {.arity = A, .measurement = true, .name = "MCONTROL"},
     // Sentinel
     {.arity = S, .name = "UNKNOWN"},
 };

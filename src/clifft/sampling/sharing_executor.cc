@@ -186,6 +186,16 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                                                      .sign_basis.size();
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDormantMeasurement>) {
                     return key_ && key_->split_symbols_[typed.branch] ? 2 : 1;
+                } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
+                    uint32_t splits = 0;
+                    if (key_) {
+                        for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                            const uint32_t sym =
+                                plan.control_table_outputs_[typed.output_begin + j];
+                            splits += key_->split_symbols_[sym] ? 1U : 0U;
+                        }
+                    }
+                    return uint32_t{1} << std::min<uint32_t>(splits, typed.num_inputs);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                     return key_ && key_->split_symbols_[typed.flip] ? 2 : 1;
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
@@ -972,6 +982,14 @@ void SharingExecutor::execute_action(
     const ExecutablePlan::ExecuteDormantMeasurement& action) noexcept {
     BatchClassicalState::execute_action(action);
     split_on_symbol(action.branch);
+}
+
+void SharingExecutor::execute_action(const ExecutablePlan::ExecuteControlTable& action) noexcept {
+    lookup_control_table_entries(action);
+    for (uint32_t j = 0; j < action.num_outputs; ++j) {
+        const uint32_t symbol = extract_control_table_output(action, j);
+        split_on_symbol(symbol);
+    }
 }
 
 void SharingExecutor::split_on_symbol(uint32_t symbol) noexcept {

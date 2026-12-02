@@ -68,6 +68,7 @@ constexpr bool is_recognized_symbol_kind(SymbolKind kind) {
         case SymbolKind::Branch:
         case SymbolKind::Readout:
         case SymbolKind::Instrument:
+        case SymbolKind::ControlTable:
             return true;
     }
     return false;
@@ -126,20 +127,27 @@ void validate_measurement_pivot(const MeasureActivePauli& measurement, uint32_t 
     }
 }
 
-std::optional<SymbolId> defined_symbol(const SamplingAction& action) {
-    return std::visit(
-        [](const auto& typed) -> std::optional<SymbolId> {
+template <typename Callback>
+void for_each_defined_symbol(const SamplingAction& action, Callback&& callback) {
+    std::visit(
+        [&](const auto& typed) {
             using T = std::decay_t<decltype(typed)>;
             if constexpr (std::is_same_v<T, MeasureActivePauli> ||
                           std::is_same_v<T, MeasureDormantRandom> ||
                           std::is_same_v<T, MeasureFramePauli>) {
-                return typed.branch;
+                callback(typed.branch);
             } else if constexpr (std::is_same_v<T, DefineSymbol>) {
-                return typed.symbol;
+                callback(typed.symbol);
+            } else if constexpr (std::is_same_v<T, LookupControlTable>) {
+                for (SymbolId output : typed.outputs) {
+                    callback(output);
+                }
             } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
-                return typed.flip;
+                callback(typed.flip);
             } else if constexpr (std::is_same_v<T, ApplyInstrument>) {
-                return typed.destination_flip;
+                if (typed.destination_flip.has_value()) {
+                    callback(*typed.destination_flip);
+                }
             } else if constexpr (std::is_same_v<T, RotateActivePauli> ||
                                  std::is_same_v<T, PromoteDormantRotation> ||
                                  std::is_same_v<T, RecordClassical> ||
@@ -152,7 +160,6 @@ std::optional<SymbolId> defined_symbol(const SamplingAction& action) {
                                  std::is_same_v<T, RotateFramePauli> ||
                                  std::is_same_v<T, RetireFrame> ||
                                  std::is_same_v<T, ReleaseFrameCoordinate>) {
-                return std::nullopt;
             } else {
                 static_assert(kAlwaysFalse<T>, "Unhandled SamplingAction alternative");
             }
@@ -163,8 +170,7 @@ std::optional<SymbolId> defined_symbol(const SamplingAction& action) {
 void validate_expression(const SamplingPlan& plan,
                          std::span<const std::optional<uint32_t>> definitions,
                          const AffineBool& expression, uint32_t action_index,
-                         std::optional<SymbolId> current_definition,
-                         bool allow_current_definition) {
+                         std::optional<SymbolId> allowed_current_definition = std::nullopt) {
     if (!expression.is_canonical()) {
         invalid_plan("action " + std::to_string(action_index) +
                      " has a noncanonical affine expression");
@@ -181,8 +187,8 @@ void validate_expression(const SamplingPlan& plan,
         if (!definitions[symbol_index].has_value()) {
             invalid_plan("symbol s" + std::to_string(symbol_index) + " has no defining action");
         }
-        const bool current_is_allowed = allow_current_definition && current_definition == term &&
-                                        *definitions[symbol_index] == action_index;
+        const bool current_is_allowed =
+            allowed_current_definition == term && *definitions[symbol_index] == action_index;
         if (*definitions[symbol_index] >= action_index && !current_is_allowed) {
             invalid_plan("action " + std::to_string(action_index) + " references symbol s" +
                          std::to_string(symbol_index) + " before assignment");
@@ -194,7 +200,7 @@ void validate_measurement_outcome(const SamplingPlan& plan,
                                   std::span<const std::optional<uint32_t>> definitions,
                                   const AffineBool& outcome, SymbolId branch,
                                   uint32_t action_index) {
-    validate_expression(plan, definitions, outcome, action_index, branch, true);
+    validate_expression(plan, definitions, outcome, action_index, branch);
     if (std::ranges::find(outcome.terms(), branch) == outcome.terms().end()) {
         invalid_plan("action " + std::to_string(action_index) +
                      " measurement outcome omits branch s" + std::to_string(index(branch)));
@@ -239,7 +245,7 @@ void validate_observable_value(const SamplingPlan& plan, const ObservableValue& 
                                uint32_t action_index,
                                const std::unordered_set<uint32_t>& written_records) {
     if (const auto* expression = std::get_if<AffineBool>(&value)) {
-        validate_expression(plan, definitions, *expression, action_index, std::nullopt, false);
+        validate_expression(plan, definitions, *expression, action_index);
     } else {
         validate_record_parity(plan, std::get<RecordParity>(value), action_index, written_records);
     }
@@ -422,6 +428,7 @@ uint32_t predicted_dense_passes(const SamplingAction& action) {
             } else if constexpr (std::is_same_v<T, MeasureDormantRandom> ||
                                  std::is_same_v<T, RecordClassical> ||
                                  std::is_same_v<T, DefineSymbol> ||
+                                 std::is_same_v<T, LookupControlTable> ||
                                  std::is_same_v<T, ApplyReadoutNoise> ||
                                  std::is_same_v<T, WriteDetector> ||
                                  std::is_same_v<T, WriteObservable> ||
@@ -465,8 +472,19 @@ void SamplingPlan::validate() const {
         invalid_plan("source map does not match the action stream");
     }
     if (presampled_noise_sites.size() > std::numeric_limits<uint32_t>::max() ||
-        instrument_distributions.size() > std::numeric_limits<uint32_t>::max()) {
-        invalid_plan("noise or instrument site count exceeds uint32 range");
+        instrument_distributions.size() > std::numeric_limits<uint32_t>::max() ||
+        control_tables.size() > std::numeric_limits<uint32_t>::max()) {
+        invalid_plan("noise, instrument, or control-table count exceeds uint32 range");
+    }
+    std::vector<uint32_t> control_table_max_entries(control_tables.size(), 0);
+    for (uint32_t table_index = 0; table_index < control_tables.size(); ++table_index) {
+        const PlanControlTable& table = control_tables[table_index];
+        if (table.num_inputs < 1 || table.num_inputs > kMaxControlTableInputs ||
+            table.entries.size() != (size_t{1} << table.num_inputs)) {
+            invalid_plan("control table " + std::to_string(table_index) +
+                         " has invalid input width or entry count");
+        }
+        control_table_max_entries[table_index] = std::ranges::max(table.entries);
     }
     const uint32_t num_noise_sites = static_cast<uint32_t>(presampled_noise_sites.size());
     const uint32_t num_instrument_sites = static_cast<uint32_t>(instrument_distributions.size());
@@ -532,19 +550,18 @@ void SamplingPlan::validate() const {
 
     std::vector<std::optional<uint32_t>> actual_definitions(symbols.size());
     for (uint32_t action_index = 0; action_index < actions.size(); ++action_index) {
-        const auto symbol = defined_symbol(actions[action_index].action);
-        if (!symbol.has_value()) {
-            continue;
-        }
-        const uint32_t symbol_index = index(*symbol);
-        if (symbol_index >= symbols.size()) {
-            invalid_plan("action " + std::to_string(action_index) + " defines symbol s" +
-                         std::to_string(symbol_index) + " out of range");
-        }
-        if (actual_definitions[symbol_index].has_value()) {
-            invalid_plan("symbol s" + std::to_string(symbol_index) + " is defined more than once");
-        }
-        actual_definitions[symbol_index] = action_index;
+        for_each_defined_symbol(actions[action_index].action, [&](SymbolId symbol) {
+            const uint32_t symbol_index = index(symbol);
+            if (symbol_index >= symbols.size()) {
+                invalid_plan("action " + std::to_string(action_index) + " defines symbol s" +
+                             std::to_string(symbol_index) + " out of range");
+            }
+            if (actual_definitions[symbol_index].has_value()) {
+                invalid_plan("symbol s" + std::to_string(symbol_index) +
+                             " is defined more than once");
+            }
+            actual_definitions[symbol_index] = action_index;
+        });
     }
 
     for (uint32_t symbol_index = 0; symbol_index < symbols.size(); ++symbol_index) {
@@ -588,6 +605,11 @@ void SamplingPlan::validate() const {
             invalid_plan("instrument symbol s" + std::to_string(symbol_index) +
                          " must be defined by ApplyInstrument");
         }
+        if (kind == SymbolKind::ControlTable &&
+            !std::holds_alternative<LookupControlTable>(action)) {
+            invalid_plan("control-table symbol s" + std::to_string(symbol_index) +
+                         " must be defined by LookupControlTable");
+        }
     }
 
     uint32_t active_width = initial_active_width;
@@ -597,7 +619,7 @@ void SamplingPlan::validate() const {
     std::unordered_set<uint32_t> written_observables;
     std::unordered_set<uint32_t> written_exp_vals;
     std::vector<const AffineBool*> record_values(total_records, nullptr);
-    std::vector<std::optional<AffineBool>> readout_record_values(total_records);
+    std::vector<std::optional<AffineBool>> derived_record_values(total_records);
     uint32_t observed_instruments = 0;
     uint32_t observed_instrument_boundaries = 0;
     uint32_t previous_noise_boundary = 0;
@@ -652,7 +674,6 @@ void SamplingPlan::validate() const {
                          std::to_string(kDenseActiveWidthLimit));
         }
 
-        const std::optional<SymbolId> definition = defined_symbol(planned.action);
         if (final_tableau.has_value() &&
             !std::holds_alternative<RotateActivePauli>(planned.action) &&
             !std::holds_alternative<PromoteDormantRotation>(planned.action) &&
@@ -674,8 +695,7 @@ void SamplingPlan::validate() const {
                     if (!is_finite_robust(typed.half_turns)) {
                         invalid_plan("active rotation angle is not finite");
                     }
-                    validate_expression(*this, actual_definitions, typed.sign, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                 } else if constexpr (std::is_same_v<T, PromoteDormantRotation>) {
                     require_static_coordinates(action_index);
                     if (planned.active_after != planned.active_before + 1) {
@@ -684,8 +704,7 @@ void SamplingPlan::validate() const {
                     if (!is_finite_robust(typed.half_turns)) {
                         invalid_plan("dormant promotion angle is not finite");
                     }
-                    validate_expression(*this, actual_definitions, typed.sign, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                 } else if constexpr (std::is_same_v<T, MeasureActivePauli>) {
                     require_static_coordinates(action_index);
                     if (planned.active_before == 0 ||
@@ -716,24 +735,58 @@ void SamplingPlan::validate() const {
                     if (planned.active_after != planned.active_before) {
                         invalid_plan("classical record changes active width");
                     }
-                    validate_expression(*this, actual_definitions, typed.outcome, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.outcome, action_index);
                     validate_record(*this, typed.record, action_index, written_records);
                     record_values[index(typed.record)] = &typed.outcome;
                 } else if constexpr (std::is_same_v<T, DefineSymbol>) {
                     if (planned.active_after != planned.active_before) {
                         invalid_plan("symbol definition changes active width");
                     }
-                    validate_expression(*this, actual_definitions, typed.value, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.value, action_index);
+                } else if constexpr (std::is_same_v<T, LookupControlTable>) {
+                    if (planned.active_after != planned.active_before) {
+                        invalid_plan("control table lookup changes active width");
+                    }
+                    const uint32_t table_index = index(typed.table);
+                    if (table_index >= control_tables.size()) {
+                        invalid_plan("action " + std::to_string(action_index) +
+                                     " references control table out of range");
+                    }
+                    const PlanControlTable& table = control_tables[table_index];
+                    if (typed.inputs.size() != table.num_inputs) {
+                        invalid_plan("action " + std::to_string(action_index) +
+                                     " control table input count disagrees with table");
+                    }
+                    if (typed.outputs.empty() || typed.outputs.size() > kMaxControlTableOutputs ||
+                        typed.outputs.size() != typed.records.size()) {
+                        invalid_plan("action " + std::to_string(action_index) +
+                                     " control table has invalid output or record count");
+                    }
+                    if (static_cast<size_t>(std::bit_width(
+                            control_table_max_entries[table_index])) > typed.outputs.size()) {
+                        invalid_plan("action " + std::to_string(action_index) +
+                                     " control table entry exceeds output bit count");
+                    }
+                    for (const AffineBool& input : typed.inputs) {
+                        validate_expression(*this, actual_definitions, input, action_index);
+                    }
+                    for (size_t j = 0; j < typed.outputs.size(); ++j) {
+                        if (symbols[index(typed.outputs[j])] != SymbolKind::ControlTable) {
+                            invalid_plan("action " + std::to_string(action_index) +
+                                         " control table output symbol has incompatible kind");
+                        }
+                        validate_record(*this, typed.records[j], action_index, written_records);
+                        const uint32_t record_index = index(typed.records[j]);
+                        derived_record_values[record_index] = AffineBool::symbol(typed.outputs[j]);
+                        record_values[record_index] = &*derived_record_values[record_index];
+                    }
                 } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
                     if (planned.active_after != planned.active_before ||
                         !is_probability(typed.prob_zero_to_one) ||
                         !is_probability(typed.prob_one_to_zero)) {
                         invalid_plan("readout noise has invalid width or probabilities");
                     }
-                    validate_expression(*this, actual_definitions, typed.source, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.source, action_index);
                     validate_written_record(*this, typed.record, action_index, written_records);
                     const uint32_t record_index = index(typed.record);
                     if (record_values[record_index] == nullptr ||
@@ -741,9 +794,9 @@ void SamplingPlan::validate() const {
                         invalid_plan("action " + std::to_string(action_index) +
                                      " readout source disagrees with the current record value");
                     }
-                    readout_record_values[record_index] =
+                    derived_record_values[record_index] =
                         typed.source ^ AffineBool::symbol(typed.flip);
-                    record_values[record_index] = &*readout_record_values[record_index];
+                    record_values[record_index] = &*derived_record_values[record_index];
                 } else if constexpr (std::is_same_v<T, WriteDetector>) {
                     if (planned.active_after != planned.active_before ||
                         index(typed.detector) >= num_detectors ||
@@ -772,7 +825,7 @@ void SamplingPlan::validate() const {
                         validate_pauli(typed.active->projection, planned.active_before,
                                        action_index);
                         validate_expression(*this, actual_definitions, typed.active->sign,
-                                            action_index, definition, false);
+                                            action_index);
                     }
                 } else if constexpr (std::is_same_v<T, ApplyInstrument>) {
                     if (index(typed.site) != observed_instruments ||
@@ -813,8 +866,7 @@ void SamplingPlan::validate() const {
                         !typed.destination_flip.has_value()) {
                         invalid_plan("in-line instrument omits its destination-flip symbol");
                     }
-                    validate_expression(*this, actual_definitions, typed.sign, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                     ++observed_instruments;
                 } else if constexpr (std::is_same_v<T, InstrumentBoundary>) {
                     if (planned.active_after != planned.active_before ||
@@ -841,8 +893,7 @@ void SamplingPlan::validate() const {
                         static_cast<uint8_t>(typed.rotation) > 3) {
                         invalid_plan("conditional Clifford has an invalid width or rotation");
                     }
-                    validate_expression(*this, actual_definitions, typed.condition, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.condition, action_index);
                 } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
                     enter_frame(typed.pauli, planned.active_before, action_index);
                     // The rotation can promote one coordinate the frame already
@@ -856,8 +907,7 @@ void SamplingPlan::validate() const {
                     if (!is_finite_robust(typed.half_turns)) {
                         invalid_plan("frame rotation angle is not finite");
                     }
-                    validate_expression(*this, actual_definitions, typed.sign, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                 } else if constexpr (std::is_same_v<T, MeasureFramePauli>) {
                     enter_frame(typed.pauli, planned.active_before, action_index);
                     if (planned.active_after != planned.active_before) {
@@ -874,8 +924,7 @@ void SamplingPlan::validate() const {
                         !written_exp_vals.insert(index(typed.exp_val)).second) {
                         invalid_plan("frame expectation write has invalid width or slot");
                     }
-                    validate_expression(*this, actual_definitions, typed.sign, action_index,
-                                        definition, false);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                 } else if constexpr (std::is_same_v<T, RetireFrame>) {
                     if (!frame_live) {
                         invalid_plan("action " + std::to_string(action_index) +

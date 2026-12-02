@@ -777,6 +777,7 @@ TEST_CASE("Sampling plan predicts only state touching dense passes") {
     REQUIRE(clifft::sampling::predicted_dense_passes(MeasureDormantRandom{}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(RecordClassical{}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(DefineSymbol{}) == 0);
+    REQUIRE(clifft::sampling::predicted_dense_passes(clifft::sampling::LookupControlTable{}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(ApplyReadoutNoise{}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(WriteDetector{}) == 0);
     REQUIRE(clifft::sampling::predicted_dense_passes(WriteObservable{}) == 0);
@@ -833,6 +834,74 @@ TEST_CASE("Sampling plan validates frame expectation actions") {
     }
     SECTION("duplicate expectation slot across static and frame writes is rejected") {
         std::get<WriteFrameExpectationValue>(plan.actions[2].action).exp_val = ExpValSlot{1};
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Sampling plan validates control table lookups") {
+    using clifft::sampling::ControlTableId;
+    using clifft::sampling::LookupControlTable;
+    using clifft::sampling::PlanControlTable;
+
+    SamplingPlan plan;
+    plan.num_qubits = 2;
+    plan.num_visible_records = 4;
+    plan.symbols = {
+        SymbolKind::Branch,       SymbolKind::Branch,  SymbolKind::ControlTable,
+        SymbolKind::ControlTable, SymbolKind::Readout,
+    };
+    plan.control_tables = {
+        PlanControlTable{.num_inputs = 2, .entries = {0, 2, 3, 1}},
+    };
+    plan.actions = {
+        PlannedAction{
+            0, 0,
+            MeasureDormantRandom{0, SymbolId{0}, AffineBool::symbol(SymbolId{0}), RecordSlot{0}}},
+        PlannedAction{
+            0, 0,
+            MeasureDormantRandom{1, SymbolId{1}, AffineBool::symbol(SymbolId{1}), RecordSlot{1}}},
+        PlannedAction{0, 0,
+                      LookupControlTable{
+                          ControlTableId{0},
+                          {AffineBool::symbol(SymbolId{0}), AffineBool::symbol(SymbolId{1}) ^ true},
+                          {SymbolId{2}, SymbolId{3}},
+                          {RecordSlot{2}, RecordSlot{3}},
+                      }},
+        PlannedAction{0, 0,
+                      ApplyReadoutNoise{SymbolId{4}, AffineBool::symbol(SymbolId{3}), RecordSlot{3},
+                                        0.1, 0.1}},
+    };
+
+    REQUIRE_NOTHROW(plan.validate());
+    const std::string text = plan.inspect();
+    REQUIRE(text.find("control_tables=1") != std::string::npos);
+    REQUIRE(text.find("control_table 0 inputs=2 entries=4") != std::string::npos);
+    REQUIRE(text.find("CONTROL_TABLE table=0 inputs=s0,1^s1 outputs=s2,s3 records=r2,r3") !=
+            std::string::npos);
+
+    SECTION("table id out of range") {
+        std::get<LookupControlTable>(plan.actions[2].action).table = ControlTableId{1};
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("table entry count disagrees with declared input width") {
+        plan.control_tables[0].entries.pop_back();
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("lookup input count disagrees with table") {
+        std::get<LookupControlTable>(plan.actions[2].action).inputs.pop_back();
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("output symbol and record counts disagree") {
+        std::get<LookupControlTable>(plan.actions[2].action).records.pop_back();
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("entry exceeds output bit width") {
+        plan.control_tables[0].entries[1] = 4;
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+    SECTION("input expression references lookup output before assignment") {
+        std::get<LookupControlTable>(plan.actions[2].action).inputs[0] =
+            AffineBool::symbol(SymbolId{2});
         REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
     }
 }

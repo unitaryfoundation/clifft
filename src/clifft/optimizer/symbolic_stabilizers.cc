@@ -510,6 +510,7 @@ void SymbolicStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) 
         // A computed record has no tracked value, so feedback on it is
         // treated as feedback on an unknown bit.
         case OpType::RECORD_PARITY:
+        case OpType::RECORD_TABLE:
         case OpType::EXP_VAL:
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:

@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <numbers>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -247,6 +249,7 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
 
     std::vector<TrajectoryBranch> active{std::move(init)};
     std::vector<TrajectoryBranch> next_active;
+    std::unordered_map<std::string, std::vector<uint32_t>> control_tables;
 
     for (size_t node_idx = 0; node_idx < circuit.nodes.size(); ++node_idx) {
         const AstNode& node = circuit.nodes[node_idx];
@@ -444,6 +447,36 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
                         parity ^= br.records[t.value()] ^ static_cast<uint8_t>(t.is_inverted());
                     }
                     br.records[br.next_meas++] = parity;
+                }
+                break;
+            }
+
+            case GateType::CONTROL_TABLE: {
+                std::vector<uint32_t> entries;
+                entries.reserve(node.args.size());
+                for (double raw : node.args) {
+                    entries.push_back(static_cast<uint32_t>(raw));
+                }
+                control_tables.emplace(node.tag, std::move(entries));
+                break;
+            }
+
+            case GateType::MCONTROL: {
+                const auto& entries = control_tables.at(node.tag);
+                const uint32_t num_outputs =
+                    node.args.empty() ? 1U : static_cast<uint32_t>(node.args[0]);
+                for (TrajectoryBranch& br : active) {
+                    uint32_t idx = 0;
+                    for (const Target& t : node.targets) {
+                        const uint8_t bit =
+                            br.records[t.value()] ^ static_cast<uint8_t>(t.is_inverted());
+                        idx = (idx << 1) | bit;
+                    }
+                    const uint32_t entry = entries.at(idx);
+                    for (uint32_t j = 0; j < num_outputs; ++j) {
+                        br.records[br.next_meas++] =
+                            static_cast<uint8_t>((entry >> (num_outputs - 1 - j)) & 1U);
+                    }
                 }
                 break;
             }

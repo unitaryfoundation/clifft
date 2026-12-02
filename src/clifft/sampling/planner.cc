@@ -366,6 +366,7 @@ bool operation_supports_final_state_queries(OpType type) {
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
         case OpType::RECORD_PARITY:
+        case OpType::RECORD_TABLE:
         case OpType::NUM_OP_TYPES:
             return false;
     }
@@ -418,6 +419,21 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
             case OpType::OBSERVABLE:
             case OpType::RECORD_PARITY:
                 break;
+            case OpType::RECORD_TABLE: {
+                const uint32_t call_idx = op.table_call_idx();
+                if (call_idx >= hir.table_calls.size()) {
+                    throw std::invalid_argument(
+                        "sampling planner control table call is out of range");
+                }
+                const ControlTableCall& call = hir.table_calls[call_idx];
+                if (call.num_outputs == 0 || call.num_outputs > kMaxControlTableOutputs ||
+                    call.num_outputs != op.table_num_outputs()) {
+                    throw std::invalid_argument(
+                        "sampling planner control table call has invalid output count");
+                }
+                add(call.num_outputs);
+                break;
+            }
             case OpType::NUM_OP_TYPES:
                 throw std::invalid_argument("sampling planner does not support HIR operation " +
                                             op_type_to_str(op.op_type()) + " at index " +
@@ -427,7 +443,7 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
     return result;
 }
 
-void initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
+std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
     plan.presampled_noise_sites.resize(hir.noise_sites.size());
     for (uint32_t site = 0; site < hir.noise_sites.size(); ++site) {
         plan.presampled_noise_sites[site].source_site = site;
@@ -447,6 +463,22 @@ void initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
         }
         plan.instrument_distributions.push_back(distribution);
     }
+    plan.control_tables.reserve(hir.control_tables.size());
+    std::vector<uint32_t> control_table_max_entries;
+    control_table_max_entries.reserve(hir.control_tables.size());
+    for (const ControlTable& table : hir.control_tables) {
+        if (table.num_inputs < 1 || table.num_inputs > kMaxControlTableInputs ||
+            table.entries.size() != (size_t{1} << table.num_inputs)) {
+            throw std::invalid_argument(
+                "sampling planner control table has invalid input width or entry count");
+        }
+        control_table_max_entries.push_back(std::ranges::max(table.entries));
+        plan.control_tables.push_back(PlanControlTable{
+            .num_inputs = table.num_inputs,
+            .entries = table.entries,
+        });
+    }
+    return control_table_max_entries;
 }
 
 // Emits a rotation about a Pauli already resolved into current coordinates and
@@ -1664,7 +1696,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     // operations and their Paulis are consumed directly from HIR below.
     const PlanningRequirements requirements = inspect_planning_requirements(hir, noise_signs);
     plan.symbols.reserve(requirements.symbol_count);
-    initialize_site_metadata(hir, plan);
+    const std::vector<uint32_t> control_table_max_entries = initialize_site_metadata(hir, plan);
     if (requirements.supports_final_state_queries) {
         plan.final_tableau = hir.final_tableau;
     }
@@ -1810,6 +1842,51 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     plan, PlannedAction{active_width, active_width, RecordClassical{value, record}},
                     source_lines);
                 assign_record(record, std::move(value), i);
+                break;
+            }
+            case OpType::RECORD_TABLE: {
+                const uint32_t call_idx = op.table_call_idx();
+                assert(call_idx < hir.table_calls.size());
+                const ControlTableCall& call = hir.table_calls[call_idx];
+                if (call.table_idx >= hir.control_tables.size() ||
+                    call.first_meas_record != op.table_first_meas_record()) {
+                    throw std::invalid_argument(
+                        "sampling planner control table call metadata is inconsistent");
+                }
+                const ControlTable& table = hir.control_tables[call.table_idx];
+                if (call.input_records.size() != table.num_inputs) {
+                    throw std::invalid_argument(
+                        "sampling planner control table call input count disagrees with table");
+                }
+                if (static_cast<uint32_t>(std::bit_width(
+                        control_table_max_entries[call.table_idx])) > call.num_outputs) {
+                    throw std::invalid_argument(
+                        "sampling planner control table entry exceeds output bit count");
+                }
+                std::vector<AffineBool> inputs;
+                inputs.reserve(call.input_records.size());
+                for (size_t k = 0; k < call.input_records.size(); ++k) {
+                    const bool invert = ((call.invert_mask >> k) & 1U) != 0;
+                    inputs.push_back(require_record(RecordSlot{call.input_records[k]}, i) ^ invert);
+                }
+                std::vector<SymbolId> outputs;
+                std::vector<RecordSlot> table_records;
+                outputs.reserve(call.num_outputs);
+                table_records.reserve(call.num_outputs);
+                for (uint8_t j = 0; j < call.num_outputs; ++j) {
+                    const SymbolId symbol = reserve_symbol(plan);
+                    define_symbol(plan, symbol, SymbolKind::ControlTable);
+                    const RecordSlot record{call.first_meas_record + j};
+                    assign_record(record, AffineBool::symbol(symbol), i);
+                    outputs.push_back(symbol);
+                    table_records.push_back(record);
+                }
+                append_action(plan,
+                              PlannedAction{active_width, active_width,
+                                            LookupControlTable{
+                                                ControlTableId{call.table_idx}, std::move(inputs),
+                                                std::move(outputs), std::move(table_records)}},
+                              source_lines);
                 break;
             }
             case OpType::NOISE: {

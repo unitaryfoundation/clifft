@@ -236,7 +236,7 @@ TEST_CASE("Compact inspection mnemonics cover every SamplingAction and its docs 
     // Adding, removing, or renaming a SamplingAction alternative changes this
     // count. Extend the action list below and the plan_actions table in
     // docs/compiler_ir.json together, then update this assertion.
-    static_assert(std::variant_size_v<SamplingAction> == 18);
+    static_assert(std::variant_size_v<SamplingAction> == 19);
 
     const SymbolId s0{0};
     const AffineBool empty{};
@@ -251,6 +251,9 @@ TEST_CASE("Compact inspection mnemonics cover every SamplingAction and its docs 
         PlannedAction{0, 0, MeasureDormantRandom{0, s0, branch_outcome, RecordSlot{0}}},
         PlannedAction{0, 0, RecordClassical{empty, RecordSlot{0}}},
         PlannedAction{0, 0, DefineSymbol{s0, empty}},
+        PlannedAction{0, 0,
+                      clifft::sampling::LookupControlTable{
+                          clifft::sampling::ControlTableId{0}, {empty}, {s0}, {RecordSlot{0}}}},
         PlannedAction{0, 0, ApplyReadoutNoise{s0, empty, RecordSlot{0}, 0.0, 0.0}},
         PlannedAction{0, 0, WriteDetector{RecordParity{}, DetectorSlot{0}, false}},
         PlannedAction{0, 0, WriteObservable{empty, ObservableSlot{0}}},
@@ -283,11 +286,11 @@ TEST_CASE("Compact inspection mnemonics cover every SamplingAction and its docs 
     }
 
     const std::set<std::string> expected = {
-        "ROTATE_ACTIVE",        "PROMOTE_DORMANT",   "MEASURE_ACTIVE",   "MEASURE_DORMANT",
-        "RECORD_CLASSICAL",     "DEFINE_SYMBOL",     "READOUT_NOISE",    "WRITE_DETECTOR",
-        "WRITE_OBSERVABLE",     "WRITE_EXPECTATION", "APPLY_INSTRUMENT", "INSTRUMENT_BOUNDARY",
-        "CONDITIONAL_CLIFFORD", "ROTATE_FRAME",      "MEASURE_FRAME",    "WRITE_FRAME_EXPECTATION",
-        "RETIRE_FRAME",         "RELEASE_FRAME",
+        "ROTATE_ACTIVE",           "PROMOTE_DORMANT",      "MEASURE_ACTIVE",    "MEASURE_DORMANT",
+        "RECORD_CLASSICAL",        "DEFINE_SYMBOL",        "CONTROL_TABLE",     "READOUT_NOISE",
+        "WRITE_DETECTOR",          "WRITE_OBSERVABLE",     "WRITE_EXPECTATION", "APPLY_INSTRUMENT",
+        "INSTRUMENT_BOUNDARY",     "CONDITIONAL_CLIFFORD", "ROTATE_FRAME",      "MEASURE_FRAME",
+        "WRITE_FRAME_EXPECTATION", "RETIRE_FRAME",         "RELEASE_FRAME",
     };
     REQUIRE(mnemonics == expected);
 

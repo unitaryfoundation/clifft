@@ -56,6 +56,8 @@ std::string op_type_to_str(OpType type) {
             return "CONDITIONAL_CLIFFORD";
         case OpType::RECORD_PARITY:
             return "RECORD_PARITY";
+        case OpType::RECORD_TABLE:
+            return "RECORD_TABLE";
         default:
             return "UNKNOWN";
     }
@@ -110,6 +112,16 @@ std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> m
                << (op.is_inverted() ? " (inverted)" : "") << " -> rec["
                << static_cast<uint32_t>(op.meas_record_idx()) << "]";
             break;
+        case OpType::RECORD_TABLE: {
+            const uint32_t first = op.table_first_meas_record();
+            const uint32_t count = op.table_num_outputs();
+            ss << "RECORD_TABLE call=" << op.table_call_idx() << " -> rec[" << first;
+            if (count > 1) {
+                ss << ".." << (first + count - 1);
+            }
+            ss << "]";
+            break;
+        }
         case OpType::NUM_OP_TYPES:
             break;
     }

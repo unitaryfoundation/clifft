@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace clifft {
@@ -439,6 +442,8 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
     MeasRecordIdx meas_idx{0};
     uint32_t hidden_meas_idx = circuit.num_measurements;
     ExpValIdx exp_val_idx{0};
+    std::unordered_map<std::string, uint32_t> control_table_indices;
+    std::vector<uint32_t> control_table_max_entries;
 
     for (size_t node_index = 0; node_index < circuit.nodes.size(); ++node_index) {
         const auto& node = circuit.nodes[node_index];
@@ -880,6 +885,108 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 hir.parity_targets.push_back(std::move(targets));
                 hir.append_record_parity(meas_idx, list_idx, inverted);
                 ++meas_idx;
+                break;
+            }
+
+            case GateType::CONTROL_TABLE: {
+                if (node.tag.empty()) {
+                    throw std::invalid_argument("CONTROL_TABLE requires a table name tag");
+                }
+                if (!node.targets.empty()) {
+                    throw std::invalid_argument("CONTROL_TABLE takes no targets");
+                }
+                if (node.args.size() < 2 || node.args.size() > kMaxControlTableEntries ||
+                    !std::has_single_bit(node.args.size())) {
+                    throw std::invalid_argument(
+                        "CONTROL_TABLE requires 2^n entries with 1 <= n <= 16");
+                }
+                const auto table_idx = static_cast<uint32_t>(hir.control_tables.size());
+                if (!control_table_indices.emplace(node.tag, table_idx).second) {
+                    throw std::invalid_argument("Duplicate CONTROL_TABLE name: " + node.tag);
+                }
+                std::vector<uint32_t> entries;
+                entries.reserve(node.args.size());
+                uint32_t max_entry = 0;
+                for (const double raw_entry : node.args) {
+                    if (!std::isfinite(raw_entry) || raw_entry < 0.0 ||
+                        raw_entry > static_cast<double>(std::numeric_limits<uint32_t>::max()) ||
+                        std::trunc(raw_entry) != raw_entry) {
+                        throw std::invalid_argument(
+                            "CONTROL_TABLE entries must be 32-bit unsigned integers");
+                    }
+                    const auto entry = static_cast<uint32_t>(raw_entry);
+                    max_entry = std::max(max_entry, entry);
+                    entries.push_back(entry);
+                }
+                control_table_max_entries.push_back(max_entry);
+                hir.control_tables.push_back(ControlTable{
+                    .name = node.tag,
+                    .num_inputs = static_cast<uint8_t>(std::countr_zero(node.args.size())),
+                    .entries = std::move(entries),
+                });
+                break;
+            }
+
+            case GateType::MCONTROL: {
+                if (node.tag.empty()) {
+                    throw std::invalid_argument("MCONTROL requires a table name tag");
+                }
+                const auto table_it = control_table_indices.find(node.tag);
+                if (table_it == control_table_indices.end()) {
+                    throw std::invalid_argument("Unbound control table: " + node.tag);
+                }
+                if (node.args.size() > 1) {
+                    throw std::invalid_argument("MCONTROL takes at most 1 output-width argument");
+                }
+                uint32_t num_outputs = 1;
+                if (!node.args.empty()) {
+                    const double raw_outputs = node.args[0];
+                    if (!std::isfinite(raw_outputs) || raw_outputs < 1.0 ||
+                        raw_outputs > kMaxControlTableOutputs ||
+                        std::trunc(raw_outputs) != raw_outputs) {
+                        throw std::invalid_argument(
+                            "MCONTROL output bit count must be an integer in [1, 32]");
+                    }
+                    num_outputs = static_cast<uint32_t>(raw_outputs);
+                }
+                const uint32_t table_idx = table_it->second;
+                const ControlTable& table = hir.control_tables[table_idx];
+                if (node.targets.size() != table.num_inputs) {
+                    throw std::invalid_argument(
+                        "MCONTROL[" + node.tag + "] expects " + std::to_string(table.num_inputs) +
+                        " input records, got " + std::to_string(node.targets.size()));
+                }
+                const uint32_t max_entry = control_table_max_entries[table_idx];
+                if (static_cast<uint32_t>(std::bit_width(max_entry)) > num_outputs) {
+                    throw std::invalid_argument(
+                        "MCONTROL[" + node.tag + "](" + std::to_string(num_outputs) +
+                        ") cannot represent table entry " + std::to_string(max_entry));
+                }
+                const auto first_record = static_cast<uint32_t>(meas_idx);
+                std::vector<uint32_t> input_records;
+                input_records.reserve(node.targets.size());
+                uint32_t invert_mask = 0;
+                for (size_t i = 0; i < node.targets.size(); ++i) {
+                    const Target target = node.targets[i];
+                    if (!target.is_rec() || target.value() >= first_record) {
+                        throw std::invalid_argument(
+                            "MCONTROL targets must reference earlier measurement records");
+                    }
+                    input_records.push_back(target.value());
+                    if (target.is_inverted()) {
+                        invert_mask |= uint32_t{1} << i;
+                    }
+                }
+                const auto call_idx = static_cast<uint32_t>(hir.table_calls.size());
+                hir.table_calls.push_back(ControlTableCall{
+                    .table_idx = table_idx,
+                    .first_meas_record = first_record,
+                    .num_outputs = static_cast<uint8_t>(num_outputs),
+                    .invert_mask = invert_mask,
+                    .input_records = std::move(input_records),
+                });
+                hir.append_record_table(meas_idx, static_cast<uint8_t>(num_outputs), call_idx);
+                meas_idx = MeasRecordIdx{first_record + num_outputs};
                 break;
             }
 

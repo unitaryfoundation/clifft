@@ -218,6 +218,7 @@ class SharingExecutor : public BatchClassicalState {
     template <ExecutorBackend Backend>
     void execute_action(const ExecutablePlan::ExecuteActiveMeasurement& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteDormantMeasurement& action) noexcept;
+    void execute_action(const ExecutablePlan::ExecuteControlTable& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteDetector& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteReadoutNoise& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteExpectation&) noexcept;

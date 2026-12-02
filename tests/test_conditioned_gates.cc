@@ -1,10 +1,11 @@
 // Conditioned Clifford gates and computed record bits: a gate named C plus a
 // Clifford gate name applies that gate in the shots where a measurement record
-// is 1, and MPARITY appends the parity of earlier records as a new record.
-// The parser lowers a conditioned gate to quarter turns under the record, the
-// planner turns each into conditional Clifford actions on a runtime frame, and
-// each case below compares the complete joint distribution against an
-// independent dense calculation.
+// is 1, MPARITY appends the parity of earlier records, and CONTROL_TABLE with
+// MCONTROL maps earlier record bits through an integer lookup table into new
+// record bits. The parser lowers a conditioned gate to quarter turns under the
+// record, the planner turns each into conditional Clifford actions on a runtime
+// frame, and each case below compares the complete joint distribution against
+// an independent dense calculation.
 
 #include "clifft/circuit/parser.h"
 #include "clifft/frontend/frontend.h"
@@ -207,6 +208,106 @@ TEST_CASE("Parser appends one record for MPARITY", "[conditioned][parser]") {
     REQUIRE_THROWS_WITH(clifft::parse("M 0\nMPARITY(0.1) rec[-1]"),
                         ContainsSubstring("takes no arguments"));
     REQUIRE_THROWS_WITH(clifft::parse("MPARITY rec[-1]"), ContainsSubstring("out of bounds"));
+}
+
+TEST_CASE("Parser validates CONTROL_TABLE and MCONTROL", "[conditioned][parser]") {
+    using Catch::Matchers::ContainsSubstring;
+    const Circuit circuit = clifft::parse(R"(
+        CONTROL_TABLE[decode](0, 1, 1, 3, 2, 0, 2, 1)
+        CONTROL_TABLE[wide](0, 4294967295)
+        M 0 1 2
+        MCONTROL[decode](2) rec[-3] !rec[-2] rec[-1]
+        MCONTROL[wide](32) rec[-2]
+        MCONTROL[decode] rec[-1] rec[-2] rec[-3]
+    )");
+    REQUIRE(circuit.num_qubits == 3);
+    REQUIRE(circuit.num_measurements == 3 + 2 + 32 + 1);
+    REQUIRE(circuit.nodes.size() == 8);
+    REQUIRE(circuit.nodes[0].gate == GateType::CONTROL_TABLE);
+    REQUIRE(circuit.nodes[0].tag == "decode");
+    REQUIRE(circuit.nodes[0].args == std::vector<double>{0, 1, 1, 3, 2, 0, 2, 1});
+    REQUIRE(circuit.nodes[5].gate == GateType::MCONTROL);
+    REQUIRE(circuit.nodes[5].tag == "decode");
+    REQUIRE(circuit.nodes[5].args == std::vector<double>{2});
+    REQUIRE(node_text(circuit.nodes[5]) == "MCONTROL rec[0] !rec[1] rec[2]");
+    // Subsequent rec[-k] indices account for the two bits appended by the first MCONTROL.
+    REQUIRE(node_text(circuit.nodes[6]) == "MCONTROL rec[3]");
+    REQUIRE(circuit.nodes[7].args.empty());
+    REQUIRE(node_text(circuit.nodes[7]) == "MCONTROL rec[36] rec[35] rec[34]");
+
+    const auto rejects = [](std::string_view text, const char* reason) {
+        CAPTURE(text);
+        REQUIRE_THROWS_WITH(clifft::parse(text), ContainsSubstring(reason));
+    };
+    rejects("H[decode] 0", "Tags are only supported");
+    rejects("CONTROL_TABLE(0, 1)", "requires a [name] tag");
+    rejects("CONTROL_TABLE[t]", "parenthesized integer entries");
+    rejects("CONTROL_TABLE[t]()", "2^n entries");
+    rejects("CONTROL_TABLE[t](0)", "2^n entries");
+    rejects("CONTROL_TABLE[t](0, 1, 2)", "2^n entries");
+    rejects("CONTROL_TABLE[t](0, 1) 0", "takes no targets");
+    rejects("CONTROL_TABLE[t](0, , 1, 2)", "Invalid CONTROL_TABLE entry");
+    rejects("CONTROL_TABLE[t](0, 1,)", "Invalid CONTROL_TABLE entry");
+    rejects("CONTROL_TABLE[t](-1, 0)", "Invalid CONTROL_TABLE entry");
+    rejects("CONTROL_TABLE[t](1.0, 0)", "Invalid CONTROL_TABLE entry");
+    rejects("CONTROL_TABLE[t](4294967296, 0)", "32-bit unsigned integer range");
+    rejects("CONTROL_TABLE[t](0, 1)\nCONTROL_TABLE[t](1, 0)", "Duplicate CONTROL_TABLE name");
+    rejects("M 0\nMCONTROL rec[-1]", "requires a [name] tag");
+    rejects("M 0\nMCONTROL[t]() rec[-1]", "integer in [1, 32]");
+    rejects("M 0\nMCONTROL[t](0) rec[-1]", "integer in [1, 32]");
+    rejects("M 0\nMCONTROL[t](33) rec[-1]", "integer in [1, 32]");
+    rejects("M 0\nMCONTROL[t](1.5) rec[-1]", "integer in [1, 32]");
+    rejects("M 0\nMCONTROL[t]", "requires targets");
+    rejects("M 0\nMCONTROL[t] 0", "rec[-k] references");
+    rejects("MCONTROL[t] rec[-1]", "out of bounds");
+
+    std::string seventeen_inputs = "M 0\nMCONTROL[t]";
+    for (int i = 0; i < 17; ++i) {
+        seventeen_inputs += " rec[-1]";
+    }
+    rejects(seventeen_inputs, "at most 16 input record targets");
+}
+
+TEST_CASE("Frontend resolves control tables and validates call widths", "[conditioned][frontend]") {
+    using Catch::Matchers::ContainsSubstring;
+    const HirModule hir = clifft::trace(clifft::parse(R"(
+        CONTROL_TABLE[lut](0, 1, 2, 3)
+        CONTROL_TABLE[max32](0, 4294967295)
+        M 0 1
+        MCONTROL[lut](2) rec[-2] !rec[-1]
+        MCONTROL[lut](3) rec[-2] rec[-1]
+        MCONTROL[max32](32) rec[-1]
+    )"));
+    REQUIRE(hir.control_tables.size() == 2);
+    REQUIRE(hir.control_tables[0].name == "lut");
+    REQUIRE(hir.control_tables[0].num_inputs == 2);
+    REQUIRE(hir.control_tables[0].entries == std::vector<uint32_t>{0, 1, 2, 3});
+    REQUIRE(hir.table_calls.size() == 3);
+    REQUIRE(hir.table_calls[0].invert_mask == 0b10U);
+    REQUIRE(hir.table_calls[0].first_meas_record == 2);
+    REQUIRE(hir.table_calls[0].num_outputs == 2);
+    REQUIRE(hir.table_calls[1].table_idx == 0);
+    REQUIRE(hir.table_calls[1].first_meas_record == 4);
+    REQUIRE(hir.table_calls[1].num_outputs == 3);
+    REQUIRE(hir.num_measurements == 2 + 2 + 3 + 32);
+
+    REQUIRE(format_hir_op(hir.ops[2], std::nullopt) == "RECORD_TABLE call=0 -> rec[2..3]");
+    REQUIRE(format_hir_op(hir.ops[3], std::nullopt) == "RECORD_TABLE call=1 -> rec[4..6]");
+
+    const auto rejects = [](std::string_view text, const char* reason) {
+        CAPTURE(text);
+        const Circuit parsed = clifft::parse(text);
+        REQUIRE_THROWS_WITH(clifft::trace(parsed), ContainsSubstring(reason));
+    };
+    rejects("M 0\nMCONTROL[missing] rec[-1]", "Unbound control table: missing");
+    rejects("M 0\nMCONTROL[late] rec[-1]\nCONTROL_TABLE[late](0, 1)",
+            "Unbound control table: late");
+    rejects("CONTROL_TABLE[lut](0, 1, 2, 3)\nM 0\nMCONTROL[lut](2) rec[-1]",
+            "expects 2 input records, got 1");
+    rejects("CONTROL_TABLE[lut](0, 1, 2, 4)\nM 0 1\nMCONTROL[lut](2) rec[-2] rec[-1]",
+            "cannot represent table entry 4");
+    rejects("CONTROL_TABLE[flag](0, 2)\nM 0\nMCONTROL[flag] rec[-1]",
+            "cannot represent table entry 2");
 }
 
 TEST_CASE("Frontend emits a conditional quarter turn about the rewound Pauli",
@@ -530,6 +631,339 @@ TEST_CASE("A computed bit stays after its inputs and before its readers",
     REQUIRE(std::ranges::find(inputs, 1U) != inputs.end());
 }
 
+TEST_CASE("Multi-output RECORD_TABLE preserves hazards across every written record",
+          "[conditioned][optimizer]") {
+    const HirModule hir = clifft::trace(clifft::parse(R"(
+        CONTROL_TABLE[decode](0, 1, 2, 3)
+        M 0 1
+        MCONTROL[decode](2) rec[-2] rec[-1]
+        CX rec[-2] 2
+        CZ rec[-1] 3
+        READOUT_NOISE(0.1) rec[-1]
+        T 4
+    )"));
+    REQUIRE(hir.ops.size() == 7);
+    const HeisenbergOp& table_op = hir.ops[2];
+    REQUIRE(table_op.op_type() == OpType::RECORD_TABLE);
+    for (size_t dep : {size_t{0}, size_t{1}, size_t{3}, size_t{4}, size_t{5}}) {
+        CAPTURE(dep);
+        REQUIRE_FALSE(can_swap(hir.ops[dep], table_op, hir));
+        REQUIRE_FALSE(can_swap(table_op, hir.ops[dep], hir));
+    }
+    // Unrelated quantum operations and Pauli noise commute across RECORD_TABLE.
+    REQUIRE(can_swap(table_op, hir.ops[6], hir));
+    REQUIRE(can_swap(hir.ops[6], table_op, hir));
+    const HirModule noisy = clifft::trace(clifft::parse(
+        "CONTROL_TABLE[lut](1, 0)\nM 0\nX_ERROR(0.1) 1\nMCONTROL[lut] rec[-1]\nZ_ERROR(0.1) 1"));
+    REQUIRE(noisy.ops[2].op_type() == OpType::RECORD_TABLE);
+    for (size_t noise : {size_t{1}, size_t{3}}) {
+        REQUIRE(can_swap(noisy.ops[noise], noisy.ops[2], noisy));
+        REQUIRE(can_swap(noisy.ops[2], noisy.ops[noise], noisy));
+    }
+
+    const auto dependence = detail::ScheduleDependence::build(hir);
+    const auto inputs = dependence.predecessors(2);
+    REQUIRE(std::ranges::find(inputs, 0U) != inputs.end());
+    REQUIRE(std::ranges::find(inputs, 1U) != inputs.end());
+    // Unrelated movable T_GATE at index 6 does not depend on the classical ops.
+    REQUIRE(dependence.predecessors(6).empty());
+}
+
+TEST_CASE("Control table lookups match the dense oracle and compact executors",
+          "[conditioned][sampling]") {
+    const auto check_exact = [](const std::string& source, bool runtime_frame = true) {
+        CAPTURE(source);
+        const Circuit circuit = clifft::parse(source);
+        const ExactPlanDistribution expected = compute_dense_circuit_distribution(circuit);
+        HirModule hir = clifft::trace(circuit);
+        const SamplingPlan plan = sampling::plan_sampling(hir, {.runtime_frame = runtime_frame});
+        require_distributions_equal(expected, compute_exact_plan_distribution(plan));
+        default_hir_pass_manager().run(hir);
+        require_distributions_equal(
+            expected, compute_exact_hir_distribution(hir, {.runtime_frame = runtime_frame}));
+    };
+
+    SECTION("multi-bit big-endian input index and output bit order") {
+        check_exact(R"(
+            CONTROL_TABLE[decode](0, 1, 1, 3, 2, 0, 2, 1)
+            H 0 1 2 3 4
+            T 3
+            M 0 1 2
+            MCONTROL[decode](2) rec[-3] !rec[-2] rec[-1]
+            CS rec[-2] 3
+            CH !rec[-1] 4
+            H 3 4
+            M 3 4
+        )");
+    }
+
+    SECTION("one table reused across multiple calls and output widths") {
+        check_exact(R"(
+            CONTROL_TABLE[lut](0, 3, 1, 2)
+            H 0 1 2
+            M 0 1
+            MCONTROL[lut](2) rec[-2] rec[-1]
+            CS rec[-2] 2
+            MCONTROL[lut](3) rec[-2] !rec[-1]
+            CX rec[-3] 2
+            CZ rec[-1] 2
+            H 2
+            M 2
+        )");
+    }
+
+    SECTION("readout noise before and after MCONTROL") {
+        check_exact(R"(
+            CONTROL_TABLE[and2](0, 0, 0, 1)
+            H 0 1 2
+            M 0 1
+            READOUT_NOISE(0.2) rec[-2]
+            MCONTROL[and2] rec[-2] rec[-1]
+            READOUT_NOISE(0.25) rec[-1]
+            CS rec[-1] 2
+            H 2
+            M 2
+            DETECTOR rec[-2]
+            OBSERVABLE_INCLUDE(0) rec[-1] rec[-2]
+        )");
+    }
+
+    SECTION("packed and shared execution with postselection and compact outputs") {
+        // Pauli feedback from a 2-output MCONTROL flips active T-gate signs
+        // without a runtime frame, exercising BatchExecutor, SharingExecutor +
+        // SharingKey, EarlyPostselection, and compact_outputs together.
+        const std::string source = R"(
+            CONTROL_TABLE[syn](0, 3, 2, 1)
+            H 0 1 2 3
+            T 2 3
+            X_ERROR(0.2) 0
+            Z_ERROR(0.15) 2
+            M 0 1
+            MCONTROL[syn](2) rec[-2] rec[-1]
+            CX rec[-2] 2
+            CZ rec[-1] 3
+            H 3
+            T 2 3
+            CX 2 3
+            T_DAG 3
+            H 2 3
+            M 2 3
+            DETECTOR rec[-4] rec[-3]
+            DETECTOR rec[-2] rec[-1]
+            OBSERVABLE_INCLUDE(0) rec[-1] rec[-3]
+        )";
+        Circuit circuit = clifft::parse(source);
+        HirModule hir = clifft::trace(circuit);
+        hir.postselection.mask = {1, 0};
+        const SamplingPlan plan =
+            sampling::plan_sampling(hir, {.postselection_mask = hir.postselection.mask});
+        REQUIRE(plan.frame_width == 0);
+        REQUIRE(plan.peak_active_width == 2);
+        const ExactPlanDistribution exact = compute_exact_plan_distribution(plan);
+        double expected_obs_given_kept = 0.0;
+        const double pass_prob = 1.0 - exact.discarded_probability;
+        REQUIRE(pass_prob > 0.3);
+        for (const ExactOutcomeEntry& entry : exact.kept_outcomes) {
+            if ((entry.outcome.observables & 1U) != 0) {
+                expected_obs_given_kept += entry.probability / pass_prob;
+            }
+        }
+
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::ExecutablePlan compact = executable.compact_outputs(
+            sampling::SamplingOutputs{sampling::RecordOutputs::Syndromes},
+            /*early_postselection=*/true, /*survivor_counts=*/false);
+        constexpr uint32_t kBatch = 256;
+        constexpr uint32_t kBatches = 40;
+        constexpr uint32_t kShots = kBatch * kBatches;
+
+        // BatchExecutor on the compact plan
+        {
+            const sampling::PreparedBatchNoise noise(compact, sampling::BatchNoiseMode::Dense);
+            sampling::BatchExecutor batch_exec(compact, kBatch, sampling::BatchOutputMode::Rows,
+                                               sampling::BatchSamplingMode::Ordinary, &noise);
+            const SeedRoot root = seed_root_from_seed(9101);
+            uint32_t kept = 0;
+            uint32_t obs_ones = 0;
+            for (uint32_t b = 0; b < kBatches; ++b) {
+                batch_exec.run_batch(root, b * kBatch, kBatch);
+                kept += batch_exec.surviving_shots();
+                for (uint32_t lane = 0; lane < batch_exec.surviving_shots(); ++lane) {
+                    REQUIRE_FALSE(batch_exec.detector(lane, 0));
+                    obs_ones += batch_exec.observable(lane, 0) ? 1U : 0U;
+                }
+            }
+            const double pass_sigma = std::sqrt(pass_prob * (1.0 - pass_prob) / kShots);
+            REQUIRE(std::abs(double(kept) / kShots - pass_prob) <= 6.0 * pass_sigma);
+            const double obs_sigma =
+                std::sqrt(expected_obs_given_kept * (1.0 - expected_obs_given_kept) / kept);
+            REQUIRE(std::abs(double(obs_ones) / kept - expected_obs_given_kept) <= 6.0 * obs_sigma);
+        }
+
+        // SharingExecutor with SharingKey on the compact plan
+        {
+            const sampling::PreparedBatchNoise noise(compact, sampling::BatchNoiseMode::Dense);
+            const sampling::EarlyPostselection checks(compact, /*enabled=*/true);
+            const sampling::SharingKey key(compact);
+            REQUIRE(key.separates_groups());
+            sampling::SharingExecutor shared_exec(compact, noise, checks, kBatch, 2, true, &key,
+                                                  sampling::kDefaultSharedWorkerStateBudget,
+                                                  sampling::BatchOutputMode::AggregateSurvivors);
+            const SeedRoot root = seed_root_from_seed(9102);
+            uint32_t kept = 0;
+            uint64_t splits = 0;
+            std::array<uint64_t, 1> obs_counts{0};
+            for (uint32_t b = 0; b < kBatches; ++b) {
+                shared_exec.run_batch(root, b * kBatch, kBatch);
+                kept += shared_exec.surviving_shots();
+                splits += shared_exec.num_splits();
+                (void)shared_exec.accumulate_survivor_counts(obs_counts);
+            }
+            REQUIRE(splits > 0);
+            const double pass_sigma = std::sqrt(pass_prob * (1.0 - pass_prob) / kShots);
+            REQUIRE(std::abs(double(kept) / kShots - pass_prob) <= 6.0 * pass_sigma);
+            const double obs_sigma =
+                std::sqrt(expected_obs_given_kept * (1.0 - expected_obs_given_kept) / kept);
+            REQUIRE(std::abs(double(obs_counts[0]) / kept - expected_obs_given_kept) <=
+                    6.0 * obs_sigma);
+        }
+    }
+}
+
+TEST_CASE("Control tables integrate with early postselection and sharing predicates",
+          "[conditioned][sampling]") {
+    SECTION("entrance checks retain table output symbols when records are kept") {
+        const Circuit circuit = clifft::parse(R"(
+            CONTROL_TABLE[id](0, 1)
+            H 0 3 4
+            T 3 4
+            CX 3 4
+            T 4
+            H 3 4
+            X_ERROR(0.3) 2
+            M 0 2
+            MCONTROL[id] rec[-2]
+            DETECTOR rec[-1] rec[-2]
+            M 3 4
+        )");
+        HirModule hir = clifft::trace(circuit);
+        hir.postselection.mask = {1};
+        const SamplingPlan plan =
+            sampling::plan_sampling(hir, {.postselection_mask = hir.postselection.mask});
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::EarlyPostselection checks(executable, /*enabled=*/true);
+        // DETECTOR rec[-1] ^ rec[-2] reads the MCONTROL output symbol (from
+        // random M 0) alongside the X_ERROR(0.3) 2 fault symbol, so it cannot
+        // collapse to a pure-noise entrance check before MCONTROL runs.
+        REQUIRE(checks.num_checks() == 0);
+
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        constexpr uint32_t kBatch = 256;
+        constexpr uint32_t kBatches = 20;
+        constexpr uint32_t kShots = kBatch * kBatches;
+        sampling::SharingExecutor shared_exec(executable, noise, checks, kBatch, 2, true, nullptr,
+                                              sampling::kDefaultSharedWorkerStateBudget,
+                                              sampling::BatchOutputMode::Rows);
+        const SeedRoot root = seed_root_from_seed(9201);
+        uint32_t kept = 0;
+        uint32_t fault_survivors = 0;
+        for (uint32_t b = 0; b < kBatches; ++b) {
+            shared_exec.run_batch(root, b * kBatch, kBatch);
+            kept += shared_exec.surviving_shots();
+            for (uint32_t lane = 0; lane < shared_exec.surviving_shots(); ++lane) {
+                REQUIRE(shared_exec.measurement(lane, 0) == shared_exec.measurement(lane, 1));
+                fault_survivors += shared_exec.measurement(lane, 1);
+            }
+        }
+        const double pass_sigma = std::sqrt(0.25 / kShots);
+        REQUIRE(std::abs(double(kept) / kShots - 0.5) <= 6.0 * pass_sigma);
+        const double fault_sigma = std::sqrt(0.21 / kept);
+        REQUIRE(std::abs(double(fault_survivors) / kept - 0.3) <= 6.0 * fault_sigma);
+    }
+
+    SECTION("reusable unitary prefix and trajectory divergence account for table outputs") {
+        // An MCONTROL output that feeds no downstream expression leaves a
+        // unitary prefix reusable; one that feeds a later expression rejects it.
+        const auto build_exec = [](std::string_view text) {
+            const HirModule hir = clifft::trace(clifft::parse(text));
+            return sampling::ExecutablePlan(sampling::plan_sampling(hir));
+        };
+        const sampling::ExecutablePlan inert = build_exec(R"(
+            CONTROL_TABLE[id](0, 1)
+            MPAD 0
+            MCONTROL[id] rec[-1]
+            H 0
+            T 0
+            H 0
+            M 0
+        )");
+        REQUIRE(inert.has_reusable_unitary_prefix());
+
+        const sampling::ExecutablePlan feeding = build_exec(R"(
+            CONTROL_TABLE[id](0, 1)
+            X_ERROR(0.2) 1
+            M 1
+            MCONTROL[id] rec[-1]
+            H 0
+            T 0
+            CX rec[-1] 0
+            T 0
+            H 0
+            M 0
+        )");
+        REQUIRE_FALSE(feeding.has_reusable_unitary_prefix());
+
+        // 1-input, 8-output fanout where all 8 output bits flip active T signs:
+        // divergence and shared-state reservation are both bounded by num_inputs = 1.
+        const SamplingPlan fanout_plan = sampling::plan_sampling(clifft::trace(clifft::parse(R"(
+            CONTROL_TABLE[fanout](0, 255)
+            MPAD 0
+            MCONTROL[fanout](8) rec[-1]
+            H 0 1
+            T 0 1
+            CX rec[-8] 0
+            CZ rec[-7] 0
+            CX rec[-6] 1
+            CZ rec[-5] 1
+            H 0 1
+            T 0 1
+            CX rec[-4] 0
+            CZ rec[-3] 0
+            CX rec[-2] 1
+            CZ rec[-1] 1
+            H 0 1
+            T 0 1
+            M 0 1
+        )")));
+        const sampling::ExecutablePlan fanout_exec(fanout_plan);
+        REQUIRE(fanout_exec.trajectory_divergence().mid_circuit_active_measurements == 1);
+
+        const sampling::PreparedBatchNoise noise(fanout_exec, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(fanout_exec, /*enabled=*/false);
+        const sampling::SharingKey key(fanout_exec);
+        REQUIRE(key.separates_groups());
+        sampling::SharingExecutor shared_exec(fanout_exec, noise, checks, 256, 2, true, &key,
+                                              32 * 1024, sampling::BatchOutputMode::Rows);
+        shared_exec.run_batch(seed_root_from_seed(9202), 0, 256);
+        REQUIRE(shared_exec.surviving_shots() == 256);
+
+        // Conversely, when num_inputs > splits (3 inputs, 2 sign-feeding outputs),
+        // divergence counts only the 2 sign-feeding outputs.
+        const sampling::ExecutablePlan narrow_out = build_exec(R"(
+            CONTROL_TABLE[dec](0, 1, 2, 3, 4, 5, 6, 7)
+            MPAD 0 0 0
+            MCONTROL[dec](3) rec[-3] rec[-2] rec[-1]
+            H 0 1
+            T 0 1
+            CX rec[-3] 0
+            CX rec[-2] 1
+            T 0 1
+            M 0 1
+        )");
+        REQUIRE(narrow_out.trajectory_divergence().mid_circuit_active_measurements == 2);
+    }
+}
+
 // A random circuit of Clifford gates, faults, measurements, resets, computed
 // record bits, and conditioned gates on earlier records, ending with every
 // qubit measured. With t_gates it also holds T gates, so that conditioned
@@ -543,21 +977,37 @@ std::string random_feed_forward_source(Xoshiro256PlusPlus& rng, uint32_t num_qub
         return std::to_string(a) + " " + std::to_string(b);
     };
     // The exact plan distribution enumerates every fault and the dense oracle
-    // branches on every record.
+    // branches on every visible and hidden record.
     constexpr uint32_t kMaxFaults = 5;
-    constexpr uint32_t kMaxRecords = 10;
+    constexpr uint32_t kMaxTotalRecords = 12;
     uint32_t faults = 0;
     uint32_t records = 0;
+    uint32_t total_records = num_qubits;
     uint32_t rotations = 0;
-    std::string source;
+    const uint32_t lut1_first = below(2);
+    const uint32_t e0 = below(4);
+    const uint32_t e1 = (e0 + 1 + below(3)) % 4;
+    std::string source = "CONTROL_TABLE[lut1](" + std::to_string(lut1_first) + ", " +
+                         std::to_string(1 - lut1_first) + ")\nCONTROL_TABLE[lut2](" +
+                         std::to_string(e0) + ", " + std::to_string(e1) + ", " +
+                         std::to_string(below(4)) + ", " + std::to_string(below(4)) + ")\n";
     const auto record = [&] {
         return std::string(below(4) == 0 ? "!" : "") + "rec[-" +
                std::to_string(1 + below(records)) + "]";
     };
     const auto measure = [&] {
-        constexpr const char* kMeasurements[] = {"M ", "MX ", "MY ", "MR ", "MRX ", "M !"};
-        source += kMeasurements[below(6)] + qubit() + "\n";
-        ++records;
+        if (total_records + 2 <= kMaxTotalRecords) {
+            constexpr const char* kMeasurements[] = {"M ", "MX ", "MY ", "MR ", "MRX ", "M !"};
+            const uint32_t choice = below(6);
+            source += kMeasurements[choice] + qubit() + "\n";
+            ++records;
+            total_records += (choice == 3 || choice == 4) ? 2 : 1;
+        } else {
+            constexpr const char* kMeasurements[] = {"M ", "MX ", "MY ", "M !"};
+            source += kMeasurements[below(4)] + qubit() + "\n";
+            ++records;
+            ++total_records;
+        }
     };
     const auto conditioned = [&] {
         constexpr const char* kOneQubit[] = {"CX",      "CY",         "CZ",      "CS",
@@ -626,23 +1076,38 @@ std::string random_feed_forward_source(Xoshiro256PlusPlus& rng, uint32_t num_qub
                 }
                 break;
             case 6:
-                if (records > 0 && records < kMaxRecords) {
-                    source += "MPARITY " + record();
-                    for (uint32_t extra = below(3); extra > 0; --extra) {
-                        source += " " + record();
+                if (records > 0 && total_records < kMaxTotalRecords) {
+                    if (below(2) == 0) {
+                        source += "MPARITY " + record();
+                        for (uint32_t extra = below(3); extra > 0; --extra) {
+                            source += " " + record();
+                        }
+                        source += "\n";
+                        ++records;
+                        ++total_records;
+                    } else if (records >= 2 && total_records + 2 <= kMaxTotalRecords &&
+                               below(2) == 0) {
+                        const std::string first = record();
+                        const std::string second = record();
+                        source += "MCONTROL[lut2](2) " + first + " " + second + "\n";
+                        records += 2;
+                        total_records += 2;
+                    } else {
+                        source += "MCONTROL[lut1] " + record() + "\n";
+                        ++records;
+                        ++total_records;
                     }
-                    source += "\n";
-                    ++records;
                 }
                 break;
             case 7:
-                if (below(2) == 0) {
+                if (below(2) == 0 && total_records < kMaxTotalRecords) {
                     source += "R " + qubit() + "\n";
+                    ++total_records;
                     break;
                 }
                 [[fallthrough]];
             case 8:
-                if (records < kMaxRecords) {
+                if (total_records < kMaxTotalRecords) {
                     measure();
                 }
                 break;
@@ -670,6 +1135,7 @@ struct FeedForwardCoverage {
     uint32_t retired = 0;
     uint32_t released = 0;
     uint32_t parity_controlled = 0;
+    uint32_t table_controlled = 0;
 };
 
 // Checks the frame plan of a source against the dense oracle, from the traced
@@ -691,6 +1157,7 @@ SamplingPlan check_feed_forward(const std::string& source, FeedForwardCoverage& 
     coverage.retired += count_actions<sampling::RetireFrame>(plan) != 0;
     coverage.released += count_actions<sampling::ReleaseFrameCoordinate>(plan) != 0;
     coverage.parity_controlled += framed && source.find("MPARITY") != std::string::npos;
+    coverage.table_controlled += framed && source.find("MCONTROL") != std::string::npos;
     return plan;
 }
 
@@ -704,10 +1171,12 @@ TEST_CASE("Random feed-forward circuits match the dense oracle", "[conditioned][
             const SamplingPlan plan = check_feed_forward(source, coverage);
             REQUIRE(plan.peak_active_width == 0);
         }
-        CAPTURE(coverage.framed, coverage.retired, coverage.parity_controlled);
+        CAPTURE(coverage.framed, coverage.retired, coverage.parity_controlled,
+                coverage.table_controlled);
         REQUIRE(coverage.framed >= 200);
         REQUIRE(coverage.retired >= 50);
         REQUIRE(coverage.parity_controlled >= 50);
+        REQUIRE(coverage.table_controlled >= 50);
     }
     SECTION("rounds beside a qubit that stays in the frame") {
         // Qubit 1 takes a conditioned gate and is measured last. Each round
@@ -777,8 +1246,9 @@ void require_counts_follow(const SamplingPlan& plan, const std::map<uint64_t, ui
 }
 
 // Samples a frame plan on the scalar executor and on the shared one, and
-// requires both to follow its exact distribution.
-void require_sampling_follows(const SamplingPlan& plan, uint64_t seed) {
+// requires both to follow its exact distribution. Returns whether the shared
+// executor split into multiple trajectory groups.
+bool require_sampling_follows(const SamplingPlan& plan, uint64_t seed) {
     constexpr uint32_t kCapacity = 500;
     constexpr uint32_t kBatches = 16;
     constexpr uint32_t kShots = kCapacity * kBatches;
@@ -804,10 +1274,12 @@ void require_sampling_follows(const SamplingPlan& plan, uint64_t seed) {
     const SeedRoot root = seed_root_from_seed(seed + 1);
     std::map<uint64_t, uint32_t> counts;
     uint64_t splits = 0;
+    uint32_t peak_groups = 0;
     for (uint32_t batch = 0; batch < kBatches; ++batch) {
         executor.run_batch(root, batch * kCapacity, kCapacity);
         REQUIRE(executor.surviving_shots() == kCapacity);
         splits += executor.num_splits();
+        peak_groups = std::max(peak_groups, executor.peak_groups());
         for (uint32_t lane = 0; lane < kCapacity; ++lane) {
             uint64_t bits = 0;
             for (uint32_t record = 0; record < plan.num_visible_records; ++record) {
@@ -817,13 +1289,14 @@ void require_sampling_follows(const SamplingPlan& plan, uint64_t seed) {
         }
     }
     require_counts_follow(plan, counts, kShots);
-    REQUIRE(splits > 0);
+    return splits > 0 || peak_groups > 1;
 }
 
 TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
           "[conditioned][sampling]") {
     Xoshiro256PlusPlus rng(0x7061);
     uint32_t sampled = 0;
+    uint32_t split_trials = 0;
     for (uint32_t trial = 0; sampled < 24; ++trial) {
         const std::string source = random_feed_forward_source(rng, 2 + trial % 3, trial % 2 == 1);
         CAPTURE(trial, source);
@@ -832,8 +1305,12 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
             continue;
         }
         ++sampled;
-        require_sampling_follows(plan, 7060 + 2 * trial);
+        split_trials += require_sampling_follows(plan, 7060 + 2 * trial) ? 1U : 0U;
     }
+    // Unlike MPARITY, the planner keeps MCONTROL outputs as opaque symbols even
+    // when their inputs are deterministic |0> measurements, so a few random
+    // circuits emit conditional Cliffords that evaluate identically across shots.
+    REQUIRE(split_trials >= 20);
 
     // Rounds that release a frame coordinate before each conditioned gate.
     const std::string rounds =
@@ -845,7 +1322,7 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
     CAPTURE(rounds);
     const SamplingPlan plan = frame_plan(clifft::parse(rounds));
     REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) >= 1);
-    require_sampling_follows(plan, 7200);
+    REQUIRE(require_sampling_follows(plan, 7200));
 
     // One qubit measured, reset, and gated again each round, which shots
     // that differ in its outcomes share after each release.
@@ -858,7 +1335,7 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
     CAPTURE(reused);
     const SamplingPlan reused_plan = frame_plan(clifft::parse(reused));
     REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(reused_plan) >= 2);
-    require_sampling_follows(reused_plan, 7300);
+    REQUIRE(require_sampling_follows(reused_plan, 7300));
 }
 
 }  // namespace

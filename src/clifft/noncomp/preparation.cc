@@ -101,10 +101,13 @@ ResolvedNonComputationalCircuit prepare_circuit(const Circuit& circuit,
     for (const AstNode& node : circuit.nodes) {
         const bool y_feedback =
             node.gate == GateType::CY && !node.targets.empty() && node.targets[0].is_rec();
-        if (is_conditioned_phase_gate(node.gate) || node.gate == GateType::MPARITY || y_feedback) {
+        const bool computed_record = node.gate == GateType::MPARITY ||
+                                     node.gate == GateType::CONTROL_TABLE ||
+                                     node.gate == GateType::MCONTROL;
+        if (is_conditioned_phase_gate(node.gate) || computed_record || y_feedback) {
             throw std::invalid_argument(
                 "sample_noncomputational: " + std::string(gate_name(node.gate)) +
-                (node.gate == GateType::MPARITY ? "" : " under a record control") +
+                (computed_record ? "" : " under a record control") +
                 " is not supported in noncomputational sampling");
         }
     }

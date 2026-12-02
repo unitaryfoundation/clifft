@@ -101,6 +101,10 @@ class BatchClassicalState {
     void execute_action(const ExecutablePlan::ExecuteDormantMeasurement& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteClassicalRecord& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteSymbolDefinition& action) noexcept;
+    void execute_action(const ExecutablePlan::ExecuteControlTable& action) noexcept;
+    void lookup_control_table_entries(const ExecutablePlan::ExecuteControlTable& action) noexcept;
+    [[nodiscard]] uint32_t extract_control_table_output(
+        const ExecutablePlan::ExecuteControlTable& action, uint32_t output_offset) noexcept;
     void execute_action(const ExecutablePlan::ExecuteReadoutNoise& action) noexcept;
     void execute_action(const ExecutablePlan::ExecuteObservable& action) noexcept;
 
@@ -135,6 +139,7 @@ class BatchClassicalState {
     PackedBitColumns forced_readout_;
     std::vector<uint64_t> live_words_;
     std::vector<uint64_t> scratch_words_;
+    std::vector<uint32_t> table_entries_;
     uint32_t live_count_ = 0;
     uint32_t active_lanes_ = 0;
 };

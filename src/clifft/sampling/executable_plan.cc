@@ -64,6 +64,14 @@ bool ExecutablePlan::has_reusable_unitary_prefix() const noexcept {
                     add_work(saturating_multiply_u64(uint64_t{1} << rot.active_width,
                                                      uint64_t{2} << rot.orbit_rank));
                     return false;
+                } else if constexpr (std::is_same_v<T, ExecuteControlTable>) {
+                    for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                        const uint32_t sym = control_table_outputs_[typed.output_begin + j];
+                        if (!expression_dependencies_.dependent_registers(sym).empty()) {
+                            return true;
+                        }
+                    }
+                    return false;
                 } else if constexpr (std::is_same_v<T, ExecuteClassicalRecord> ||
                                      std::is_same_v<T, ExecuteSymbolDefinition> ||
                                      std::is_same_v<T, ExecuteReadoutNoise> ||
@@ -255,6 +263,14 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
             ++divergence.mid_circuit_active_measurements;
         } else if (const auto* frame = std::get_if<ExecuteFrameMeasurement>(&action)) {
             divergence.mid_circuit_active_measurements += feeds_sign(frame->branch) ? 1 : 0;
+        } else if (const auto* table = std::get_if<ExecuteControlTable>(&action)) {
+            uint32_t splits = 0;
+            for (uint32_t j = 0; j < table->num_outputs; ++j) {
+                const uint32_t sym = control_table_outputs_[table->output_begin + j];
+                splits += feeds_sign(sym) ? 1U : 0U;
+            }
+            divergence.mid_circuit_active_measurements +=
+                std::min<uint32_t>(splits, table->num_inputs);
         }
     }
     return divergence;

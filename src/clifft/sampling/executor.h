@@ -207,6 +207,9 @@ class Executor {
     void execute_action(const ExecutablePlan::ExecuteSymbolDefinition& action,
                         std::span<const uint8_t> forced_records, ReplayResult& result) noexcept;
     template <ShotMode Mode>
+    void execute_action(const ExecutablePlan::ExecuteControlTable& action,
+                        std::span<const uint8_t> forced_records, ReplayResult& result) noexcept;
+    template <ShotMode Mode>
     void execute_action(const ExecutablePlan::ExecuteReadoutNoise& action,
                         std::span<const uint8_t> forced_records, ReplayResult& result) noexcept;
     void execute_action(const ExecutablePlan::ExecuteDetector& action,

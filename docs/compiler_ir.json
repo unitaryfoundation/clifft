@@ -97,6 +97,14 @@
       "display": [
         "RECORD_PARITY"
       ]
+    },
+    "RECORD_TABLE": {
+      "category": "Feedback",
+      "summary": "Computed record bits: classical table lookup on earlier measurement records.",
+      "detail": "Reads n earlier measurement record bits left to right as a binary index into the named CONTROL_TABLE and writes the m-bit entry in big-endian record order to consecutive new measurement record slots. Emitted for MCONTROL. Downstream detectors, observables, readout noise, and conditioned gates can reference the resulting slots like any physical measurement record.",
+      "display": [
+        "RECORD_TABLE"
+      ]
     }
   },
   "plan_actions": {
@@ -165,6 +173,12 @@
       "summary": "Names an affine expression as a reusable symbol without writing a record.",
       "detail": "Gives a parity of previously available symbols its own symbol id so later actions can reference it compactly. Pure bookkeeping: no record slot is written and no state is touched.",
       "operands": "symbol, value"
+    },
+    "CONTROL_TABLE": {
+      "category": "Classical",
+      "summary": "Evaluates a classical lookup table and writes its output symbols and records.",
+      "detail": "Evaluates the input affine expressions left to right as a binary index into a compiled control table, assigns fresh Boolean symbols to the selected entry's m output bits (most significant bit first), and writes those bits to the corresponding measurement record slots without touching the quantum state.",
+      "operands": "table, inputs, outputs, records"
     },
     "READOUT_NOISE": {
       "category": "Classical",

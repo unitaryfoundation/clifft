@@ -64,6 +64,8 @@ std::string_view symbol_kind_name(SymbolKind kind) {
             return "readout";
         case SymbolKind::Instrument:
             return "instrument";
+        case SymbolKind::ControlTable:
+            return "control_table";
     }
     return "unknown";
 }
@@ -156,6 +158,28 @@ void write_action_body(std::ostream& out, const SamplingAction& action,
             } else if constexpr (std::is_same_v<T, DefineSymbol>) {
                 out << "DEFINE_SYMBOL s" << index(typed.symbol)
                     << " value=" << format_expression(typed.value, max_expression_terms);
+            } else if constexpr (std::is_same_v<T, LookupControlTable>) {
+                out << "CONTROL_TABLE table=" << index(typed.table) << " inputs=";
+                for (size_t i = 0; i < typed.inputs.size(); ++i) {
+                    if (i != 0) {
+                        out << ',';
+                    }
+                    out << format_expression(typed.inputs[i], max_expression_terms);
+                }
+                out << " outputs=";
+                for (size_t i = 0; i < typed.outputs.size(); ++i) {
+                    if (i != 0) {
+                        out << ',';
+                    }
+                    out << 's' << index(typed.outputs[i]);
+                }
+                out << " records=";
+                for (size_t i = 0; i < typed.records.size(); ++i) {
+                    if (i != 0) {
+                        out << ',';
+                    }
+                    out << 'r' << index(typed.records[i]);
+                }
             } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
                 out << "READOUT_NOISE flip=s" << index(typed.flip)
                     << " source=" << format_expression(typed.source, max_expression_terms)
@@ -264,6 +288,9 @@ std::string SamplingPlan::inspect() const {
     if (frame_width != 0) {
         out << " frame_width=" << frame_width;
     }
+    if (!control_tables.empty()) {
+        out << " control_tables=" << control_tables.size();
+    }
     out << " visible_records=" << num_visible_records << " hidden_records=" << num_hidden_records
         << " noise_sites=" << presampled_noise_sites.size()
         << " instrument_sites=" << instrument_distributions.size() << " detectors=" << num_detectors
@@ -285,6 +312,12 @@ std::string SamplingPlan::inspect() const {
                 << format_double_roundtrip(outcome.probability);
         }
         out << '\n';
+    }
+    for (size_t table_index = 0; table_index < control_tables.size(); ++table_index) {
+        const PlanControlTable& table = control_tables[table_index];
+        out << "  control_table " << table_index
+            << " inputs=" << static_cast<uint32_t>(table.num_inputs)
+            << " entries=" << table.entries.size() << '\n';
     }
     out << "actions=" << actions.size() << '\n';
     for (uint32_t i = 0; i < actions.size(); ++i) {

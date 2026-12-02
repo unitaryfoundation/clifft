@@ -7,10 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <fast_float/fast_float.h>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -237,6 +239,7 @@ class Parser {
     std::string_view text_;
     size_t max_ops_;
     bool previous_correlated_error_link_ = false;
+    std::unordered_set<std::string> defined_control_tables_;
 
     void parse_line(std::string_view line, uint32_t& line_num, Circuit& circuit,
                     std::string_view& remaining, uint32_t depth) {
@@ -290,8 +293,22 @@ class Parser {
         }
         // Restricted here, before the discarded-annotation and parser-rewrite
         // paths return, so no instruction can silently drop a tag.
-        if (!tag.empty() && gate_name != "LEVEL_TRANSITION") {
-            throw ParseError("Tags are only supported on LEVEL_TRANSITION", line_num);
+        if (!tag.empty() && gate_name != "LEVEL_TRANSITION" && gate_name != "CONTROL_TABLE" &&
+            gate_name != "MCONTROL") {
+            throw ParseError(
+                "Tags are only supported on LEVEL_TRANSITION, CONTROL_TABLE, and MCONTROL",
+                line_num);
+        }
+
+        if (gate_name == "CONTROL_TABLE") {
+            previous_correlated_error_link_ = false;
+            parse_control_table(std::move(tag), rest, line_num, circuit);
+            return;
+        }
+        if (gate_name == "MCONTROL") {
+            previous_correlated_error_link_ = false;
+            parse_mcontrol(std::move(tag), rest, line_num, circuit);
+            return;
         }
 
         // Parse optional parenthesized arguments (comma-separated floats).
@@ -1519,6 +1536,124 @@ class Parser {
         }
         circuit.nodes.push_back({GateType::MPARITY, std::move(targets), {}, line_num});
         circuit.num_measurements++;
+    }
+
+    // Parse CONTROL_TABLE[name](e_0, ..., e_{2^n - 1}) with 1 <= n <= 16.
+    void parse_control_table(std::string tag, std::string_view rest, uint32_t line_num,
+                             Circuit& circuit) {
+        if (tag.empty()) {
+            throw ParseError("CONTROL_TABLE requires a [name] tag", line_num);
+        }
+        if (!defined_control_tables_.insert(tag).second) {
+            throw ParseError("Duplicate CONTROL_TABLE name: " + tag, line_num);
+        }
+        if (rest.empty() || rest.front() != '(') {
+            throw ParseError("CONTROL_TABLE requires parenthesized integer entries", line_num);
+        }
+        const size_t close_paren = rest.find(')');
+        if (close_paren == std::string_view::npos) {
+            throw ParseError("Unclosed parenthesis", line_num);
+        }
+        const std::string_view after_paren = trim(rest.substr(close_paren + 1));
+        if (!after_paren.empty()) {
+            throw ParseError("CONTROL_TABLE takes no targets", line_num);
+        }
+
+        std::string_view entries_str = trim(rest.substr(1, close_paren - 1));
+        if (entries_str.empty()) {
+            throw ParseError("CONTROL_TABLE requires 2^n entries with 1 <= n <= 16", line_num);
+        }
+
+        std::vector<double> entries;
+        while (true) {
+            const size_t comma_pos = entries_str.find(',');
+            const std::string_view token =
+                trim(comma_pos == std::string_view::npos ? entries_str
+                                                         : entries_str.substr(0, comma_pos));
+            if (token.empty()) {
+                throw ParseError("Invalid CONTROL_TABLE entry", line_num);
+            }
+            if (entries.size() >= kMaxControlTableEntries) {
+                throw ParseError("CONTROL_TABLE requires 2^n entries with 1 <= n <= 16", line_num);
+            }
+            uint32_t entry = 0;
+            const auto parsed = std::from_chars(token.data(), token.data() + token.size(), entry);
+            if (parsed.ec == std::errc::result_out_of_range) {
+                throw ParseError("CONTROL_TABLE entry exceeds 32-bit unsigned integer range: " +
+                                     std::string(token),
+                                 line_num);
+            }
+            if (parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size()) {
+                throw ParseError("Invalid CONTROL_TABLE entry: " + std::string(token), line_num);
+            }
+            entries.push_back(static_cast<double>(entry));
+            if (comma_pos == std::string_view::npos) {
+                break;
+            }
+            entries_str = trim(entries_str.substr(comma_pos + 1));
+        }
+
+        if (entries.size() < 2 || !std::has_single_bit(entries.size())) {
+            throw ParseError("CONTROL_TABLE requires 2^n entries with 1 <= n <= 16", line_num);
+        }
+        circuit.nodes.push_back(
+            {GateType::CONTROL_TABLE, {}, std::move(entries), line_num, std::move(tag)});
+    }
+
+    // Parse MCONTROL[name](m) inputs (or MCONTROL[name] inputs, defaulting to m = 1).
+    void parse_mcontrol(std::string tag, std::string_view rest, uint32_t line_num,
+                        Circuit& circuit) {
+        if (tag.empty()) {
+            throw ParseError("MCONTROL requires a [name] tag", line_num);
+        }
+
+        uint32_t num_outputs = 1;
+        std::vector<double> args;
+        if (!rest.empty() && rest.front() == '(') {
+            const size_t close_paren = rest.find(')');
+            if (close_paren == std::string_view::npos) {
+                throw ParseError("Unclosed parenthesis", line_num);
+            }
+            const std::string_view arg_str = trim(rest.substr(1, close_paren - 1));
+            uint32_t parsed_outputs = 0;
+            const auto parsed =
+                std::from_chars(arg_str.data(), arg_str.data() + arg_str.size(), parsed_outputs);
+            if (arg_str.empty() || parsed.ec != std::errc{} ||
+                parsed.ptr != arg_str.data() + arg_str.size() || parsed_outputs < 1 ||
+                parsed_outputs > kMaxControlTableOutputs) {
+                throw ParseError("MCONTROL output bit count must be an integer in [1, 32]",
+                                 line_num);
+            }
+            num_outputs = parsed_outputs;
+            args.push_back(static_cast<double>(num_outputs));
+            rest = trim(rest.substr(close_paren + 1));
+        }
+
+        std::vector<Target> targets;
+        while (true) {
+            const std::string_view token = next_token(rest);
+            if (token.empty()) {
+                break;
+            }
+            if (!is_rec_token(token)) {
+                throw ParseError("MCONTROL targets must be rec[-k] references", line_num);
+            }
+            if (targets.size() >= kMaxControlTableInputs) {
+                throw ParseError("MCONTROL accepts at most 16 input record targets", line_num);
+            }
+            targets.push_back(parse_target(token, line_num, circuit));
+        }
+        if (targets.empty()) {
+            throw ParseError("Gate MCONTROL requires targets", line_num);
+        }
+        if (uint64_t{circuit.num_measurements} + num_outputs >
+            std::numeric_limits<uint32_t>::max()) {
+            throw ParseError("Measurement record count overflow", line_num);
+        }
+
+        circuit.nodes.push_back(
+            {GateType::MCONTROL, std::move(targets), std::move(args), line_num, std::move(tag)});
+        circuit.num_measurements += num_outputs;
     }
 
     // Parse DETECTOR with rec[-k] targets.

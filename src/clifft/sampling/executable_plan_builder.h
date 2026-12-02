@@ -132,6 +132,7 @@ class ExecutablePlanBuilder {
     ExecutorBackend backend_ = ExecutorBackend::Scalar;
     ExpressionInterner expressions_;
     std::vector<uint32_t> boundary_noise_starts_;
+    std::vector<uint32_t> control_table_entry_begins_;
     CommutingFramePrefix frame_prefix_;
     // Stored frame Paulis by their X and Z words, so equal ones share an index.
     std::map<std::vector<uint64_t>, uint32_t> frame_pauli_indices_;

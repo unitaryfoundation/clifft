@@ -194,8 +194,8 @@ Target and control rules:
 - **Readout noise:** Conditions read the recorded measurement bit after any
   `READOUT_NOISE` applied to that record.
 - **Single classical control:** A gate accepts one controlling record per group.
-  To condition on the parity of multiple outcomes, compute a record bit first
-  with [`MPARITY`](#computed-record-bits).
+  To condition on the parity or a decoded function of multiple outcomes, compute
+  record bits first with [`MPARITY` or `MCONTROL`](#computed-record-bits).
 - **Qubit controls and `CZ` symmetry:** When the first target of a group is a
   qubit, only `CX`, `CY`, `CZ`, `CH`, `CCX`, and `CCZ` are valid (retaining their
   standard controlled-gate definitions); instructions such as `CS 0 1` are
@@ -224,14 +224,17 @@ quarter turns and Pauli feedback under the same record (for example,
 
 This `C`-prefixed syntax follows [Magna](../acknowledgments.md#magna). Upstream
 Stim accepts `CX`, `CY`, and `CZ` with uninverted `rec[-k]` controls and rejects
-all other conditioned forms and `MPARITY` as unknown instructions rather than
-silently ignoring them.
+all other conditioned forms, `MPARITY`, `CONTROL_TABLE`, and `MCONTROL` as
+unknown instructions rather than silently ignoring them.
 
 ### Computed Record Bits
 
-When a correction depends on multiple measurements—such as the parity of a
-logical readout—`MPARITY` computes the XOR parity of the listed `rec[-k]`
-targets and appends the result to the measurement record:
+When a correction depends on multiple measurements—such as a logical readout
+parity or a syndrome-decoded correction—`MPARITY` and `CONTROL_TABLE` /
+`MCONTROL` derive new classical record bits from earlier `rec[-k]` entries.
+
+`MPARITY` computes the XOR parity of the listed `rec[-k]` targets and appends
+one bit to the measurement record:
 
 ```
 M 7 8 9
@@ -239,15 +242,40 @@ MPARITY rec[-3] rec[-2] rec[-1]    # appends parity as a fourth record bit
 CS rec[-1] 0                       # applies S when the parity is 1
 ```
 
-Prefixing an input target with `!` inverts its contribution (`MPARITY !rec[-1]`
-appends the complement of the preceding record). Computed parity bits behave
-like ordinary measurement records: they increment `num_measurements`, appear in
-sampled measurement arrays, and can be referenced by `DETECTOR`,
-`OBSERVABLE_INCLUDE`, `READOUT_NOISE`, conditioned gates, or subsequent
-`MPARITY` instructions. In `record_probabilities()`, any bitstring whose entry
-at an `MPARITY` slot disagrees with the parity of its inputs has probability
-zero. `MPARITY` does not accept an inline probability parameter; apply
-`READOUT_NOISE` to its record if classical bit-flip noise is needed.
+For nonlinear classical functions such as small-code syndrome lookup tables,
+`CONTROL_TABLE[name](e_0, ..., e_{2^n - 1})` defines a named table of $2^n$
+unsigned 32-bit integer entries ($1 \le n \le 16$), and `MCONTROL[name](m)`
+reads $n$ `rec[-k]` inputs and appends $m$ record bits ($1 \le m \le 32$; `(m)`
+is optional and defaults to `1`):
+
+```
+CONTROL_TABLE[decode](0, 1, 1, 3, 2, 0, 2, 1)
+M 7 8 9
+MCONTROL[decode](2) rec[-3] rec[-2] rec[-1]
+CS rec[-2] 0                       # most significant bit of the 2-bit entry
+CX rec[-1] 1                       # least significant bit of the 2-bit entry
+```
+
+Table and lookup rules:
+
+- **Big-endian bit order:** `MCONTROL` reads its $n$ input bits left to right as
+  a binary index in $[0, 2^n - 1]$ (`rec[-3]` is the $2^{n-1}$ bit above) and
+  appends the selected entry's $m$ bits most significant bit first, so the
+  appended records read in record order equal the entry.
+- **Definition and call validation:** Each `CONTROL_TABLE[name]` name must be
+  defined once before its `MCONTROL[name]` calls; one table can be called
+  multiple times, including inside `REPEAT` blocks. A call fails during tracing
+  if `name` is unbound, if the target count differs from $n$, or if any entry in
+  the table requires more than $m$ bits ($\ge 2^m$).
+- **Inverted inputs and record behavior:** Prefixing an input target with `!`
+  inverts that bit before computing the parity or table index. Computed bits
+  increment `num_measurements`, appear in sampled measurement arrays, and can be
+  referenced by `DETECTOR`, `OBSERVABLE_INCLUDE`, `READOUT_NOISE`, conditioned
+  gates, or later `MPARITY` and `MCONTROL` instructions. In
+  `record_probabilities()`, any bitstring that disagrees with a computed slot
+  has probability zero. Neither `MPARITY` nor `MCONTROL` accepts an inline
+  probability parameter; apply `READOUT_NOISE` to the resulting records if
+  classical bit-flip noise is needed.
 
 ## Measurements and Resets
 
@@ -367,7 +395,9 @@ These are accepted for compatibility with Stim circuits but have no effect.
 | `DETECTOR` | QEC detector declaration |
 | `OBSERVABLE_INCLUDE` | Observable accumulator over measurement records |
 | `MPAD` | Measurement-record padding with literal 0/1 bits |
-| `MPARITY` | [Computed record bit](#computed-record-bits) over earlier `rec[-k]` entries |
+| `MPARITY` | [Computed parity bit](#computed-record-bits) over earlier `rec[-k]` entries |
+| `CONTROL_TABLE` | Named $2^n$-entry integer [lookup table](#computed-record-bits) for `MCONTROL` |
+| `MCONTROL` | [Computed lookup bits](#computed-record-bits) from a `CONTROL_TABLE` |
 | `TICK` | Timing layer marker |
 | `QUBIT_COORDS` | Coordinate annotation (discarded) |
 | `SHIFT_COORDS` | Coordinate shift (discarded) |

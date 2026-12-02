@@ -179,6 +179,7 @@ struct BatchWorkerStorageLayout {
     size_t probability_zero_entries = 0;
     size_t probability_one_entries = 0;
     size_t lane_value_entries = 0;
+    size_t table_entry_entries = 0;
 };
 
 // Wasm omits packed storage implementations; reject accidental callers at

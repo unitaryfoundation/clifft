@@ -124,6 +124,7 @@ void apply_virtual_s_downstream(HirModule& hir, size_t start_idx, PauliMaskView 
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
             case OpType::RECORD_PARITY:
+            case OpType::RECORD_TABLE:
             case OpType::NUM_OP_TYPES:
                 break;
         }
@@ -176,6 +177,7 @@ void apply_virtual_pauli_downstream(HirModule& hir, size_t start_idx, PauliMaskV
             case OpType::DETECTOR:
             case OpType::OBSERVABLE:
             case OpType::RECORD_PARITY:
+            case OpType::RECORD_TABLE:
             case OpType::NUM_OP_TYPES:
                 break;
         }
@@ -232,6 +234,7 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
         case OpType::OBSERVABLE:
         case OpType::READOUT_NOISE:
         case OpType::RECORD_PARITY:
+        case OpType::RECORD_TABLE:
             return false;
 
         default:
