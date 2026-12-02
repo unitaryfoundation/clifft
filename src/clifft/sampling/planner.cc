@@ -1858,7 +1858,8 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     throw std::invalid_argument(
                         "sampling planner control table call input count disagrees with table");
                 }
-                if (std::bit_width(control_table_max_entries[call.table_idx]) > call.num_outputs) {
+                if (static_cast<uint32_t>(std::bit_width(
+                        control_table_max_entries[call.table_idx])) > call.num_outputs) {
                     throw std::invalid_argument(
                         "sampling planner control table entry exceeds output bit count");
                 }

@@ -800,5 +800,4 @@ def test_shared_control_table_keeps_entrance_symbols_and_bounds_fanout() -> None
         max_worker_state_bytes=32 * 1024,
     )
     assert grouped.measurements.shape == (256, 11)
-    assert np.all((grouped.measurements[:, 1:9] == 0) | (grouped.measurements[:, 1:9] == 1))
-    assert np.array_equal(grouped.measurements[:, 1], grouped.measurements[:, 0])
+    assert np.all(grouped.measurements[:, 1:9] == grouped.measurements[:, [0]])

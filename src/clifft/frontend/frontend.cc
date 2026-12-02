@@ -957,7 +957,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                         " input records, got " + std::to_string(node.targets.size()));
                 }
                 const uint32_t max_entry = control_table_max_entries[table_idx];
-                if (std::bit_width(max_entry) > num_outputs) {
+                if (static_cast<uint32_t>(std::bit_width(max_entry)) > num_outputs) {
                     throw std::invalid_argument(
                         "MCONTROL[" + node.tag + "](" + std::to_string(num_outputs) +
                         ") cannot represent table entry " + std::to_string(max_entry));

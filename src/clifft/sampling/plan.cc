@@ -762,8 +762,8 @@ void SamplingPlan::validate() const {
                         invalid_plan("action " + std::to_string(action_index) +
                                      " control table has invalid output or record count");
                     }
-                    if (std::bit_width(control_table_max_entries[table_index]) >
-                        typed.outputs.size()) {
+                    if (static_cast<size_t>(std::bit_width(
+                            control_table_max_entries[table_index])) > typed.outputs.size()) {
                         invalid_plan("action " + std::to_string(action_index) +
                                      " control table entry exceeds output bit count");
                     }
