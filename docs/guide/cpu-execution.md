@@ -43,7 +43,7 @@ calls. [Benchmark before overriding](#benchmark-before-overriding) the defaults.
 | Argument | Default | Meaning |
 |---|---|---|
 | `threads` | `1` | Total CPU worker budget; `"auto"` uses reported hardware concurrency. |
-| `batch_size` | `"auto"` | Select execution automatically; `1` forces scalar execution, another integer requests ordinary packed execution, and `"tune"` measures eligible executors and capacities. |
+| `batch_size` | `"auto"` | Select execution automatically; `1` forces scalar execution, another integer requests ordinary packed execution, and `"tune"` measures eligible executors, capacities, and noise settings. |
 | `tuning_budget_seconds` | `None` | Keyword-only soft calibration budget for `batch_size="tune"`; `None` uses 0.25 seconds. |
 | `thread_layout` | `None` | Expert `(shot_workers, intra_shot_workers)` override. |
 | `intra_shot_min_active_width` | `None` | Expert threshold for enabling an explicit intra-shot layout. |
@@ -80,11 +80,12 @@ Packed and shared execution cannot be combined with intra-shot workers.
 
 ## Budgeted batch calibration
 
-The default `batch_size="auto"` uses conservative heuristics and may miss a
-faster batch size for your circuit. Set `batch_size="tune"` to briefly measure
-batch sizes for your circuit and simulation settings, then run all requested
-shots using the fastest measured choice. Calibration adds overhead, so it is
-most useful for longer sampling jobs.
+The default `batch_size="auto"` uses conservative plan-only rules and may miss
+a faster configuration for your circuit. Set `batch_size="tune"` to briefly
+measure candidates on your circuit, machine, and call settings, then run all
+requested shots with the fastest one. Calibration takes its whole time budget,
+so it pays off on long sampling jobs and on repeated calls that reuse its
+selection.
 
 ```python
 import clifft
@@ -99,6 +100,21 @@ result = clifft.sample(
 )
 print(result.batch_tuning.batch_size)
 ```
+
+Calibration first sweeps batch capacities: ordinary scalar and packed
+execution, and shared execution where the plan supports it. With
+`sharing="auto"` it compares both. On a plan without coefficients the shared
+candidates are packed batches of up to 8192 lanes with early postselection.
+It then varies one setting of the fastest candidate at a time: `group_by_noise`
+for a shared batch, then `noise_preparation` for a packed or shared batch. An
+explicit `sharing`, `group_by_noise`, or `noise_preparation` is kept and not
+varied. A candidate measured at under half the rate of the current best stops
+after one timed probe, which leaves more of the budget for close candidates.
+
+Ordinary workers are built on every call, so their setup counts against a
+candidate over the requested shots. Shared workers stay with the `Program`
+between calls, so shared candidates compare by warm throughput, and the
+selected trial's workers serve the requested shots.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
 calibration time: in-progress calibration trials can finish after the deadline
@@ -116,13 +132,11 @@ before the requested shots run. Keep these points in mind:
   and warns that calibration could not fit. Fewer workers or fewer retained
   record types can make calibration fit; a longer time budget does not help.
 
-The selected executor, capacity, and timings are returned in `result.batch_tuning`,
-and the resolved settings appear on `result.execution`. When `sharing="auto"` on
-nonzero-width plans, calibration evaluates both ordinary and shared candidates;
-pin `sharing=True` or `sharing=False` to calibrate within one executor. To
-reproduce a calibrated run, pass `batch_size=result.execution.batch_size`
-together with `sharing=result.execution.sharing` and any explicit noise or
-grouping overrides; a numeric `batch_size` with `sharing="auto"` selects
+The selected configuration and timings are returned in `result.batch_tuning`,
+and the resolved settings appear on `result.execution`. Pin `sharing=True` or
+`sharing=False` to calibrate within one executor. To reproduce a calibrated
+run, pass `batch_size`, `sharing`, `group_by_noise`, and `noise_preparation`
+from `result.execution`; a numeric `batch_size` with `sharing="auto"` selects
 ordinary execution and does not reproduce a shared call. Retune when the
 workload or machine changes; selections are not cached automatically.
 
@@ -136,6 +150,7 @@ workload or machine changes; selections are not cached automatically.
     | `sharing` | Whether the winning configuration uses shared execution. |
     | `batch_size`, `baseline_batch_size` | Selected and automatic batch sizes; `1` means scalar. |
     | `shot_workers`, `intra_shot_workers` | Resolved worker layout. |
+    | `noise_preparation`, `group_by_noise` | Selected noise preparation (`None` for scalar execution) and grouping. |
     | `elapsed_seconds` | Total calibration time, including setup and cleanup. |
     | `trial_shots` | Extra attempted shots, including warmup. |
     | `sufficient_measurements` | Whether the automatic choice and at least one alternative provided usable timings. False means the automatic choice was retained. |
@@ -155,15 +170,15 @@ workload or machine changes; selections are not cached automatically.
     `zero_shots`, `zero_budget`, and `single_candidate` indicate that no
     calibration was needed or requested. These cases do not issue a warning.
 
-    Each trial records `sharing`, `batch_size`, `shot_workers`, `setup_seconds`,
-    `warmup_shots`, `warmup_seconds`, subsequent measured `shots` and
-    `elapsed_seconds`, and `shots_per_second`. `used_warmup` indicates that
-    throughput comes from the first probe alone; setup time is excluded.
+    Each trial records `sharing`, `batch_size`, `shot_workers`,
+    `noise_preparation`, `group_by_noise`, `setup_seconds`, `warmup_shots`,
+    `warmup_seconds`, subsequent measured `shots` and `elapsed_seconds`, and
+    `shots_per_second`. `used_warmup` indicates that throughput comes from the
+    first probe alone; setup time is excluded.
 
-    To reproduce the worker allocation as well as the batch size, pass
+    To reproduce the worker allocation as well, pass
     `thread_layout=(report.shot_workers, report.intra_shot_workers)` from a
-    nonempty call along with `sharing=result.execution.sharing` and preserve
-    any explicit intra-shot threshold.
+    nonempty call and preserve any explicit intra-shot threshold.
 
 ## Shared trajectory execution
 
@@ -316,8 +331,8 @@ larger batches.
 | Option | Default | Meaning and when to change |
 |---|---|---|
 | `sharing` | `"auto"` | `"auto"` lets Clifft choose; `True` requires shared execution (or packed classical batches at width zero); `False` keeps ordinary scalar or packed execution, such as when sparse postselection rejects few shots and most trajectories diverge. |
-| `group_by_noise` | `"auto"` | `"auto"` resolves to `False`. Set `True` (with `sharing=True`) to partition shots upfront by their effect on future rotation signs, avoiding per-rotation sign scans at the cost of earlier measurement splits. |
-| `noise_preparation` | `"auto"` | `"auto"` uses `SITE_SPARSE` on the shared path, and chooses `SPARSE` or `SITE_SPARSE` on the ordinary packed path from [expected faults per batch](#automatic-noise-preparation). `SPARSE` shares `DENSE`'s random stream while skipping non-firing faults when few faults occur per batch; `SITE_ROWS` accumulates per-shot fault effects before transposing when individual faults touch many expressions. |
+| `group_by_noise` | `"auto"` | `"auto"` resolves to `False`, and `batch_size="tune"` also times `True`. Set `True` (with `sharing=True`) to partition shots upfront by their effect on future rotation signs, avoiding per-rotation sign scans at the cost of earlier measurement splits. |
+| `noise_preparation` | `"auto"` | `"auto"` uses `SITE_SPARSE` on the shared path, and chooses `SPARSE` or `SITE_SPARSE` on the ordinary packed path from [expected faults per batch](#automatic-noise-preparation); `batch_size="tune"` also times `SPARSE`, `SITE_SPARSE`, and `SITE_ROWS`. `SPARSE` shares `DENSE`'s random stream while skipping non-firing faults when few faults occur per batch; `SITE_ROWS` accumulates per-shot fault effects before transposing when individual faults touch many expressions. |
 | `max_worker_state_bytes` | `67108864` | Per-worker quantum state pool limit (64 MiB) when `result.execution.executor == "shared"`. |
 
 Inspection of the resolved choices is available on `result.execution`
@@ -458,13 +473,12 @@ while preserving the requested output distribution. `bit_packed` only changes
 array storage and preserves the sampled bits. Keep the complete execution
 configuration fixed when exact seeded replay is required.
 
-Timing-based calibration can select a different capacity on repeated calls,
-even with the same seed. To replay a calibrated run for debugging, pin the
-settings recorded on `result.execution` (`batch_size=result.execution.batch_size`,
-`sharing=result.execution.sharing`, and `noise_preparation` when one is
-reported) instead of requesting calibration again; passing a numeric
-`batch_size` alone without `sharing=True` selects ordinary execution with the
-`DENSE` random stream. Calibration uses separate random streams from the
+Timing-based calibration can select a different configuration on repeated
+calls, even with the same seed. To replay a calibrated run for debugging, pin
+the settings recorded on `result.execution` (`batch_size`, `sharing`,
+`group_by_noise`, and `noise_preparation` when one is reported) instead of
+requesting calibration again; passing a numeric `batch_size` alone without
+`sharing=True` selects ordinary execution with the `DENSE` random stream. Calibration uses separate random streams from the
 requested shots. Omitting `seed` uses hardware entropy.
 
 ### Memory tradeoffs

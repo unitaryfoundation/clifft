@@ -88,9 +88,12 @@ TEST_CASE("Batch tuning reports budget exhaustion when only the baseline can be 
     REQUIRE(report.stop_reason == "budget_exhausted");
 }
 
-TEST_CASE("Batch tuning amortizes setup over the requested production call") {
+TEST_CASE("Batch tuning amortizes setup over the call for workers built on every call") {
     const bool first_use = GENERATE(false, true);
-    const std::array<BatchTuningCandidate, 2> candidates{{{{1, 1}, 1, 4096}, {{64, 1}, 64, 4096}}};
+    // A shared candidate keeps its workers, so its setup is not charged again.
+    const bool sharing = GENERATE(false, true);
+    const std::array<BatchTuningCandidate, 2> candidates{
+        {{{1, 1}, 1, 4096}, {{64, 1, sharing}, 64, 4096}}};
     for (const auto production_shots :
          {std::optional<uint32_t>{}, std::optional<uint32_t>{65}, std::optional<uint32_t>{10000}}) {
         CAPTURE(production_shots.value_or(0));
@@ -119,7 +122,8 @@ TEST_CASE("Batch tuning amortizes setup over the requested production call") {
             },
             production_shots);
         REQUIRE(report.sufficient_measurements);
-        REQUIRE(report.batch_size == (production_shots == 65 ? 1 : 64));
+        REQUIRE(report.batch_size == (production_shots == 65 && !sharing ? 1 : 64));
+        REQUIRE(report.sharing == (report.batch_size == 64 && sharing));
         REQUIRE(constructions == std::array<uint32_t, 2>{1, 1});
         REQUIRE(largest_packed_probe == 64);
         REQUIRE(report.trials.back().setup_seconds == Catch::Approx(first_use ? 0.0001 : 0.02));
@@ -284,6 +288,119 @@ TEST_CASE("Batch tuning retains the default when measured rates tie") {
         });
     REQUIRE(report.trials.size() == 2);
     REQUIRE(report.batch_size == 64);
+}
+
+TEST_CASE("Batch tuning times one probe after the first even when the first fills the slice") {
+    const std::array<BatchTuningCandidate, 5> candidates{{{{1, 1}, 1, 1},
+                                                          {{64, 1}, 64, 64},
+                                                          {{128, 1}, 128, 128},
+                                                          {{256, 1}, 256, 256},
+                                                          {{512, 1}, 512, 512}}};
+    double clock = 0;
+    const auto report = sweep_batch_candidates(
+        candidates, candidates.front().policy, 1, 0.5, clifft::seed_root_from_seed(42),
+        [&] { return clock; },
+        [&](BatchExecutionPolicy policy) {
+            return [&, policy, first = true](uint32_t shots, uint64_t) mutable {
+                // First use of the 64-lane workers costs more than their 0.1 s slice.
+                clock += (first && policy.lane_capacity == 64 ? 0.12 : 0.0) + shots / 100000.0;
+                first = false;
+            };
+        });
+    REQUIRE(report.stop_reason == "completed");
+    REQUIRE(report.trials.size() == candidates.size());
+    const auto& slow_start = report.trials[1];
+    REQUIRE(slow_start.warmup_seconds > 0.1);
+    REQUIRE_FALSE(slow_start.used_warmup());
+    REQUIRE(slow_start.shots == 64);
+    REQUIRE(slow_start.shots_per_second() == Catch::Approx(100000));
+}
+
+TEST_CASE("Batch tuning stops timing a candidate far behind the selection") {
+    // Rates relative to the 64-lane baseline: 0.4, 0.6 and 1.2.
+    const std::array<BatchTuningCandidate, 4> candidates{
+        {{{64, 1}, 64, 64}, {{1, 1}, 64, 64}, {{128, 1}, 64, 64}, {{256, 1}, 64, 64}}};
+    double clock = 0;
+    std::array<uint32_t, 4> probes{};
+    const auto report = sweep_batch_candidates(
+        candidates, candidates.front().policy, 1, 4.0, clifft::seed_root_from_seed(42),
+        [&] { return clock; },
+        [&](BatchExecutionPolicy policy) {
+            const size_t index = policy.lane_capacity == 64    ? 0
+                                 : policy.lane_capacity == 1   ? 1
+                                 : policy.lane_capacity == 128 ? 2
+                                                               : 3;
+            const double rate = std::array{1000.0, 400.0, 600.0, 1200.0}[index];
+            return [&, index, rate](uint32_t shots, uint64_t) {
+                ++probes[index];
+                clock += shots / rate;
+            };
+        });
+    REQUIRE(report.stop_reason == "completed");
+    REQUIRE(report.batch_size == 256);
+    // The first probe warms up and the second is timed.
+    REQUIRE(probes[1] == 2);
+    REQUIRE(report.trials[1].shots == 64);
+    // A candidate within reach of the selection keeps its whole slice, and
+    // the time the slow one returned goes to those after it.
+    REQUIRE(probes[2] > 2);
+    REQUIRE(report.trials[2].elapsed_seconds > report.trials[0].elapsed_seconds);
+}
+
+TEST_CASE("Batch tuning sweep reports each new selection and its noise settings") {
+    using clifft::sampling::batch_detail::BatchTuningSweep;
+    const BatchTuningCandidate baseline{{1, 2}, 2, 2};
+    const BatchTuningCandidate slower{
+        {.lane_capacity = 64, .worker_count = 2, .noise_mode = BatchNoiseMode::Sparse}, 128, 128};
+    const BatchTuningCandidate faster{{.lane_capacity = 256,
+                                       .worker_count = 1,
+                                       .sharing = true,
+                                       .noise_mode = BatchNoiseMode::SiteRows,
+                                       .group_by_noise = true},
+                                      256,
+                                      256};
+    double clock = 0;
+    const auto probe_at = [&](double rate) {
+        return [&, rate](BatchExecutionPolicy) {
+            return [&, rate](uint32_t shots, uint64_t) { clock += shots / rate; };
+        };
+    };
+    BatchTuningSweep sweep(
+        baseline.policy, 1, 3.0, clifft::seed_root_from_seed(42), [&] { return clock; }, 100000);
+    REQUIRE(sweep.measure(baseline, 3, probe_at(1000)));
+    REQUIRE_FALSE(sweep.measure(slower, 2, probe_at(900)));
+    REQUIRE(sweep.measure(faster, 1, probe_at(5000)));
+    const auto report = sweep.finish();
+    REQUIRE(report.stop_reason == "completed");
+    REQUIRE(report.sharing);
+    REQUIRE(report.batch_size == 256);
+    REQUIRE(report.shot_workers == 1);
+    REQUIRE(report.noise_preparation == BatchNoiseMode::SiteRows);
+    REQUIRE(report.group_by_noise);
+    REQUIRE(report.trials.size() == 3);
+    REQUIRE_FALSE(report.trials[0].noise_preparation.has_value());
+    REQUIRE(report.trials[1].noise_preparation == BatchNoiseMode::Sparse);
+    REQUIRE_FALSE(report.trials[1].group_by_noise);
+    REQUIRE(report.trials[2].group_by_noise);
+}
+
+TEST_CASE("Batch tuning packed capacities leave no gap wider than a factor of two") {
+    const auto plan = compile_tuning_plan("H 0\nT 0\nM 0");
+    const auto candidates = batch_tuning_candidates(plan, 1 << 20, 1, 1, BatchOutputMode::Rows,
+                                                    BatchSamplingMode::Ordinary, 0, {1, 1});
+    std::vector<uint32_t> capacities;
+    for (const auto& candidate : candidates) {
+        if (candidate.policy.lane_capacity > 1) {
+            capacities.push_back(candidate.policy.lane_capacity);
+        }
+    }
+    std::ranges::sort(capacities);
+    REQUIRE(capacities.size() >= 2);
+    REQUIRE(capacities.front() == kDefaultMinAutoBatchShots);
+    REQUIRE(capacities.back() == kMaxExplicitBatchShots);
+    for (size_t i = 1; i < capacities.size(); ++i) {
+        REQUIRE(capacities[i] <= 2 * capacities[i - 1]);
+    }
 }
 
 TEST_CASE("Batch tuning explores above the automatic width cutoff with bounded storage") {

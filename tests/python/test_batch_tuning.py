@@ -63,17 +63,19 @@ def test_tuning_runs_requested_shots_and_reports_reusable_configuration(
     assert report.baseline_batch_size in measured_sizes
     assert len(measured_sizes) >= 2
     assert report.sharing == result.execution.sharing
-    if report.sharing:
-        assert 2 <= report.batch_size <= shots
-    else:
-        assert report.batch_size in {1, 64, 256, 1024, 2048}
+    assert report.batch_size in measured_sizes
+    assert report.batch_size <= shots
     assert report.intra_shot_workers == 1
     assert 1 <= report.shot_workers <= threads
+    assert report.noise_preparation == result.execution.noise_preparation
+    assert report.group_by_noise == result.execution.group_by_noise
     assert report.elapsed_seconds >= 0
     assert report.trial_shots == sum(t.shots + t.warmup_shots for t in report.trials)
     for trial in report.trials:
         assert isinstance(trial, clifft.BatchTuningTrial)
         assert isinstance(trial.sharing, bool)
+        assert (trial.noise_preparation is None) == (trial.batch_size == 1)
+        assert not trial.group_by_noise or trial.sharing
         assert trial.shots_per_second >= 0
         assert trial.setup_seconds >= 0
         assert trial.warmup_seconds >= 0
@@ -87,6 +89,7 @@ def test_tuning_runs_requested_shots_and_reports_reusable_configuration(
     if sampling_call.supports_sharing:
         if result.execution.sharing:
             replay["sharing"] = True
+            replay["group_by_noise"] = result.execution.group_by_noise
         if result.execution.noise_preparation is not None:
             replay["noise_preparation"] = result.execution.noise_preparation
     pinned = sampling_call(shots, seed=82, threads=threads, **replay)
@@ -270,6 +273,7 @@ def test_auto_sharing_tuning_compares_ordinary_and_shared_candidates() -> None:
         threads=result.execution.shot_workers,
         batch_size=result.execution.batch_size,
         sharing=result.execution.sharing,
+        group_by_noise=result.execution.group_by_noise,
         noise_preparation=result.execution.noise_preparation,
     )
     assert replay.passed_shots == result.passed_shots

@@ -152,6 +152,12 @@ struct BatchExecutionPolicy {
 
     // Shared candidates can carry the same lane capacity as ordinary packed candidates.
     bool sharing = false;
+
+    // Noise preparation of a packed or shared batch; unset for scalar execution.
+    std::optional<BatchNoiseMode> noise_mode = std::nullopt;
+
+    // Whether a shared batch groups its shots upfront by a sharing key.
+    bool group_by_noise = false;
 };
 
 namespace batch_detail {

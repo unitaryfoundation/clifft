@@ -650,6 +650,9 @@ NB_MODULE(_clifft_core, m) {
         .def_ro("sharing", &clifft::sampling::BatchTuningTrial::sharing)
         .def_ro("batch_size", &clifft::sampling::BatchTuningTrial::batch_size)
         .def_ro("shot_workers", &clifft::sampling::BatchTuningTrial::shot_workers)
+        .def_ro("noise_preparation", &clifft::sampling::BatchTuningTrial::noise_preparation,
+                "Noise preparation of a packed or shared candidate, or None.")
+        .def_ro("group_by_noise", &clifft::sampling::BatchTuningTrial::group_by_noise)
         .def_ro("warmup_shots", &clifft::sampling::BatchTuningTrial::warmup_shots)
         .def_ro("shots", &clifft::sampling::BatchTuningTrial::shots)
         .def_ro("setup_seconds", &clifft::sampling::BatchTuningTrial::setup_seconds)
@@ -676,6 +679,9 @@ NB_MODULE(_clifft_core, m) {
         .def_ro("baseline_batch_size", &clifft::sampling::BatchTuningReport::baseline_batch_size)
         .def_ro("shot_workers", &clifft::sampling::BatchTuningReport::shot_workers)
         .def_ro("intra_shot_workers", &clifft::sampling::BatchTuningReport::intra_shot_workers)
+        .def_ro("noise_preparation", &clifft::sampling::BatchTuningReport::noise_preparation,
+                "Noise preparation of the selected configuration, or None.")
+        .def_ro("group_by_noise", &clifft::sampling::BatchTuningReport::group_by_noise)
         .def_ro("trial_shots", &clifft::sampling::BatchTuningReport::trial_shots)
         .def_ro("elapsed_seconds", &clifft::sampling::BatchTuningReport::elapsed_seconds)
         .def_ro("sufficient_measurements",
@@ -1954,12 +1960,13 @@ NB_MODULE(_clifft_core, m) {
         "state pool (requiring room for at least two states on nonzero-width plans);\n"
         "exceeding it during a split raises RuntimeError. Effective settings are\n"
         "recorded on result.execution.\n\n"
-        "batch_size='tune' calibrates capacity within the selected path before running "
-        "all requested shots. tuning_budget_seconds is a soft calibration deadline, "
-        "defaulting to 0.25 seconds. Trials are extra work and are excluded from returned "
-        "rows and counts. The selected configuration and timings are in result.batch_tuning. "
-        "Timing-based selection need not replay for a fixed seed; pass "
-        "batch_size=result.execution.batch_size and sharing=result.execution.sharing "
+        "batch_size='tune' times candidate capacities, and each of sharing, "
+        "group_by_noise, and noise_preparation left on 'auto', before running all "
+        "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
+        "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
+        "returned rows and counts. The selected configuration and timings are in "
+        "result.batch_tuning. Timing-based selection need not replay for a fixed seed; pass "
+        "batch_size, sharing, group_by_noise, and noise_preparation from result.execution "
         "to replay a calibrated run (a numeric batch_size alone switches to ordinary "
         "execution).\n\n"
         "keep_records=True or 'all' retains all outputs; 'syndromes' retains detectors "
@@ -2199,12 +2206,13 @@ NB_MODULE(_clifft_core, m) {
         "shared worker's quantum state pool (requiring room for at least two states on\n"
         "nonzero-width plans); exceeding it during a split raises RuntimeError.\n"
         "Effective settings are recorded on result.execution.\n\n"
-        "batch_size='tune' calibrates capacity within the selected path before running "
-        "all requested shots. tuning_budget_seconds is a soft calibration deadline, "
-        "defaulting to 0.25 seconds. Trials are extra work and are excluded from returned "
-        "rows and counts. The selected configuration and timings are in result.batch_tuning. "
-        "Timing-based selection need not replay for a fixed seed; pass "
-        "batch_size=result.execution.batch_size and sharing=result.execution.sharing "
+        "batch_size='tune' times candidate capacities, and each of sharing, "
+        "group_by_noise, and noise_preparation left on 'auto', before running all "
+        "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
+        "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
+        "returned rows and counts. The selected configuration and timings are in "
+        "result.batch_tuning. Timing-based selection need not replay for a fixed seed; pass "
+        "batch_size, sharing, group_by_noise, and noise_preparation from result.execution "
         "to replay a calibrated run (a numeric batch_size alone switches to ordinary "
         "execution).\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"

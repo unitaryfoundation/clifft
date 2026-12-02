@@ -8,6 +8,7 @@
 #include "clifft/util/shot_parallel.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -133,6 +134,12 @@ Result run_shared(const SamplingPreparation& preparation, uint32_t shots,
     return result;
 }
 
+// Noise preparations calibration tries for the leading packed or shared
+// candidate. Dense draws the same faults as Sparse and propagates them
+// through every intermediate column, so Sparse stands in for both.
+constexpr std::array kTunedNoiseModes{BatchNoiseMode::Sparse, BatchNoiseMode::SiteSparse,
+                                      BatchNoiseMode::SiteRows};
+
 template <typename Result>
 Result sample_program(const Program& program, uint32_t shots, std::optional<uint64_t> seed,
                       SamplingOutputs outputs, const SamplingOptions& options) {
@@ -210,10 +217,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         shared =
             should_share_sampling(compiled, shots, outputs, layout, options.max_worker_state_bytes);
     }
+    const bool calibrating = shots > 1 && options.tuning_budget_seconds.value_or(0) > 0;
     // Calibration compares shared with ordinary execution, which on a frame
-    // plan is the scalar executor and has no capacity to calibrate.
-    const bool compare_executors = !options.sharing && supported && width != 0 && !frame &&
-                                   shots > 1 && options.tuning_budget_seconds.value_or(0) > 0;
+    // plan is the scalar executor and has no capacity to calibrate. A plan
+    // without coefficients runs the packed executor either way; the shared
+    // candidates then differ in capacity limit and early postselection.
+    const bool compare_executors = !options.sharing && supported && !frame && calibrating;
     const bool fits_states =
         !(shared || compare_executors) || !grouped ||
         options.max_worker_state_bytes / SharingExecutor::group_storage_bytes(compiled, width) >= 2;
@@ -248,7 +257,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         }
     }
     auto run_ordinary = [&](std::optional<uint32_t> capacity, std::optional<double> budget,
-                            std::optional<ThreadLayout> run_layout) {
+                            std::optional<ThreadLayout> run_layout,
+                            std::optional<BatchNoiseMode> noise_mode = std::nullopt) {
         const auto& preparation = program.sampling_preparation(
             outputs, {.early_postselection = false, .survivor_counts = survivors});
         const PreparedBatchNoise* noise = nullptr;
@@ -258,9 +268,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             (capacity || tuning_packed ||
              automatic_batch_eligible(preparation.plan(), shots, layout.intra_shot_workers,
                                       mode))) {
-            const auto selected =
-                select_batch_noise_mode(preparation.plan(), shots, options.batch_size);
-            noise = &preparation.noise(options.noise_preparation.value_or(selected));
+            noise = &preparation.noise(noise_mode.value_or(options.noise_preparation.value_or(
+                select_batch_noise_mode(preparation.plan(), shots, options.batch_size))));
         }
         if constexpr (survivors) {
             return sampling::sample_survivors(preparation.plan(), shots, seed, outputs,
@@ -270,142 +279,235 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                     capacity, budget, outputs, noise);
         }
     };
-    if (safe < 2) {
+    // Calibration times ordinary packed candidates here, next to any shared
+    // ones. A frame plan or an intra-shot layout leaves ordinary execution a
+    // single scalar candidate, which the plan sampler reports.
+    const bool calibrate_ordinary = kPackedBatchExecutionAvailable && options.sharing != true &&
+                                    !frame && layout.intra_shot_workers == 1 && calibrating;
+    if (safe < 2 && !calibrate_ordinary) {
         return run_ordinary(options.batch_size, options.tuning_budget_seconds,
                             options.thread_layout);
     }
 
-    const auto& preparation = *shared_preparation;
+    // The shared configuration of this call. An ordinary baseline replaces
+    // the policy when calibration starts from ordinary execution.
     SamplingExecution execution;
-    execution.executor = grouped ? SamplingExecutor::Shared : SamplingExecutor::Packed;
-    execution.sharing = true;
-    execution.outputs = outputs;
-    if (grouped) {
-        execution.max_worker_state_bytes = options.max_worker_state_bytes;
-        execution.group_by_noise = options.group_by_noise.value_or(false);
-    }
-    execution.noise_preparation = shared_noise_mode;
-    // Where most shots of a frame plan end on their own tableau, a small
-    // batch keeps the tableaus it walks in the cache. Postselection discards
-    // shots as they diverge, so those plans keep full batches.
-    constexpr uint32_t kDivergentFrameLanes = 256;
-    const bool small_batches =
-        !compiled.has_postselection() && preparation.plan().frame_trajectories_diverge();
-    auto policy = resolve_shared_execution_policy(
-        small_batches ? std::min(safe, kDivergentFrameLanes) : safe, shots, workers);
-    if (options.batch_size) {
-        if (shots == 0) {
-            policy.lane_capacity = *options.batch_size;
-        } else {
-            policy.lane_capacity = std::min(*options.batch_size, std::max(shots, uint32_t{2}));
-            policy.worker_count = static_cast<uint32_t>(std::min<uint64_t>(
-                workers, (uint64_t{shots} + policy.lane_capacity - 1) / policy.lane_capacity));
+    BatchExecutionPolicy policy;
+    if (safe >= 2) {
+        execution.executor = grouped ? SamplingExecutor::Shared : SamplingExecutor::Packed;
+        execution.sharing = true;
+        execution.outputs = outputs;
+        if (grouped) {
+            execution.max_worker_state_bytes = options.max_worker_state_bytes;
+            execution.group_by_noise = options.group_by_noise.value_or(false);
         }
+        execution.noise_preparation = shared_noise_mode;
+        // Where most shots of a frame plan end on their own tableau, a small
+        // batch keeps the tableaus it walks in the cache. Postselection discards
+        // shots as they diverge, so those plans keep full batches.
+        constexpr uint32_t kDivergentFrameLanes = 256;
+        const bool small_batches = !compiled.has_postselection() &&
+                                   shared_preparation->plan().frame_trajectories_diverge();
+        policy = resolve_shared_execution_policy(
+            small_batches ? std::min(safe, kDivergentFrameLanes) : safe, shots, workers);
+        if (options.batch_size) {
+            if (shots == 0) {
+                policy.lane_capacity = *options.batch_size;
+            } else {
+                policy.lane_capacity = std::min(*options.batch_size, std::max(shots, uint32_t{2}));
+                policy.worker_count = static_cast<uint32_t>(std::min<uint64_t>(
+                    workers, (uint64_t{shots} + policy.lane_capacity - 1) / policy.lane_capacity));
+            }
+        }
+        policy.sharing = true;
+        policy.noise_mode = shared_noise_mode;
+        policy.group_by_noise = execution.group_by_noise;
     }
-    policy.sharing = true;
-    execution.batch_size = policy.lane_capacity;
-    execution.shot_workers = policy.worker_count;
     std::optional<BatchTuningReport> tuning;
     if (options.tuning_budget_seconds) {
-        tuning.emplace();
-        tuning->sharing = true;
-        tuning->batch_size = tuning->baseline_batch_size = policy.lane_capacity;
-        tuning->shot_workers = execution.shot_workers;
+        // The report of a calibration that keeps the baseline untimed.
+        const auto untimed = [&](const char* stop_reason) {
+            BatchTuningReport report;
+            report.sharing = policy.sharing;
+            report.batch_size = report.baseline_batch_size = policy.lane_capacity;
+            report.shot_workers = policy.worker_count;
+            report.noise_preparation = policy.noise_mode;
+            report.group_by_noise = policy.group_by_noise;
+            report.stop_reason = stop_reason;
+            return report;
+        };
         if (shots == 0) {
-            tuning->stop_reason = "zero_shots";
+            tuning = untimed("zero_shots");
         } else if (*options.tuning_budget_seconds == 0) {
-            tuning->stop_reason = "zero_budget";
+            tuning = untimed("zero_budget");
         } else {
             const auto now = [&] {
                 return std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                      tuning_start)
                     .count();
             };
-            const uint64_t row_bytes =
-                (outputs.measurements() ? outputs.stride(preparation.plan().num_visible_records())
-                                        : 0) +
-                (outputs.syndromes()
-                     ? uint64_t{outputs.stride(preparation.plan().num_detectors())} +
-                           outputs.stride(preparation.plan().num_observables())
-                     : 0) +
-                (outputs.expectations()
-                     ? uint64_t{preparation.plan().num_exp_vals()} * sizeof(double)
-                     : 0);
-            auto candidates =
-                shared_tuning_candidates(safe, shots, workers, row_bytes, policy.lane_capacity);
-            if (compare_executors) {
-                const auto& ordinary = program.sampling_preparation(
-                    outputs, {.early_postselection = false, .survivor_counts = survivors});
-                const PreparedBatchNoise* noise = nullptr;
-                const auto ordinary_mode = options.noise_preparation.value_or(
-                    select_batch_noise_mode(ordinary.plan(), shots, options.batch_size));
-                if (options.noise_preparation == BatchNoiseMode::SiteRows ||
-                    automatic_batch_eligible(ordinary.plan(), shots, 1, mode)) {
-                    noise = &ordinary.noise(ordinary_mode);
+            std::vector<batch_detail::BatchTuningCandidate> candidates;
+            if (safe >= 2) {
+                const auto& plan = shared_preparation->plan();
+                const uint64_t row_bytes =
+                    (outputs.measurements() ? outputs.stride(plan.num_visible_records()) : 0) +
+                    (outputs.syndromes() ? uint64_t{outputs.stride(plan.num_detectors())} +
+                                               outputs.stride(plan.num_observables())
+                                         : 0) +
+                    (outputs.expectations() ? uint64_t{plan.num_exp_vals()} * sizeof(double) : 0);
+                candidates =
+                    shared_tuning_candidates(safe, shots, workers, row_bytes, policy.lane_capacity);
+                for (auto& candidate : candidates) {
+                    candidate.policy.noise_mode = policy.noise_mode;
+                    candidate.policy.group_by_noise = policy.group_by_noise;
                 }
-                auto ordinary_plan = batch_detail::ordinary_tuning_plan(
-                    ordinary.plan(), shots, workers, outputs, survivors, noise);
+            }
+            const SamplingPreparation* ordinary = nullptr;
+            // Ordinary candidates of the capacity sweep under one noise preparation.
+            const auto ordinary_plan = [&](BatchNoiseMode noise_mode) {
+                return batch_detail::ordinary_tuning_plan(ordinary->plan(), shots, workers, outputs,
+                                                          survivors, &ordinary->noise(noise_mode));
+            };
+            if (calibrate_ordinary) {
+                ordinary = &program.sampling_preparation(
+                    outputs, {.early_postselection = false, .survivor_counts = survivors});
+                auto alternates = ordinary_plan(options.noise_preparation.value_or(
+                    select_batch_noise_mode(ordinary->plan(), shots, options.batch_size)));
                 // Measure the automatic baseline first, followed by the alternate
                 // executor's baseline, so tight budgets still compare executors.
                 if (!shared) {
-                    candidates.swap(ordinary_plan.candidates);
-                    policy = ordinary_plan.baseline;
+                    candidates.swap(alternates.candidates);
+                    policy = alternates.baseline;
                 }
-                if (!candidates.empty() && !ordinary_plan.candidates.empty()) {
-                    candidates.insert(candidates.begin() + 1, ordinary_plan.candidates.front());
-                    candidates.insert(candidates.end(), ordinary_plan.candidates.begin() + 1,
-                                      ordinary_plan.candidates.end());
+                if (!candidates.empty() && !alternates.candidates.empty()) {
+                    candidates.insert(candidates.begin() + 1, alternates.candidates.front());
+                    candidates.insert(candidates.end(), alternates.candidates.begin() + 1,
+                                      alternates.candidates.end());
                 }
-                tuning->sharing = policy.sharing;
-                tuning->batch_size = tuning->baseline_batch_size = policy.lane_capacity;
-                tuning->shot_workers = policy.worker_count;
             }
+            // After the capacity sweep, calibration changes one more setting of
+            // the leading candidate at a time: the grouping of a shared batch,
+            // then the noise preparation of a packed or shared one.
+            const bool tune_grouping = safe >= 2 && grouped && !options.group_by_noise &&
+                                       shared_preparation->sharing_key().separates_groups();
+            const bool tune_noise = !options.noise_preparation && compiled.num_noise_sites() != 0;
+            size_t refinements =
+                (tune_grouping ? 1 : 0) + (tune_noise ? kTunedNoiseModes.size() - 1 : 0);
             if (candidates.empty()) {
-                tuning->stop_reason = "output_budget";
+                tuning = untimed("output_budget");
             } else if (candidates.size() == 1) {
-                tuning->stop_reason = "single_candidate";
+                tuning = untimed("single_candidate");
             } else {
-                tuning = batch_detail::sweep_batch_candidates(
-                    candidates, policy, 1, std::max(0.0, *options.tuning_budget_seconds - now()),
-                    make_seed_root(shots, seed), now,
+                batch_detail::BatchTuningSweep sweep(
+                    policy, 1, std::max(0.0, *options.tuning_budget_seconds - now()),
+                    make_seed_root(shots, seed), now, shots);
+                using Workers = std::vector<std::unique_ptr<SharedWorker>>;
+                std::shared_ptr<Workers> trial_workers;
+                SamplingExecution trial;
+                const auto make_probe =
                     [&](BatchExecutionPolicy candidate) -> batch_detail::BatchTuningProbe {
-                        if (!candidate.sharing) {
-                            const auto& ordinary = program.sampling_preparation(
-                                outputs,
-                                {.early_postselection = false, .survivor_counts = survivors});
-                            const auto* noise =
-                                candidate.lane_capacity > 1
-                                    ? &ordinary.noise(options.noise_preparation.value_or(
-                                          select_batch_noise_mode(ordinary.plan(), shots,
-                                                                  options.batch_size)))
-                                    : nullptr;
-                            return batch_detail::make_ordinary_tuning_probe(
-                                ordinary.plan(), candidate, outputs, survivors, noise);
+                    if (!candidate.sharing) {
+                        return batch_detail::make_ordinary_tuning_probe(
+                            ordinary->plan(), candidate, outputs, survivors,
+                            candidate.noise_mode ? &ordinary->noise(*candidate.noise_mode)
+                                                 : nullptr);
+                    }
+                    trial = execution;
+                    trial.batch_size = candidate.lane_capacity;
+                    trial.shot_workers = candidate.worker_count;
+                    trial.noise_preparation = candidate.noise_mode;
+                    trial.group_by_noise = candidate.group_by_noise;
+                    trial_workers = std::make_shared<Workers>();
+                    return [&preparation = *shared_preparation, outputs, trial, trial_workers](
+                               uint32_t count, uint64_t trial_seed) {
+                        (void)run_shared<Result>(preparation, count, trial_seed, outputs, trial,
+                                                 *trial_workers);
+                    };
+                };
+                auto leader = candidates.front();
+                const auto measure = [&](const batch_detail::BatchTuningCandidate& candidate,
+                                         size_t remaining) {
+                    if (sweep.measure(candidate, remaining, make_probe)) {
+                        leader = candidate;
+                        // A leading shared trial leaves its workers in the idle
+                        // cache, where the production call finds them warm.
+                        if (candidate.policy.sharing) {
+                            shared_preparation->return_shared_workers(
+                                shared_worker_key(shared_preparation->plan(), trial, outputs),
+                                std::move(*trial_workers));
                         }
-                        auto trial = execution;
-                        trial.batch_size = candidate.lane_capacity;
-                        trial.shot_workers = candidate.worker_count;
-                        auto trial_workers =
-                            std::make_shared<std::vector<std::unique_ptr<SharedWorker>>>();
-                        return [&, trial, trial_workers = std::move(trial_workers)](
-                                   uint32_t count, uint64_t trial_seed) {
-                            (void)run_shared<Result>(preparation, count, trial_seed, outputs, trial,
-                                                     *trial_workers);
-                        };
-                    },
-                    shots);
+                    }
+                    trial_workers.reset();
+                };
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    measure(candidates[i], candidates.size() - i + refinements);
+                }
+                // Capacity a shared worker fits with the given noise preparation and grouping.
+                const auto shared_capacity = [&](BatchNoiseMode noise_mode, bool group) {
+                    return max_safe_shared_capacity(
+                        shared_preparation->plan(), shared_preparation->noise(noise_mode),
+                        group ? &shared_preparation->sharing_key() : nullptr,
+                        options.max_worker_state_bytes, mode);
+                };
+                if (tune_grouping) {
+                    auto alternative = leader;
+                    alternative.policy.group_by_noise = !leader.policy.group_by_noise;
+                    if (leader.policy.sharing &&
+                        leader.policy.lane_capacity <=
+                            shared_capacity(*leader.policy.noise_mode,
+                                            alternative.policy.group_by_noise)) {
+                        measure(alternative, refinements);
+                    }
+                    --refinements;
+                }
+                if (tune_noise && leader.policy.lane_capacity > 1) {
+                    const auto start = leader.policy;
+                    for (const BatchNoiseMode noise_mode : kTunedNoiseModes) {
+                        if (noise_mode == start.noise_mode) {
+                            continue;
+                        }
+                        auto alternative = leader;
+                        alternative.policy.noise_mode = noise_mode;
+                        bool fits = false;
+                        if (start.sharing) {
+                            fits = start.lane_capacity <=
+                                   shared_capacity(noise_mode, start.group_by_noise);
+                        } else {
+                            // The other preparation changes a packed worker's
+                            // storage, so the capacity must fit again.
+                            fits = std::ranges::any_of(
+                                ordinary_plan(noise_mode).candidates, [&](const auto& candidate) {
+                                    return candidate.policy.lane_capacity == start.lane_capacity &&
+                                           candidate.policy.worker_count == start.worker_count;
+                                });
+                        }
+                        if (fits) {
+                            measure(alternative, refinements);
+                        }
+                        --refinements;
+                    }
+                }
+                tuning = sweep.finish();
+                policy = BatchExecutionPolicy{.lane_capacity = tuning->batch_size,
+                                              .worker_count = tuning->shot_workers,
+                                              .sharing = tuning->sharing,
+                                              .noise_mode = tuning->noise_preparation,
+                                              .group_by_noise = tuning->group_by_noise};
             }
             tuning->elapsed_seconds = now();
-            if (!tuning->sharing) {
-                auto result = run_ordinary(tuning->batch_size, std::nullopt,
-                                           ThreadLayout{tuning->shot_workers, 1});
+            if (!policy.sharing) {
+                auto result = run_ordinary(policy.lane_capacity, std::nullopt,
+                                           ThreadLayout{policy.worker_count, 1}, policy.noise_mode);
                 result.batch_tuning = std::move(tuning);
                 return result;
             }
-            execution.batch_size = tuning->batch_size;
-            execution.shot_workers = tuning->shot_workers;
         }
     }
+    execution.batch_size = policy.lane_capacity;
+    execution.shot_workers = policy.worker_count;
+    execution.noise_preparation = policy.noise_mode;
+    execution.group_by_noise = policy.group_by_noise;
+    const auto& preparation = *shared_preparation;
     const auto worker_key = shared_worker_key(preparation.plan(), execution, outputs);
     auto call_workers = preparation.borrow_shared_workers(worker_key, execution.shot_workers);
     auto result = run_shared<Result>(preparation, shots, seed, outputs, execution, call_workers);
