@@ -528,6 +528,23 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
 
 }  // namespace
 
+SamplingOptions replay_options(const sampling::SamplingExecution& execution) {
+    SamplingOptions options{.batch_size = execution.batch_size,
+                            .sharing = execution.sharing,
+                            .group_by_noise = execution.group_by_noise,
+                            .noise_preparation = execution.noise_preparation};
+    // An empty call ran no workers, which a thread layout cannot express.
+    if (execution.shot_workers != 0) {
+        options.thread_layout =
+            sampling::ThreadLayout{.shot_workers = execution.shot_workers,
+                                   .intra_shot_workers = execution.intra_shot_workers};
+    }
+    if (execution.max_worker_state_bytes) {
+        options.max_worker_state_bytes = *execution.max_worker_state_bytes;
+    }
+    return options;
+}
+
 bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t shots,
                            sampling::SamplingOutputs outputs, sampling::ThreadLayout layout,
                            uint64_t max_worker_state_bytes) noexcept {

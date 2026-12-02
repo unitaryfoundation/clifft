@@ -45,10 +45,11 @@ calls. [Benchmark before overriding](#benchmark-before-overriding) the defaults.
 | `threads` | `1` | Total CPU worker budget; `"auto"` uses reported hardware concurrency. |
 | `batch_size` | `"auto"` | Select execution automatically; `1` forces scalar execution, another integer requests ordinary packed execution, and `"tune"` measures eligible executors, capacities, and noise settings. |
 | `tuning_budget_seconds` | `None` | Keyword-only soft calibration budget for `batch_size="tune"`; `None` uses 0.25 seconds. |
+| `execution` | `None` | Keyword-only `result.execution` of an earlier call, to [run with the same settings](#reusing-a-calibrated-configuration). |
 | `thread_layout` | `None` | Expert `(shot_workers, intra_shot_workers)` override. |
 | `intra_shot_min_active_width` | `None` | Expert threshold for enabling an explicit intra-shot layout. |
 
-The four standard sampling functions accept all five controls, and `sample()`,
+The four standard sampling functions accept all six controls, and `sample()`,
 `sample_detectors()`, and `sample_survivors()` also accept the keyword-only
 [shared trajectory controls](#shared-trajectory-execution) (`sharing`,
 `group_by_noise`, `noise_preparation`, and `max_worker_state_bytes`). For
@@ -101,6 +102,29 @@ result = clifft.sample(
 print(result.batch_tuning.batch_size)
 ```
 
+### Reusing a calibrated configuration
+
+Calibration costs its time budget on every `"tune"` call. A job that samples in
+many calls should calibrate once and pass the first result's `execution` to
+the rest:
+
+<!--pytest-codeblocks:cont-->
+```python
+later = clifft.sample(program, shots=100_000, execution=result.execution)
+assert later.execution == result.execution
+```
+
+`execution` carries the batch size, sharing, grouping, noise preparation,
+worker layout, and state bound that `result.execution` recorded, so those
+arguments must be left at their defaults and `threads` is ignored. Any result's
+`execution` works, tuned or not. With the same program, shots, seed, and
+`keep_records`, the call returns the same rows, which also makes this the way
+to replay a calibrated run. An explicit `intra_shot_min_active_width` is not
+recorded and must be passed again. Retune when the workload or machine
+changes; selections are not cached on the program.
+
+### What calibration measures
+
 Calibration first sweeps batch capacities: ordinary scalar and packed
 execution, and shared execution where the plan supports it. With
 `sharing="auto"` it compares both. On a plan without coefficients the shared
@@ -140,11 +164,7 @@ before the requested shots run. Keep these points in mind:
 
 The selected configuration and timings are returned in `result.batch_tuning`,
 and the resolved settings appear on `result.execution`. Pin `sharing=True` or
-`sharing=False` to calibrate within one executor. To reproduce a calibrated
-run, pass `batch_size`, `sharing`, `group_by_noise`, and `noise_preparation`
-from `result.execution`; a numeric `batch_size` with `sharing="auto"` selects
-ordinary execution and does not reproduce a shared call. Retune when the
-workload or machine changes; selections are not cached automatically.
+`sharing=False` to calibrate within one executor.
 
 ??? note "Calibration report details"
 
@@ -183,10 +203,6 @@ workload or machine changes; selections are not cached automatically.
     can only slow a probe down, so the fastest one is the least disturbed.
     `used_warmup` indicates that throughput comes from the first probe alone;
     setup time is excluded.
-
-    To reproduce the worker allocation as well, pass
-    `thread_layout=(report.shot_workers, report.intra_shot_workers)` from a
-    nonempty call and preserve any explicit intra-shot threshold.
 
 ## Shared trajectory execution
 
@@ -485,12 +501,10 @@ array storage and preserves the sampled bits. Keep the complete execution
 configuration fixed when exact seeded replay is required.
 
 Timing-based calibration can select a different configuration on repeated
-calls, even with the same seed. To replay a calibrated run for debugging, pin
-the settings recorded on `result.execution` (`batch_size`, `sharing`,
-`group_by_noise`, and `noise_preparation` when one is reported) instead of
-requesting calibration again; passing a numeric `batch_size` alone without
-`sharing=True` selects ordinary execution with the `DENSE` random stream. Calibration uses separate random streams from the
-requested shots. Omitting `seed` uses hardware entropy.
+calls, even with the same seed. To replay a calibrated run, pass
+[`execution=result.execution`](#reusing-a-calibrated-configuration) instead of
+requesting calibration again. Calibration uses separate random streams from
+the requested shots. Omitting `seed` uses hardware entropy.
 
 ### Memory tradeoffs
 

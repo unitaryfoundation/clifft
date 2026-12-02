@@ -61,6 +61,7 @@ using BatchOption = ThreadOption;
 using RecordOption = std::variant<bool, std::string>;
 using BoolOrAutoOption = RecordOption;
 using NoisePreparationOption = std::variant<clifft::sampling::BatchNoiseMode, std::string>;
+using ExecutionOption = std::optional<clifft::sampling::SamplingExecution>;
 
 clifft::sampling::SamplingOutputs parse_record_option(const RecordOption& option,
                                                       bool bit_packed = false) {
@@ -227,8 +228,46 @@ clifft::SamplingOptions parse_sampling_options(
     std::optional<int64_t> intra_shot_min_active_width, const BatchOption& batch_option,
     std::optional<double> tuning_budget_seconds, const BoolOrAutoOption& sharing_option,
     const BoolOrAutoOption& group_by_noise_option,
-    const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes) {
+    const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes,
+    const ExecutionOption& execution) {
     const uint32_t threads = parse_thread_option(thread_option);
+    if (max_worker_state_bytes <= 0) {
+        throw std::invalid_argument("max_worker_state_bytes must be positive");
+    }
+    if (execution) {
+        // A recorded execution carries every setting below, so naming one of
+        // them as well would leave two answers.
+        const auto is_auto = [](const auto& option) {
+            const auto* name = std::get_if<std::string>(&option);
+            return name != nullptr && *name == "auto";
+        };
+        auto options = clifft::replay_options(*execution);
+        const auto state_bytes = static_cast<uint64_t>(max_worker_state_bytes);
+        const bool default_state_bytes =
+            state_bytes == clifft::sampling::kDefaultSharedWorkerStateBudget;
+        if (thread_layout_option || tuning_budget_seconds || !is_auto(batch_option) ||
+            !is_auto(sharing_option) || !is_auto(group_by_noise_option) ||
+            !is_auto(noise_preparation_option) ||
+            (execution->max_worker_state_bytes && !default_state_bytes &&
+             state_bytes != *execution->max_worker_state_bytes)) {
+            throw std::invalid_argument(
+                "execution replaces thread_layout, batch_size, tuning_budget_seconds, sharing, "
+                "group_by_noise, noise_preparation, and max_worker_state_bytes; leave them at "
+                "their defaults");
+        }
+        // An execution that kept no shared states records no bound for them.
+        if (!execution->max_worker_state_bytes) {
+            options.max_worker_state_bytes = state_bytes;
+        }
+        options.threads = threads;
+        std::optional<std::tuple<int64_t, int64_t>> workers;
+        if (options.thread_layout) {
+            workers.emplace(options.thread_layout->shot_workers,
+                            options.thread_layout->intra_shot_workers);
+        }
+        options.thread_layout = parse_thread_layout(workers, intra_shot_min_active_width);
+        return options;
+    }
     const auto thread_layout =
         parse_thread_layout(thread_layout_option, intra_shot_min_active_width);
     const auto [batch_size, tuning_budget] =
@@ -242,9 +281,6 @@ clifft::SamplingOptions parse_sampling_options(
     } else if (std::get<std::string>(noise_preparation_option) != "auto") {
         throw std::invalid_argument("noise_preparation must be a NoisePreparation or 'auto'");
     }
-    if (max_worker_state_bytes <= 0) {
-        throw std::invalid_argument("max_worker_state_bytes must be positive");
-    }
     return {
         .threads = threads,
         .thread_layout = thread_layout,
@@ -255,6 +291,24 @@ clifft::SamplingOptions parse_sampling_options(
         .noise_preparation = noise_preparation,
         .max_worker_state_bytes = static_cast<uint64_t>(max_worker_state_bytes),
     };
+}
+
+// Fixed-fault sampling takes the thread and batch controls alone, and runs on
+// the scalar and packed executors only.
+clifft::SamplingOptions parse_fixed_fault_options(
+    const ThreadOption& thread_option,
+    const std::optional<std::tuple<int64_t, int64_t>>& thread_layout_option,
+    std::optional<int64_t> intra_shot_min_active_width, const BatchOption& batch_option,
+    std::optional<double> tuning_budget_seconds, const ExecutionOption& execution) {
+    const BoolOrAutoOption automatic{std::string{"auto"}};
+    auto options = parse_sampling_options(
+        thread_option, thread_layout_option, intra_shot_min_active_width, batch_option,
+        tuning_budget_seconds, automatic, automatic, NoisePreparationOption{std::string{"auto"}},
+        static_cast<int64_t>(clifft::sampling::kDefaultSharedWorkerStateBudget), execution);
+    if (options.sharing == true) {
+        throw std::invalid_argument("fixed-fault sampling cannot repeat a shared execution");
+    }
+    return options;
 }
 
 // Zero-copy transfer: move a std::vector into a numpy array via capsule ownership.
@@ -1895,7 +1949,8 @@ NB_MODULE(_clifft_core, m) {
            std::optional<double> tuning_budget_seconds, const RecordOption& keep_records,
            bool bit_packed, const BoolOrAutoOption& sharing_option,
            const BoolOrAutoOption& group_by_noise_option,
-           const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes) {
+           const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes,
+           const ExecutionOption& execution) {
             const auto outputs = parse_record_option(keep_records, bit_packed);
             if (!outputs.rows()) {
                 throw std::invalid_argument("keep_records=False requires a survivor sampling API");
@@ -1912,7 +1967,7 @@ NB_MODULE(_clifft_core, m) {
             const auto options = parse_sampling_options(
                 thread_option, thread_layout_option, intra_shot_min_active_width, batch_option,
                 tuning_budget_seconds, sharing_option, group_by_noise_option,
-                noise_preparation_option, max_worker_state_bytes);
+                noise_preparation_option, max_worker_state_bytes, execution);
             clifft::sampling::SamplingResult result;
             {
                 nb::gil_scoped_release release;
@@ -1929,6 +1984,7 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("group_by_noise") = BoolOrAutoOption{std::string{"auto"}},
         nb::arg("noise_preparation").noconvert() = NoisePreparationOption{std::string{"auto"}},
         nb::arg("max_worker_state_bytes") = clifft::sampling::kDefaultSharedWorkerStateBudget,
+        nb::arg("execution") = nb::none(),
         nb::sig("def sample(program: Program, shots: int, seed: int | None = None, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
@@ -1940,7 +1996,8 @@ NB_MODULE(_clifft_core, m) {
                 "sharing: bool | typing.Literal['auto'] = 'auto', "
                 "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
                 "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
-                "max_worker_state_bytes: int = 67108864) -> clifft.SampleResult"),
+                "max_worker_state_bytes: int = 67108864, "
+                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
         "Run a compiled program and return a SampleResult.\n\n"
         "Use program.sampling_plan(keep_records=keep_records) to inspect the selected "
         "compiled sampling variant and its active width. Output preparation can remove "
@@ -1976,10 +2033,12 @@ NB_MODULE(_clifft_core, m) {
         "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
         "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
         "returned rows and counts. The selected configuration and timings are in "
-        "result.batch_tuning. Timing-based selection need not replay for a fixed seed; pass "
-        "batch_size, sharing, group_by_noise, and noise_preparation from result.execution "
-        "to replay a calibrated run (a numeric batch_size alone switches to ordinary "
-        "execution).\n\n"
+        "result.batch_tuning. Timing-based selection need not replay for a fixed seed.\n\n"
+        "execution=result.execution runs with the CPU settings an earlier result recorded: "
+        "its batch size, sharing, grouping, noise preparation, worker layout, and state "
+        "bound. It repeats a calibrated call without calibrating again, and with the same "
+        "program, shots, seed, and outputs it returns the same rows. threads is then "
+        "ignored, and the settings it replaces must keep their defaults.\n\n"
         "keep_records=True or 'all' retains all outputs; 'syndromes' retains detectors "
         "and observables; 'measurements' retains measurements. False is rejected. "
         "bit_packed=True returns uint8 b8 rows with little-endian bits and zero padding. "
@@ -1994,7 +2053,7 @@ NB_MODULE(_clifft_core, m) {
            const std::optional<std::tuple<int64_t, int64_t>>& thread_layout_option,
            std::optional<int64_t> intra_shot_min_active_width, const BatchOption& batch_option,
            std::optional<double> tuning_budget_seconds, const RecordOption& keep_records,
-           bool bit_packed) {
+           bool bit_packed, const ExecutionOption& execution) {
             const auto outputs = parse_record_option(keep_records, bit_packed);
             if (!outputs.rows()) {
                 throw std::invalid_argument("keep_records=False requires a survivor sampling API");
@@ -2009,11 +2068,9 @@ NB_MODULE(_clifft_core, m) {
                      choice.c_str() + ") instead.")
                         .c_str());
             }
-            const uint32_t threads = parse_thread_option(thread_option);
-            const auto thread_layout =
-                parse_thread_layout(thread_layout_option, intra_shot_min_active_width);
-            const auto [batch_size, tuning_budget] =
-                parse_batch_option(batch_option, tuning_budget_seconds);
+            const auto options = parse_fixed_fault_options(
+                thread_option, thread_layout_option, intra_shot_min_active_width, batch_option,
+                tuning_budget_seconds, execution);
             clifft::sampling::SamplingResult result;
             {
                 nb::gil_scoped_release release;
@@ -2022,7 +2079,8 @@ NB_MODULE(_clifft_core, m) {
                         .sampling_preparation(outputs,
                                               {.early_postselection = false, .fixed_faults = true})
                         .plan(),
-                    shots, k, seed, threads, thread_layout, batch_size, tuning_budget, outputs);
+                    shots, k, seed, options.threads, options.thread_layout, options.batch_size,
+                    options.tuning_budget_seconds, outputs);
             }
             return sampling_result_to_python(std::move(result), owner, shots, outputs);
         },
@@ -2031,7 +2089,7 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("intra_shot_min_active_width") = nb::none(),
         nb::arg("batch_size") = BatchOption{std::string{"auto"}}, nb::kw_only(),
         nb::arg("tuning_budget_seconds") = nb::none(), nb::arg("keep_records") = RecordOption{true},
-        nb::arg("bit_packed") = false,
+        nb::arg("bit_packed") = false, nb::arg("execution") = nb::none(),
         nb::sig("def sample_k(program: Program, shots: int, k: int, seed: int | None = None, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
@@ -2039,7 +2097,8 @@ NB_MODULE(_clifft_core, m) {
                 "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
                 "tuning_budget_seconds: float | None = None, "
                 "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
-                "bit_packed: bool = False) -> clifft.SampleResult"),
+                "bit_packed: bool = False, "
+                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
         "Sample with exactly k forced faults per shot (importance sampling).\n\n"
         "Sites are drawn from the exact conditional Poisson-Binomial\n"
         "distribution. Results are conditioned on K=k and must be combined\n"
@@ -2064,8 +2123,9 @@ NB_MODULE(_clifft_core, m) {
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
-        "Timing-based selection need not replay for a fixed seed; pin a numeric batch_size "
-        "for debugging.\n\n"
+        "Timing-based selection need not replay for a fixed seed. "
+        "execution=result.execution runs with the batch size and worker layout an earlier "
+        "result recorded; the settings it replaces must keep their defaults.\n\n"
         "keep_records=True or 'all' retains all outputs; 'syndromes' retains detectors "
         "and observables; 'measurements' retains measurements. False is rejected. "
         "bit_packed=True returns uint8 b8 rows with little-endian bits and zero padding. "
@@ -2079,14 +2139,13 @@ NB_MODULE(_clifft_core, m) {
            const RecordOption& keep_records, const ThreadOption& thread_option,
            const std::optional<std::tuple<int64_t, int64_t>>& thread_layout_option,
            std::optional<int64_t> intra_shot_min_active_width, const BatchOption& batch_option,
-           std::optional<double> tuning_budget_seconds, bool bit_packed) {
+           std::optional<double> tuning_budget_seconds, bool bit_packed,
+           const ExecutionOption& execution) {
             const auto outputs = parse_record_option(keep_records, bit_packed);
             (void)owner.original();
-            const uint32_t threads = parse_thread_option(thread_option);
-            const auto thread_layout =
-                parse_thread_layout(thread_layout_option, intra_shot_min_active_width);
-            const auto [batch_size, tuning_budget] =
-                parse_batch_option(batch_option, tuning_budget_seconds);
+            const auto options = parse_fixed_fault_options(
+                thread_option, thread_layout_option, intra_shot_min_active_width, batch_option,
+                tuning_budget_seconds, execution);
             clifft::sampling::SamplingSurvivorResult result;
             {
                 nb::gil_scoped_release release;
@@ -2095,12 +2154,13 @@ NB_MODULE(_clifft_core, m) {
                     {.early_postselection = false, .fixed_faults = true, .survivor_counts = true});
                 // A frame plan runs on the scalar executor, which samples its own noise.
                 const auto* noise =
-                    batch_size == 1 || shots == 0 || preparation.plan().uses_runtime_frame()
+                    options.batch_size == 1 || shots == 0 || preparation.plan().uses_runtime_frame()
                         ? nullptr
                         : &preparation.noise(clifft::sampling::BatchNoiseMode::Dense);
-                result = clifft::sampling::sample_k_survivors(preparation.plan(), shots, k, seed,
-                                                              outputs, threads, thread_layout,
-                                                              batch_size, tuning_budget, noise);
+                result = clifft::sampling::sample_k_survivors(
+                    preparation.plan(), shots, k, seed, outputs, options.threads,
+                    options.thread_layout, options.batch_size, options.tuning_budget_seconds,
+                    noise);
             }
             const size_t rows = outputs.rows() ? result.passed_shots : 0;
             return sampling_result_to_python(std::move(result), owner, rows, outputs);
@@ -2110,6 +2170,7 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("thread_layout") = nb::none(), nb::arg("intra_shot_min_active_width") = nb::none(),
         nb::arg("batch_size") = BatchOption{std::string{"auto"}}, nb::kw_only(),
         nb::arg("tuning_budget_seconds") = nb::none(), nb::arg("bit_packed") = false,
+        nb::arg("execution") = nb::none(),
         nb::sig("def sample_k_survivors(program: Program, shots: int, k: int, "
                 "seed: int | None = None, keep_records: bool | typing.Literal['all', 'syndromes', "
                 "'measurements'] = False, "
@@ -2117,7 +2178,8 @@ NB_MODULE(_clifft_core, m) {
                 "thread_layout: tuple[int, int] | None = None, "
                 "intra_shot_min_active_width: int | None = None, "
                 "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
-                "tuning_budget_seconds: float | None = None, bit_packed: bool = False) -> "
+                "tuning_budget_seconds: float | None = None, bit_packed: bool = False, "
+                "execution: SamplingExecution | None = None) -> "
                 "clifft.SampleResult"),
         "Sample survivors with exactly k forced faults per shot.\n\n"
         "Results are conditioned on K=k. To estimate the overall logical\n"
@@ -2138,8 +2200,9 @@ NB_MODULE(_clifft_core, m) {
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
-        "Timing-based selection need not replay for a fixed seed; pin a numeric batch_size "
-        "for debugging.\n\n"
+        "Timing-based selection need not replay for a fixed seed. "
+        "execution=result.execution runs with the batch size and worker layout an earlier "
+        "result recorded; the settings it replaces must keep their defaults.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"
         ".total_shots, .passed_shots, .discards, .logical_errors, and\n"
         ".observable_ones. Per-shot record arrays\n"
@@ -2158,12 +2221,13 @@ NB_MODULE(_clifft_core, m) {
            std::optional<int64_t> intra_shot_min_active_width, const BatchOption& batch_option,
            std::optional<double> tuning_budget_seconds, bool bit_packed,
            const BoolOrAutoOption& sharing_option, const BoolOrAutoOption& group_by_noise_option,
-           const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes) {
+           const NoisePreparationOption& noise_preparation_option, int64_t max_worker_state_bytes,
+           const ExecutionOption& execution) {
             const auto outputs = parse_record_option(keep_records, bit_packed);
             const auto options = parse_sampling_options(
                 thread_option, thread_layout_option, intra_shot_min_active_width, batch_option,
                 tuning_budget_seconds, sharing_option, group_by_noise_option,
-                noise_preparation_option, max_worker_state_bytes);
+                noise_preparation_option, max_worker_state_bytes, execution);
             clifft::sampling::SamplingSurvivorResult result;
             {
                 nb::gil_scoped_release release;
@@ -2181,6 +2245,7 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("group_by_noise") = BoolOrAutoOption{std::string{"auto"}},
         nb::arg("noise_preparation").noconvert() = NoisePreparationOption{std::string{"auto"}},
         nb::arg("max_worker_state_bytes") = clifft::sampling::kDefaultSharedWorkerStateBudget,
+        nb::arg("execution") = nb::none(),
         nb::sig("def sample_survivors(program: Program, shots: int, seed: int | None = None, "
                 "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = False, "
                 "threads: int | typing.Literal['auto'] = 1, "
@@ -2191,7 +2256,8 @@ NB_MODULE(_clifft_core, m) {
                 "sharing: bool | typing.Literal['auto'] = 'auto', "
                 "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
                 "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
-                "max_worker_state_bytes: int = 67108864) -> clifft.SampleResult"),
+                "max_worker_state_bytes: int = 67108864, "
+                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
         "Sample shots and return results only for surviving (non-discarded) shots.\n\n"
         "Use program.sampling_plan(keep_records=keep_records) to inspect the selected "
         "compiled sampling variant and its active width. Output preparation can remove "
@@ -2222,10 +2288,12 @@ NB_MODULE(_clifft_core, m) {
         "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
         "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
         "returned rows and counts. The selected configuration and timings are in "
-        "result.batch_tuning. Timing-based selection need not replay for a fixed seed; pass "
-        "batch_size, sharing, group_by_noise, and noise_preparation from result.execution "
-        "to replay a calibrated run (a numeric batch_size alone switches to ordinary "
-        "execution).\n\n"
+        "result.batch_tuning. Timing-based selection need not replay for a fixed seed.\n\n"
+        "execution=result.execution runs with the CPU settings an earlier result recorded: "
+        "its batch size, sharing, grouping, noise preparation, worker layout, and state "
+        "bound. It repeats a calibrated call without calibrating again, and with the same "
+        "program, shots, seed, and outputs it returns the same rows. threads is then "
+        "ignored, and the settings it replaces must keep their defaults.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"
         ".total_shots, .passed_shots, .discards, .logical_errors, and\n"
         ".observable_ones. Per-shot record arrays\n"

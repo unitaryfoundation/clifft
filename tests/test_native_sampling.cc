@@ -105,15 +105,6 @@ auto calibrate_every_candidate(Call&& call) {
     }
 }
 
-// Options that repeat a call with the settings its result reports.
-SamplingOptions replay_options(const SamplingExecution& execution) {
-    return {.threads = execution.shot_workers,
-            .batch_size = execution.batch_size,
-            .sharing = execution.sharing,
-            .group_by_noise = execution.group_by_noise,
-            .noise_preparation = execution.noise_preparation};
-}
-
 void require_packed(const std::vector<uint8_t>& packed, const std::vector<uint8_t>& bytes,
                     uint32_t columns, uint32_t rows) {
     const size_t stride = (columns + 7) / 8;

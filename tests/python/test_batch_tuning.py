@@ -85,15 +85,9 @@ def test_tuning_runs_requested_shots_and_reports_reusable_configuration(
                 trial.warmup_shots / trial.warmup_seconds
             )
 
-    replay: dict[str, Any] = {"batch_size": report.batch_size}
-    if sampling_call.supports_sharing:
-        if result.execution.sharing:
-            replay["sharing"] = True
-            replay["group_by_noise"] = result.execution.group_by_noise
-        if result.execution.noise_preparation is not None:
-            replay["noise_preparation"] = result.execution.noise_preparation
-    pinned = sampling_call(shots, seed=82, threads=threads, **replay)
+    pinned = sampling_call(shots, seed=82, execution=result.execution)
     assert pinned.batch_tuning is None
+    assert pinned.execution == result.execution
     for field in ("measurements", "detectors", "observables", "exp_vals", "observable_ones"):
         np.testing.assert_array_equal(getattr(result, field), getattr(pinned, field))
     for field in ("total_shots", "passed_shots", "discards", "logical_errors"):
@@ -103,6 +97,74 @@ def test_tuning_runs_requested_shots_and_reports_reusable_configuration(
     else:
         assert result.total_shots == shots
         assert result.passed_shots + result.discards == shots
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+@pytest.mark.parametrize("shots", [0, 1, 65, 4097])
+def test_recorded_execution_repeats_an_automatic_call(
+    sampling_call: Any, shots: int, threads: int
+) -> None:
+    first = sampling_call(shots, seed=84, threads=threads)
+    again = sampling_call(shots, seed=84, execution=first.execution)
+    assert again.execution == first.execution
+    for field in ("measurements", "detectors", "observables", "exp_vals", "observable_ones"):
+        np.testing.assert_array_equal(getattr(first, field), getattr(again, field))
+    assert again.passed_shots == first.passed_shots
+    # The recorded settings also run a call of another size.
+    longer = sampling_call(2 * shots + 3, seed=84, execution=first.execution)
+    assert longer.execution.sharing == first.execution.sharing
+    assert longer.execution.batch_size <= max(first.execution.batch_size, 2)
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        {"batch_size": 64},
+        {"batch_size": "tune"},
+        {"thread_layout": (1, 1)},
+        {"sharing": False},
+        {"group_by_noise": False},
+        {"noise_preparation": clifft.NoisePreparation.SPARSE},
+    ],
+    ids=lambda control: next(iter(control)),
+)
+def test_recorded_execution_excludes_the_settings_it_replaces(control: dict[str, Any]) -> None:
+    program = clifft.compile("H 0\nT 0\nH 0\nM 0")
+    execution = clifft.sample(program, 128, seed=1).execution
+    with pytest.raises(ValueError, match="execution replaces"):
+        clifft.sample(program, 128, seed=1, execution=execution, **control)
+    with pytest.raises(TypeError):
+        clifft.sample(program, 128, seed=1, execution="auto")
+    # threads names a budget for automatic selection and is ignored here.
+    assert clifft.sample(program, 128, seed=1, threads=4, execution=execution).execution == (
+        execution
+    )
+
+
+def test_recorded_execution_keeps_its_state_bound_and_rejects_fixed_fault_sharing() -> None:
+    source = "H 0 1\nT 0 1\nDEPOLARIZE1(0.04) 0 1\nH 0 1\nM 0 1\nDETECTOR rec[-1]"
+    program = clifft.compile(source, postselection_mask=[1])
+    bound = 100 * 4096
+    shared = clifft.sample_survivors(
+        program, 1301, seed=25, sharing=True, group_by_noise=True, max_worker_state_bytes=bound
+    )
+    assert shared.execution.group_by_noise
+    assert shared.execution.max_worker_state_bytes == bound
+    again = clifft.sample_survivors(program, 1301, seed=25, execution=shared.execution)
+    assert again.execution == shared.execution
+    assert again.passed_shots == shared.passed_shots
+    with pytest.raises(ValueError, match="execution replaces"):
+        clifft.sample_survivors(
+            program, 1301, execution=shared.execution, max_worker_state_bytes=2 * bound
+        )
+    with pytest.raises(ValueError, match="shared execution"):
+        clifft.sample_k_survivors(program, 16, 1, execution=shared.execution)
+    detectors = clifft.sample_detectors(clifft.compile(source), 513, seed=3)
+    ordinary = clifft.sample(clifft.compile(source), 513, seed=3, keep_records="syndromes")
+    np.testing.assert_array_equal(
+        detectors,
+        clifft.sample_detectors(clifft.compile(source), 513, seed=3, execution=ordinary.execution),
+    )
 
 
 @pytest.mark.parametrize("shots", [0, 1, 257])
@@ -266,16 +328,7 @@ def test_auto_sharing_tuning_compares_ordinary_and_shared_candidates() -> None:
     assert report.sufficient_measurements
     assert {trial.sharing for trial in report.trials} == {False, True}
     assert report.sharing == result.execution.sharing
-    replay = clifft.sample_survivors(
-        program,
-        4096,
-        seed=91,
-        threads=result.execution.shot_workers,
-        batch_size=result.execution.batch_size,
-        sharing=result.execution.sharing,
-        group_by_noise=result.execution.group_by_noise,
-        noise_preparation=result.execution.noise_preparation,
-    )
+    replay = clifft.sample_survivors(program, 4096, seed=91, execution=result.execution)
     assert replay.passed_shots == result.passed_shots
     assert replay.logical_errors == result.logical_errors
     np.testing.assert_array_equal(replay.observable_ones, result.observable_ones)

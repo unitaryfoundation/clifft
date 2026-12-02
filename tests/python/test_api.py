@@ -23,7 +23,8 @@ _SAMPLING_SIGNATURES = {
         "sharing: bool | typing.Literal['auto'] = 'auto', "
         "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
         "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
-        "max_worker_state_bytes: int = 67108864) -> clifft.SampleResult"
+        "max_worker_state_bytes: int = 67108864, "
+        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
     ),
     "sample_k": (
         "def sample_k(program: Program, shots: int, k: int, seed: int | None = None, "
@@ -33,7 +34,8 @@ _SAMPLING_SIGNATURES = {
         "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
         "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
-        "bit_packed: bool = False) -> clifft.SampleResult"
+        "bit_packed: bool = False, "
+        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
     ),
     "sample_k_survivors": (
         "def sample_k_survivors(program: Program, shots: int, k: int, seed: int | None = None, "
@@ -43,7 +45,8 @@ _SAMPLING_SIGNATURES = {
         "intra_shot_min_active_width: int | None = None, "
         "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
-        "bit_packed: bool = False) -> clifft.SampleResult"
+        "bit_packed: bool = False, "
+        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
     ),
     "sample_survivors": (
         "def sample_survivors(program: Program, shots: int, seed: int | None = None, "
@@ -57,7 +60,8 @@ _SAMPLING_SIGNATURES = {
         "sharing: bool | typing.Literal['auto'] = 'auto', "
         "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
         "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
-        "max_worker_state_bytes: int = 67108864) -> clifft.SampleResult"
+        "max_worker_state_bytes: int = 67108864, "
+        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
     ),
 }
 
