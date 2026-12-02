@@ -204,10 +204,10 @@ with SOFT; the fixture headers and tutorials record their individual sources.
 Magna's circuit notation writes classically controlled gates by prefixing the
 gate name with `C` and placing the classical control first (`CS c q`,
 `CCZ c a b`). Clifft adopts that naming convention for
-[conditioned Clifford gates](reference/gates.md#conditioned-gates) with Stim
-`rec[-k]` controls, extending Stim's `CX`/`CY`/`CZ` feedback syntax to the full
-Clifford gate set while lowering non-Pauli conditions onto Clifft's bounded
-runtime Clifford frame.
+[conditioned gates](reference/gates.md#conditioned-gates) with Stim `rec[-k]`
+controls, extending Stim's `CX`/`CY`/`CZ` feedback syntax to Clifford and
+non-Clifford unitary gates while lowering non-Pauli conditions onto Clifft's
+bounded runtime Clifford frame.
 
 - Yifei Wang and Yingfei Gu, ["Magna: simulating magic state factories as cheaply as Clifford circuits"](https://arxiv.org/abs/2610.22315)
   (2026).

@@ -82,10 +82,10 @@ bool can_swap(const HeisenbergOp& left, const HeisenbergOp& right, const HirModu
     // INSTRUMENT is a positional barrier for a stronger reason: a trap at
     // the site defines the remaining work as "the circuit's operations
     // after it", and re-entry requires prefix compilation to be a function
-    // of the prefix alone. CONDITIONAL_CLIFFORD is one so that the plan
-    // applies each conditioned gate where the circuit does. All three carry
-    // Pauli masks, so without these clauses the symplectic test below would
-    // let commuting ops cross.
+    // of the prefix alone. CONDITIONAL_CLIFFORD and CONDITIONAL_ROTATION are
+    // barriers so that the plan applies each conditioned gate where the circuit
+    // does. All four carry Pauli masks, so without these clauses the symplectic
+    // test below would let commuting ops cross.
     if (is_positional_barrier(lt) || is_positional_barrier(rt)) {
         return false;
     }

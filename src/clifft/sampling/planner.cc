@@ -825,10 +825,14 @@ class FrameRegions {
         updates_.reset();
     }
 
-    // A rotation after the frame is live. X support outside the frame adds
-    // that coordinate to it.
-    void rotate(ResolvedPauli resolved, double half_turns, std::span<const uint32_t> lines) {
-        assert(live_);
+    // A rotation on the runtime frame (starting the frame when not yet live).
+    // X support outside the frame adds that coordinate to it; pure Z support
+    // on dormant |0> coordinates is an unobservable phase.
+    void rotate(ResolvedPauli resolved, double half_turns, std::span<const uint32_t> lines,
+                AffineBool condition = AffineBool(true)) {
+        if (!live_) {
+            frame_width_ = active_width_;
+        }
         if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
             coordinates_.promote_dormant(resolved.body, frame_width_, *pivot);
             coordinates_changed_ = true;
@@ -838,9 +842,13 @@ class FrameRegions {
         }
         FramePauli pauli = frame_projection(resolved.body);
         if (pauli.is_identity()) {
+            if (!live_) {
+                frame_width_ = 0;
+            }
             return;
         }
         disturb(resolved.body);
+        live_ = true;
         // Each shot decides whether this rotation promotes a coordinate, so
         // the bound is loose. The executor allocates for the width at frame
         // entry and grows when a shot needs more, which is also where the
@@ -850,10 +858,32 @@ class FrameRegions {
         append_action(
             plan_,
             PlannedAction{active_width_, after,
-                          RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign)}},
+                          RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
+                                           std::move(condition)}},
             lines);
         active_width_ = after;
         plan_.peak_active_width = std::max(plan_.peak_active_width, active_width_);
+    }
+
+    // Resolves a conditioned gate's Pauli after releasing any frame
+    // coordinates fixed by earlier measurements and stripping inert dormant Z
+    // terms. A gate on a qubit measured and reset round after round then finds
+    // it dormant in |0>, keeping the frame bounded and the reset's outcome out
+    // of the gate's sign.
+    ResolvedPauli resolve_conditioned_pauli(size_t operation, std::span<const uint32_t> lines) {
+        assert(pending_.empty());
+        const HeisenbergOp& op = hir_.ops[operation];
+        scratch_.load(hir_.mask_view(op));
+        ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
+        if (live_ && !known_.empty()) {
+            settle_known_frame(lines, /*release_partial=*/true);
+            resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
+        }
+        drop_inert_frame_terms(&resolved.body);
+        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
+                        (hir_.sign(op) != resolved.body.sign());
+        resolved.body.set_sign(false);
+        return resolved;
     }
 
     // A conditioned gate: the quarter turn exp(-i pi/4 P) about the Pauli of
@@ -869,26 +899,7 @@ class FrameRegions {
     // m' ^ t and A^-1 on t, and A on m' alone when the sign has no symbols.
     void conditional_quarter_turn(size_t operation, AffineBool condition,
                                   std::span<const uint32_t> lines) {
-        assert(pending_.empty());
-        const HeisenbergOp& op = hir_.ops[operation];
-        scratch_.load(hir_.mask_view(op));
-        ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
-        // The frame first gives back the coordinates that measurements have
-        // fixed, as it does at the start of a region. A gate on a qubit that
-        // is measured and reset round after round then finds it dormant in
-        // |0>: the frame stays bounded while other qubits hold it live, the
-        // reset's outcome leaves the gate's sign, and shots that differ only
-        // in that outcome share a frame again.
-        if (live_ && !known_.empty()) {
-            settle_known_frame(lines, /*release_partial=*/true);
-            resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
-        }
-        // An inert Z on a dormant coordinate would enter the sign and become
-        // a conditional Clifford of its own.
-        drop_inert_frame_terms(&resolved.body);
-        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
-                        (hir_.sign(op) != resolved.body.sign());
-        resolved.body.set_sign(false);
+        ResolvedPauli resolved = resolve_conditioned_pauli(operation, lines);
         if (condition.constant()) {
             apply_quarter_turn(resolved);
             condition ^= true;
@@ -915,7 +926,6 @@ class FrameRegions {
             }
             return;
         }
-        disturb(resolved.body);
         const CliffordRotation forward =
             resolved.sign.constant() ? CliffordRotation::SQRT_DAG : CliffordRotation::SQRT;
         const CliffordRotation backward =
@@ -937,60 +947,19 @@ class FrameRegions {
     }
 
     // A conditioned non-Clifford rotation exp(-i alpha pi/2 P) on the shots
-    // selected by `condition`, called after begin_operation(). A fixed false
-    // condition is a no-op and a fixed true condition plans an unconditional
-    // rotation without forcing a frame; a shot-dependent condition emits a
-    // RotateFramePauli gated by `condition`.
+    // selected by `condition`, called after begin_operation(). A fixed-true
+    // condition plans an unconditional rotation without forcing a frame; a
+    // shot-dependent condition emits a RotateFramePauli gated by `condition`.
     void conditional_rotation(size_t operation, double half_turns, AffineBool condition,
                               std::span<const uint32_t> lines) {
-        assert(pending_.empty());
-        const HeisenbergOp& op = hir_.ops[operation];
-        scratch_.load(hir_.mask_view(op));
-        ResolvedPauli resolved{coordinates_.to_current(scratch_.x(), scratch_.z()), AffineBool()};
-        if (live_ && !known_.empty()) {
-            settle_known_frame(lines, /*release_partial=*/true);
-            resolved.body = coordinates_.to_current(scratch_.x(), scratch_.z());
-        }
-        drop_inert_frame_terms(&resolved.body);
-        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
-                        (hir_.sign(op) != resolved.body.sign());
-        resolved.body.set_sign(false);
+        ResolvedPauli resolved = resolve_conditioned_pauli(operation, lines);
         if (condition.terms().empty()) {
             if (condition.constant()) {
                 emit(std::move(resolved.body), std::move(resolved.sign), half_turns, lines);
             }
             return;
         }
-        if (!live_) {
-            frame_width_ = active_width_;
-        }
-        if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
-            coordinates_.promote_dormant(resolved.body, frame_width_, *pivot);
-            coordinates_changed_ = true;
-            resolved.body = Pauli(hir_.num_qubits);
-            resolved.body.set_pauli(frame_width_, true, false);
-            ++frame_width_;
-        }
-        FramePauli pauli = frame_projection(resolved.body);
-        if (pauli.is_identity()) {
-            // Only Z factors on dormant |0> coordinates: a phase.
-            if (!live_) {
-                frame_width_ = 0;
-            }
-            return;
-        }
-        disturb(resolved.body);
-        live_ = true;
-        const uint32_t after =
-            std::min({active_width_ + 1, frame_width_, kDenseActiveWidthLimit - 1});
-        append_action(
-            plan_,
-            PlannedAction{active_width_, after,
-                          RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
-                                           std::move(condition)}},
-            lines);
-        active_width_ = after;
-        plan_.peak_active_width = std::max(plan_.peak_active_width, active_width_);
+        rotate(std::move(resolved), half_turns, lines, std::move(condition));
     }
 
     // A measurement after the frame is live. An X pivot outside the frame is
@@ -1890,8 +1859,12 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                                              : ", but " + std::string(unsupported)));
                 }
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
+                AffineBool condition = require_record(controller, i);
+                if (condition == AffineBool(false)) {
+                    break;
+                }
                 regions->begin_operation(source_lines);
-                regions->conditional_quarter_turn(i, require_record(controller, i), source_lines);
+                regions->conditional_quarter_turn(i, std::move(condition), source_lines);
                 break;
             }
             case OpType::CONDITIONAL_ROTATION: {
@@ -1905,10 +1878,19 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                                              : ", but " + std::string(unsupported)));
                 }
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
+                AffineBool condition = require_record(controller, i) ^ op.is_inverted();
+                if (condition == AffineBool(false)) {
+                    break;
+                }
+                const double alpha = hir.conditional_rotation_angle(op);
+                if (condition == AffineBool(true)) {
+                    if (const auto quarter = quarter_turn(alpha)) {
+                        regions->add_t_gate(i, *quarter, noise_signs.sign_for(i, next_noise_site));
+                        break;
+                    }
+                }
                 regions->begin_operation(source_lines);
-                regions->conditional_rotation(i, hir.conditional_rotation_angle(op),
-                                              require_record(controller, i) ^ op.is_inverted(),
-                                              source_lines);
+                regions->conditional_rotation(i, alpha, std::move(condition), source_lines);
                 break;
             }
             case OpType::RECORD_PARITY: {

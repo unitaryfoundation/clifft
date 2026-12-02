@@ -72,6 +72,39 @@ constexpr GateType conditioned_unitary(std::string_view name) {
     return is_unitary(base) && !is_identity_noop(base) ? base : GateType::UNKNOWN;
 }
 
+// Expected argument count for a parameterized rotation gate, or 0 otherwise.
+constexpr size_t unitary_gate_arg_count(GateType gate) {
+    switch (gate) {
+        case GateType::R_X:
+        case GateType::R_Y:
+        case GateType::R_Z:
+        case GateType::R_XX:
+        case GateType::R_YY:
+        case GateType::R_ZZ:
+        case GateType::R_PAULI:
+            return 1;
+        case GateType::U3:
+            return 3;
+        default:
+            return 0;
+    }
+}
+
+void validate_rotation_args(std::string_view name, size_t expected, size_t actual,
+                            uint32_t line_num) {
+    if (actual == expected) {
+        return;
+    }
+    if (expected == 1) {
+        throw ParseError(std::string(name) + " requires exactly 1 argument (alpha)", line_num);
+    }
+    if (expected == 3) {
+        throw ParseError(std::string(name) + " requires exactly 3 arguments (theta, phi, lambda)",
+                         line_num);
+    }
+    throw ParseError(std::string(name) + " takes no arguments", line_num);
+}
+
 bool is_rec_token(std::string_view token) {
     if (token.starts_with('!')) {
         token.remove_prefix(1);
@@ -376,23 +409,8 @@ class Parser {
         // nodes. CX, CY, and CZ on qubits alone are ordinary gates below.
         if (conditioned != GateType::UNKNOWN &&
             (!is_clifford(gate) || rest.find("rec[") != std::string_view::npos)) {
-            if (conditioned == GateType::R_X || conditioned == GateType::R_Y ||
-                conditioned == GateType::R_Z || conditioned == GateType::R_XX ||
-                conditioned == GateType::R_YY || conditioned == GateType::R_ZZ ||
-                conditioned == GateType::R_PAULI) {
-                if (args.size() != 1) {
-                    throw ParseError(
-                        std::string(gate_name) + " requires exactly 1 argument (alpha)", line_num);
-                }
-            } else if (conditioned == GateType::U3) {
-                if (args.size() != 3) {
-                    throw ParseError(std::string(gate_name) +
-                                         " requires exactly 3 arguments (theta, phi, lambda)",
-                                     line_num);
-                }
-            } else if (!args.empty()) {
-                throw ParseError(std::string(gate_name) + " takes no arguments", line_num);
-            }
+            validate_rotation_args(gate_name, unitary_gate_arg_count(conditioned), args.size(),
+                                   line_num);
             parse_conditioned_gate(gate_name, gate, conditioned, args, rest, line_num, circuit);
             return;
         }
@@ -445,16 +463,8 @@ class Parser {
         }
 
         // Validate argument counts for parameterized rotations.
-        if ((gate == GateType::R_X || gate == GateType::R_Y || gate == GateType::R_Z ||
-             gate == GateType::R_XX || gate == GateType::R_YY || gate == GateType::R_ZZ ||
-             gate == GateType::R_PAULI) &&
-            args.size() != 1) {
-            throw ParseError(
-                std::string(clifft::gate_name(gate)) + " requires exactly 1 argument (alpha)",
-                line_num);
-        }
-        if (gate == GateType::U3 && args.size() != 3) {
-            throw ParseError("U3 requires exactly 3 arguments (theta, phi, lambda)", line_num);
+        if (const size_t expected = unitary_gate_arg_count(gate); expected != 0) {
+            validate_rotation_args(clifft::gate_name(gate), expected, args.size(), line_num);
         }
         if (gate == GateType::EXP_VAL && !args.empty()) {
             throw ParseError("EXP_VAL takes no arguments", line_num);

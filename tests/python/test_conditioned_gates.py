@@ -1026,3 +1026,34 @@ def test_star_teleported_small_angle_rotation_supports_sampling_replay_and_sampl
     rec_plan = rec_program.sampling_plan(keep_records="syndromes")
     assert not rec_plan.reconstruction_selected
     assert "conditioned gates" in rec_plan.fallback_reason
+
+
+def test_gate_enum_order_syndrome_compaction_and_large_angles() -> None:
+    # CR_PAULI is appended after MCONTROL so pre-existing GateType IDs do not shift.
+    assert clifft.GateType.MPARITY.value == clifft.GateType.CSPP_DAG.value + 1
+    assert clifft.GateType.CONTROL_TABLE.value == clifft.GateType.CSPP_DAG.value + 2
+    assert clifft.GateType.MCONTROL.value == clifft.GateType.CSPP_DAG.value + 3
+    assert clifft.GateType.CR_PAULI.value == clifft.GateType.MCONTROL.value + 1
+
+    large = clifft.compile("MX 0\nCR_X(1125899906842624.25) rec[-1] 1\nM 1", runtime_frame="auto")
+    small = clifft.compile("MX 0\nCR_X(0.25) rec[-1] 1\nM 1", runtime_frame="auto")
+    records = ["00", "01", "10", "11"]
+    np.testing.assert_allclose(
+        clifft.record_probabilities(large, records),
+        clifft.record_probabilities(small, records),
+        atol=1e-15,
+    )
+
+    syndrome_src = (
+        "MR 0\nMRX 0\nMRX 1\nCT rec[-1] 0\nCCH rec[-1] 0 1\nMX 0\nM 1\n"
+        "DETECTOR rec[-4]\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-5]\n"
+    )
+    prog = clifft.compile(syndrome_src, runtime_frame="auto")
+    shots = 20_000
+    full = clifft.sample(prog, shots, seed=201, keep_records="all", sharing=True)
+    for sharing in (False, True):
+        synd = clifft.sample(
+            prog, shots, seed=210 + sharing, keep_records="syndromes", sharing=sharing
+        )
+        _assert_close_counts(int(synd.detectors.sum()), int(full.detectors.sum()), shots)
+        _assert_close_counts(int(synd.observables.sum()), int(full.observables.sum()), shots)

@@ -30,10 +30,12 @@
 #include "dense_circuit_oracle.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
 #include <map>
+#include <numbers>
 #include <string>
 #include <variant>
 #include <vector>
@@ -606,6 +608,37 @@ TEST_CASE("Conditioned non-Clifford gates match the dense oracle across conditio
             check_exact("X 0\nM 0\nH 1\nCT rec[-1] 1\nCR_Z(0.3) rec[-1] 1\nH 1\nM 1");
         REQUIRE(always.frame_width == 0);
         REQUIRE(always.peak_active_width == 1);
+
+        // Fixed-false conditions do not flush an open commuting T region, and
+        // fixed-true quarter-turn rotations join it, even across 60 simultaneous
+        // qubits that would otherwise overflow the dense-state width limit.
+        std::string wide_cancel = "MPAD 0\n";
+        std::string wide_merge = "MPAD 1\n";
+        std::string all_qubits;
+        for (uint32_t q = 0; q < 60; ++q) {
+            const std::string qs = std::to_string(q);
+            all_qubits += " " + qs;
+            wide_cancel += "H " + qs + "\nT " + qs + "\nCT rec[-1] " + qs + "\nCS rec[-1] " + qs +
+                           "\nT_DAG " + qs + "\nH " + qs + "\n";
+            wide_merge += "H " + qs + "\nT " + qs + "\nCT rec[-1] " + qs + "\nS_DAG " + qs +
+                          "\nH " + qs + "\n";
+        }
+        wide_cancel += "M" + all_qubits + "\n";
+        wide_merge += "M" + all_qubits + "\n";
+        const SamplingPlan cancel_plan = frame_plan(clifft::parse(wide_cancel));
+        REQUIRE(cancel_plan.frame_width == 0);
+        REQUIRE(cancel_plan.peak_active_width == 0);
+        const SamplingPlan merge_plan = frame_plan(clifft::parse(wide_merge));
+        REQUIRE(merge_plan.frame_width == 0);
+        REQUIRE(merge_plan.peak_active_width == 0);
+
+        // Large exact binary64 half-turn angles reduce modulo 4 half-turns
+        // without losing precision before multiplying by pi.
+        const SamplingPlan large_angle =
+            check_exact("MX 0\nCR_X(1125899906842624.25) rec[-1] 1\nM 1");
+        const SamplingPlan small_angle = check_exact("MX 0\nCR_X(0.25) rec[-1] 1\nM 1");
+        require_distributions_equal(compute_exact_plan_distribution(small_angle),
+                                    compute_exact_plan_distribution(large_angle));
 
         // Dormant |0> Z-phase rotations are global phases regardless of the record.
         const SamplingPlan phase_only = check_exact(
@@ -1698,13 +1731,15 @@ TEST_CASE(
         return std::pair{total_boundaries, total_splits};
     };
 
-    SECTION("three-way split on a dormant promotion keeps quiet lanes on the unpromoted tableau") {
-        // Z_ERROR(0.4) 1 flips the sign of CR_X(0.37) rec[-1] 1 while leaving |0>
-        // invariant on quiet shots (rec[0] == 0). Mutating the shared tableau in
-        // place would make M 1 random on quiet shots instead of deterministic 0.
+    SECTION(
+        "three-way split on a dormant promotion separates quiet and both signed firing groups") {
+        // X_ERROR(0.4) 1 anticommutes with Z1 on dormant |0>, giving CR_Y(0.37)
+        // a shot-dependent sign while rec[0] selects whether it fires; EXP_VAL X1
+        // then takes three distinct values: 0 (quiet) and +/-sin(0.37 * pi).
+        // On qubit 3, quiet lanes stay in |0> so M 3 is deterministically 0.
         const Circuit circuit = clifft::parse(
-            "H 0\nM 0\nZ_ERROR(0.4) 1\nCR_X(0.37) rec[-1] 1\nM 1\n"
-            "H 2\nM 2\nZ_ERROR(0.35) 3\nCR_X(0.43) rec[-1] 3\nMY 3\n");
+            "H 0\nM 0\nX_ERROR(0.4) 1\nCR_Y(0.37) rec[-1] 1\nEXP_VAL X1\nM 1\n"
+            "H 2\nM 2\nCR_X(0.43) rec[-1] 3\nM 3\n");
         const SamplingPlan plan = frame_plan(circuit);
         REQUIRE(plan.peak_active_width == 1);
         REQUIRE(count_actions<sampling::RetireFrame>(plan) == 1);
@@ -1721,21 +1756,57 @@ TEST_CASE(
                                          sampling::kDefaultSharedWorkerStateBudget,
                                          sampling::BatchOutputMode::Rows);
         shared.run_batch(seed_root_from_seed(8150), 0, 256);
-        uint32_t quiet_lanes = 0;
-        uint32_t fired_ones = 0;
+        const double mag = std::sin(0.37 * std::numbers::pi);
+        uint32_t exp_zero = 0;
+        uint32_t exp_pos = 0;
+        uint32_t exp_neg = 0;
+        uint32_t quiet_q3 = 0;
+        uint32_t fired_q3_ones = 0;
         for (uint32_t lane = 0; lane < 256; ++lane) {
+            const double val = shared.exp_val(lane, 0);
             if (shared.measurement(lane, 0) == 0) {
-                ++quiet_lanes;
-                REQUIRE(shared.measurement(lane, 1) == 0);
+                ++exp_zero;
+                REQUIRE(std::abs(val) <= 1e-12);
+            } else if (val > 0.0) {
+                ++exp_pos;
+                REQUIRE(std::abs(val - mag) <= 1e-12);
             } else {
-                fired_ones += shared.measurement(lane, 1);
+                ++exp_neg;
+                REQUIRE(std::abs(val + mag) <= 1e-12);
+            }
+            if (shared.measurement(lane, 2) == 0) {
+                ++quiet_q3;
+                REQUIRE(shared.measurement(lane, 3) == 0);
+            } else {
+                fired_q3_ones += shared.measurement(lane, 3);
             }
         }
-        REQUIRE(quiet_lanes > 50);
-        REQUIRE(fired_ones > 10);
+        REQUIRE(exp_zero > 50);
+        REQUIRE(exp_pos > 20);
+        REQUIRE(exp_neg > 20);
+        REQUIRE(quiet_q3 > 50);
+        REQUIRE(fired_q3_ones > 10);
     }
 
-    SECTION("multiple groups sharing one tableau promote a single forked copy via link") {
+    SECTION("prior conditioned Cliffords propagate tableau axis signs and shot row signs") {
+        // CS_DAG before CR_X maps X1 to -Y1 in the tableau (axis_sign = true),
+        // and two CS gates before CR_Y leave Z1 as a shot-dependent Pauli row
+        // sign (shot_flips = true) without changing the unsigned tableau.
+        for (const char* source : {
+                 "H 0 1\nM 0\nCS_DAG rec[-1] 1\nCR_X(0.3) rec[-1] 1\nM 1\n",
+                 "H 0 1\nM 0\nCS rec[-1] 1\nCS rec[-1] 1\nCR_Y(0.3) rec[-1] 1\nM 1\n",
+             }) {
+            CAPTURE(source);
+            const Circuit circuit = clifft::parse(source);
+            const SamplingPlan plan = frame_plan(circuit);
+            require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                        compute_exact_plan_distribution(plan));
+            const auto [boundaries, splits] = check_against_independent(plan, 8180);
+            REQUIRE(splits > 0);
+        }
+    }
+
+    SECTION("multiple groups sharing one tableau promote without disturbing quiet lanes") {
         // Unconditional R_X(0.29) 1 with Z_ERROR(0.5) 1 splits the batch into two
         // coefficient groups that still share one tableau. A conditioned promotion
         // on qubit 2 then forks that shared tableau once for both firing tails
@@ -1846,6 +1917,55 @@ TEST_CASE(
                 sampling::SamplingPlanOptions{.postselection_mask = hir.postselection.mask}),
             compute_exact_plan_distribution(plan));
         check_against_independent(plan, 8500, 129, 10);
+    }
+
+    SECTION("compacting to syndrome outputs re-prepares frame rotation conditions") {
+        // Dropping visible measurement records renumbers expression registers;
+        // ExecuteFrameRotation::condition must be re-prepared onto the compact table.
+        const Circuit circuit = clifft::parse(
+            "MR 0\nMRX 0\nMRX 1\n"
+            "CT rec[-1] 0\nCCH rec[-1] 0 1\n"
+            "MX 0\nM 1\n"
+            "DETECTOR rec[-4]\n"
+            "OBSERVABLE_INCLUDE(0) rec[-1] rec[-5]\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        const ExactPlanDistribution exact = compute_exact_plan_distribution(plan);
+        require_distributions_equal(compute_dense_circuit_distribution(circuit), exact);
+        std::array<double, 4> expected{};
+        for (const ExactOutcomeEntry& entry : exact.kept_outcomes) {
+            const size_t key =
+                (entry.outcome.detectors & 1U) | ((entry.outcome.observables & 1U) << 1);
+            expected[key] += entry.probability;
+        }
+
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::ExecutablePlan compact = executable.compact_outputs(
+            sampling::SamplingOutputs{sampling::RecordOutputs::Syndromes},
+            /*early_postselection=*/false, /*survivor_counts=*/false);
+        constexpr uint32_t kCapacity = 500;
+        constexpr uint32_t kBatches = 20;
+        constexpr uint32_t kShots = kCapacity * kBatches;
+
+        const sampling::PreparedBatchNoise noise(compact, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(compact);
+        sampling::SharingExecutor shared(compact, noise, checks, kCapacity, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        std::array<uint32_t, 4> counts{};
+        const SeedRoot root = seed_root_from_seed(8600);
+        for (uint32_t batch = 0; batch < kBatches; ++batch) {
+            shared.run_batch(root, batch * kCapacity, kCapacity);
+            for (uint32_t lane = 0; lane < kCapacity; ++lane) {
+                const size_t key = uint32_t{shared.detector(lane, 0)} |
+                                   (uint32_t{shared.observable(lane, 0)} << 1);
+                ++counts[key];
+            }
+        }
+        for (size_t key = 0; key < 4; ++key) {
+            CAPTURE(key, expected[key], counts[key]);
+            const double sigma = std::sqrt(expected[key] * (1.0 - expected[key]) / kShots);
+            REQUIRE(std::abs(double(counts[key]) / kShots - expected[key]) <= 6.0 * sigma + 1e-9);
+        }
     }
 }
 

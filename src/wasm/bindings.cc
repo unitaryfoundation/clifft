@@ -77,6 +77,7 @@ PipelineResult run_pipeline(const std::string& source, const std::string& passes
 
         clifft::sampling::SamplingPlanOptions options;
         options.retain_source_map = retain_source_map;
+        options.runtime_frame = result.hir.has_conditioned_gate();
         result.plan.emplace(clifft::sampling::plan_sampling(result.hir, options));
         if (build_executable) {
             result.program.emplace(*result.plan);

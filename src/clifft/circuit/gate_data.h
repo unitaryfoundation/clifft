@@ -161,18 +161,20 @@ enum class GateType : uint16_t {
     LEAKAGE_INTERACTION,
     LOSS_INTERACTION,
 
-    // Pauli-product phase and rotation gates applied in the shots selected by
-    // a measurement record: the first target is the record, the rest the
-    // product. The parser lowers conditioned Clifford gates to CSPP/CSPP_DAG
-    // and conditioned non-Clifford gates to CR_PAULI.
+    // Pauli-product phase gates applied in the shots where a measurement
+    // record is 1: the first target is the record, the rest the product. The
+    // parser lowers every other conditioned Clifford gate to these.
     CSPP,
     CSPP_DAG,
-    CR_PAULI,
 
     // Computed record bits: parity of earlier records or classical table lookup.
     MPARITY,
     CONTROL_TABLE,
     MCONTROL,
+
+    // Pauli-product general-angle rotation under a measurement record;
+    // appended to preserve existing gate values.
+    CR_PAULI,
 
     // Sentinel for unknown/unsupported gates
     UNKNOWN,
@@ -335,14 +337,15 @@ inline constexpr GateTraits kGateTraitsData[] = {
     // Conditional partner annotations
     {.arity = P, .name = "LEAKAGE_INTERACTION"},
     {.arity = P, .name = "LOSS_INTERACTION"},
-    // Record-conditioned Pauli-product phase and rotation gates
+    // Record-conditioned Pauli-product phase gates
     {.arity = ML, .name = "CSPP"},
     {.arity = ML, .name = "CSPP_DAG"},
-    {.arity = ML, .name = "CR_PAULI"},
     // Computed record bits
     {.arity = A, .measurement = true, .name = "MPARITY"},
     {.arity = A, .name = "CONTROL_TABLE"},
     {.arity = A, .measurement = true, .name = "MCONTROL"},
+    // Record-conditioned Pauli-product rotation gate
+    {.arity = ML, .name = "CR_PAULI"},
     // Sentinel
     {.arity = S, .name = "UNKNOWN"},
 };

@@ -77,7 +77,7 @@ inline StateVec apply_pauli_spec(const StateVec& psi, uint32_t num_qubits, const
 // Applies exp(-i * (alpha * pi / 2) * P) |psi> = cos(alpha*pi/2)|psi> - i*sin(alpha*pi/2) P|psi>.
 inline void apply_pauli_rotation(StateVec& psi, uint32_t num_qubits, const PauliSpec& spec,
                                  double alpha) {
-    const double half_theta = alpha * std::numbers::pi * 0.5;
+    const double half_theta = std::remainder(alpha, 4.0) * std::numbers::pi * 0.5;
     const double c = std::cos(half_theta);
     const double s = std::sin(half_theta);
     const StateVec p_psi = apply_pauli_spec(psi, num_qubits, spec);
