@@ -443,6 +443,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
     uint32_t hidden_meas_idx = circuit.num_measurements;
     ExpValIdx exp_val_idx{0};
     std::unordered_map<std::string, uint32_t> control_table_indices;
+    std::vector<uint32_t> control_table_max_entries;
 
     for (size_t node_index = 0; node_index < circuit.nodes.size(); ++node_index) {
         const auto& node = circuit.nodes[node_index];
@@ -905,6 +906,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 }
                 std::vector<uint32_t> entries;
                 entries.reserve(node.args.size());
+                uint32_t max_entry = 0;
                 for (const double raw_entry : node.args) {
                     if (!std::isfinite(raw_entry) || raw_entry < 0.0 ||
                         raw_entry > static_cast<double>(std::numeric_limits<uint32_t>::max()) ||
@@ -912,8 +914,11 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                         throw std::invalid_argument(
                             "CONTROL_TABLE entries must be 32-bit unsigned integers");
                     }
-                    entries.push_back(static_cast<uint32_t>(raw_entry));
+                    const auto entry = static_cast<uint32_t>(raw_entry);
+                    max_entry = std::max(max_entry, entry);
+                    entries.push_back(entry);
                 }
+                control_table_max_entries.push_back(max_entry);
                 hir.control_tables.push_back(ControlTable{
                     .name = node.tag,
                     .num_inputs = static_cast<uint8_t>(std::countr_zero(node.args.size())),
@@ -951,15 +956,11 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                         "MCONTROL[" + node.tag + "] expects " + std::to_string(table.num_inputs) +
                         " input records, got " + std::to_string(node.targets.size()));
                 }
-                if (num_outputs < kMaxControlTableOutputs) {
-                    const uint32_t limit = uint32_t{1} << num_outputs;
-                    for (const uint32_t entry : table.entries) {
-                        if (entry >= limit) {
-                            throw std::invalid_argument(
-                                "MCONTROL[" + node.tag + "](" + std::to_string(num_outputs) +
-                                ") cannot represent table entry " + std::to_string(entry));
-                        }
-                    }
+                const uint32_t max_entry = control_table_max_entries[table_idx];
+                if (std::bit_width(max_entry) > num_outputs) {
+                    throw std::invalid_argument(
+                        "MCONTROL[" + node.tag + "](" + std::to_string(num_outputs) +
+                        ") cannot represent table entry " + std::to_string(max_entry));
                 }
                 const auto first_record = static_cast<uint32_t>(meas_idx);
                 std::vector<uint32_t> input_records;

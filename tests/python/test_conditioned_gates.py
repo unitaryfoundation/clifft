@@ -83,8 +83,9 @@ def test_stim_rejects_each_conditioned_gate(gate: str) -> None:
         "M 0\nCSPP_DAG rec[-1] X1",
         "M 0 1\nMPARITY rec[-1] rec[-2]",
         "M 0\nMPARITY !rec[-1]",
-        "CONTROL_TABLE[lut](0, 1)\nM 0\nMCONTROL[lut] rec[-1]",
-        "CONTROL_TABLE[decode](0, 1, 2, 3)\nM 0 1\nMCONTROL[decode](2) rec[-2] !rec[-1]",
+        "CONTROL_TABLE[lut](0, 1)",
+        "M 0\nMCONTROL[lut] rec[-1]",
+        "M 0 1\nMCONTROL[decode](2) rec[-2] !rec[-1]",
     ],
 )
 def test_stim_rejects_phase_products_and_computed_bits(text: str) -> None:
@@ -762,3 +763,42 @@ def test_decoded_noisy_steane_t_teleportation_recovers_single_faults_and_matches
         _assert_close_counts(
             survivors.logical_errors, int(unselected.observables[kept_mask, 0].sum()), shots
         )
+
+
+def test_shared_control_table_keeps_entrance_symbols_and_bounds_fanout() -> None:
+    """Uncompacted survivor rows preserve table symbols and cap pool reservation at 2^n."""
+    text = (
+        "CONTROL_TABLE[id](0, 1)\n"
+        "H 0 3 4 5\nT 3 4 5\nCX 3 4\nCX 4 5\nT 5\nH 3 4 5\n"
+        "X_ERROR(0.3) 2\nM 0 2\nMCONTROL[id] rec[-2]\n"
+        "DETECTOR rec[-1] rec[-2]\nM 3 4 5\n"
+    )
+    program = clifft.compile(text, postselection_mask=[1])
+    shots = 20_000
+    survivors = clifft.sample_survivors(program, shots, seed=5, keep_records=True, sharing=True)
+    assert abs(survivors.passed_shots / shots - 0.5) < 6 * np.sqrt(0.25 / shots)
+    assert np.array_equal(survivors.measurements[:, 0], survivors.measurements[:, 1])
+    assert abs(survivors.measurements[:, 1].mean() - 0.3) < 6 * np.sqrt(
+        0.21 / survivors.passed_shots
+    )
+
+    fanout = (
+        "CONTROL_TABLE[fanout](0, 255)\n"
+        "H 0 1 2\nT 1 2\nM 0\nMCONTROL[fanout](8) rec[-1]\n"
+        "CX rec[-8] 1\nCZ rec[-7] 1\nCX rec[-6] 2\nCZ rec[-5] 2\nH 1 2\nT 1 2\n"
+        "CX rec[-4] 1\nCZ rec[-3] 1\nCX rec[-2] 2\nCZ rec[-1] 2\nH 1 2\nT 1 2\n"
+        "M 1 2\n"
+    )
+    fanout_program = clifft.compile(fanout)
+    grouped = clifft.sample(
+        fanout_program,
+        256,
+        seed=9,
+        batch_size=256,
+        sharing=True,
+        group_by_noise=True,
+        max_worker_state_bytes=32 * 1024,
+    )
+    assert grouped.measurements.shape == (256, 11)
+    assert np.all((grouped.measurements[:, 1:9] == 0) | (grouped.measurements[:, 1:9] == 1))
+    assert np.array_equal(grouped.measurements[:, 1], grouped.measurements[:, 0])

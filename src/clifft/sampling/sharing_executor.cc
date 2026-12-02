@@ -195,8 +195,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                             splits += key_->split_symbols_[sym] ? 1U : 0U;
                         }
                     }
-                    return splits >= 31 ? std::numeric_limits<uint32_t>::max()
-                                        : (uint32_t{1} << splits);
+                    return uint32_t{1} << std::min<uint32_t>(splits, typed.num_inputs);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
                     return key_ && key_->split_symbols_[typed.flip] ? 2 : 1;
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {

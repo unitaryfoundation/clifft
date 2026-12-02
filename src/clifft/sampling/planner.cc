@@ -443,7 +443,7 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
     return result;
 }
 
-void initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
+std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
     plan.presampled_noise_sites.resize(hir.noise_sites.size());
     for (uint32_t site = 0; site < hir.noise_sites.size(); ++site) {
         plan.presampled_noise_sites[site].source_site = site;
@@ -464,17 +464,21 @@ void initialize_site_metadata(const HirModule& hir, SamplingPlan& plan) {
         plan.instrument_distributions.push_back(distribution);
     }
     plan.control_tables.reserve(hir.control_tables.size());
+    std::vector<uint32_t> control_table_max_entries;
+    control_table_max_entries.reserve(hir.control_tables.size());
     for (const ControlTable& table : hir.control_tables) {
         if (table.num_inputs < 1 || table.num_inputs > kMaxControlTableInputs ||
             table.entries.size() != (size_t{1} << table.num_inputs)) {
             throw std::invalid_argument(
                 "sampling planner control table has invalid input width or entry count");
         }
+        control_table_max_entries.push_back(std::ranges::max(table.entries));
         plan.control_tables.push_back(PlanControlTable{
             .num_inputs = table.num_inputs,
             .entries = table.entries,
         });
     }
+    return control_table_max_entries;
 }
 
 // Emits a rotation about a Pauli already resolved into current coordinates and
@@ -1692,7 +1696,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     // operations and their Paulis are consumed directly from HIR below.
     const PlanningRequirements requirements = inspect_planning_requirements(hir, noise_signs);
     plan.symbols.reserve(requirements.symbol_count);
-    initialize_site_metadata(hir, plan);
+    const std::vector<uint32_t> control_table_max_entries = initialize_site_metadata(hir, plan);
     if (requirements.supports_final_state_queries) {
         plan.final_tableau = hir.final_tableau;
     }
@@ -1854,14 +1858,9 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     throw std::invalid_argument(
                         "sampling planner control table call input count disagrees with table");
                 }
-                if (call.num_outputs < kMaxControlTableOutputs) {
-                    const uint32_t limit = uint32_t{1} << call.num_outputs;
-                    for (uint32_t entry : table.entries) {
-                        if (entry >= limit) {
-                            throw std::invalid_argument(
-                                "sampling planner control table entry exceeds output bit count");
-                        }
-                    }
+                if (std::bit_width(control_table_max_entries[call.table_idx]) > call.num_outputs) {
+                    throw std::invalid_argument(
+                        "sampling planner control table entry exceeds output bit count");
                 }
                 std::vector<AffineBool> inputs;
                 inputs.reserve(call.input_records.size());

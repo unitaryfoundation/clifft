@@ -264,10 +264,13 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
         } else if (const auto* frame = std::get_if<ExecuteFrameMeasurement>(&action)) {
             divergence.mid_circuit_active_measurements += feeds_sign(frame->branch) ? 1 : 0;
         } else if (const auto* table = std::get_if<ExecuteControlTable>(&action)) {
+            uint32_t splits = 0;
             for (uint32_t j = 0; j < table->num_outputs; ++j) {
                 const uint32_t sym = control_table_outputs_[table->output_begin + j];
-                divergence.mid_circuit_active_measurements += feeds_sign(sym) ? 1 : 0;
+                splits += feeds_sign(sym) ? 1U : 0U;
             }
+            divergence.mid_circuit_active_measurements +=
+                std::min<uint32_t>(splits, table->num_inputs);
         }
     }
     return divergence;

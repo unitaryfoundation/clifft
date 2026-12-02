@@ -1737,12 +1737,8 @@ class Parser {
             }
         }
 
-        // Padding, status probes, and classical control lookups occupy record slots
-        // just like physical readouts.
-        if (node.gate == GateType::MCONTROL) {
-            circuit.num_measurements +=
-                node.args.empty() ? 1U : static_cast<uint32_t>(node.args[0]);
-        } else if (is_measurement(node.gate)) {
+        // Padding and status probes occupy record slots just like physical readouts.
+        if (is_measurement(node.gate)) {
             circuit.num_measurements++;
         }
     }

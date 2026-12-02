@@ -830,6 +830,140 @@ TEST_CASE("Control table lookups match the dense oracle and compact executors",
     }
 }
 
+TEST_CASE("Control tables integrate with early postselection and sharing predicates",
+          "[conditioned][sampling]") {
+    SECTION("entrance checks retain table output symbols when records are kept") {
+        const Circuit circuit = clifft::parse(R"(
+            CONTROL_TABLE[id](0, 1)
+            H 0 3 4
+            T 3 4
+            CX 3 4
+            T 4
+            H 3 4
+            X_ERROR(0.3) 2
+            M 0 2
+            MCONTROL[id] rec[-2]
+            DETECTOR rec[-1] rec[-2]
+            M 3 4
+        )");
+        HirModule hir = clifft::trace(circuit);
+        hir.postselection.mask = {1};
+        const SamplingPlan plan =
+            sampling::plan_sampling(hir, {.postselection_mask = hir.postselection.mask});
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::EarlyPostselection checks(executable, /*enabled=*/true);
+        // DETECTOR rec[-1] ^ rec[-2] reads the MCONTROL output symbol (from
+        // random M 0) alongside the X_ERROR(0.3) 2 fault symbol, so it cannot
+        // collapse to a pure-noise entrance check before MCONTROL runs.
+        REQUIRE(checks.num_checks() == 0);
+
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        constexpr uint32_t kBatch = 256;
+        constexpr uint32_t kBatches = 20;
+        constexpr uint32_t kShots = kBatch * kBatches;
+        sampling::SharingExecutor shared_exec(executable, noise, checks, kBatch, 2, true, nullptr,
+                                              sampling::kDefaultSharedWorkerStateBudget,
+                                              sampling::BatchOutputMode::Rows);
+        const SeedRoot root = seed_root_from_seed(9201);
+        uint32_t kept = 0;
+        uint32_t fault_survivors = 0;
+        for (uint32_t b = 0; b < kBatches; ++b) {
+            shared_exec.run_batch(root, b * kBatch, kBatch);
+            kept += shared_exec.surviving_shots();
+            for (uint32_t lane = 0; lane < shared_exec.surviving_shots(); ++lane) {
+                REQUIRE(shared_exec.measurement(lane, 0) == shared_exec.measurement(lane, 1));
+                fault_survivors += shared_exec.measurement(lane, 1);
+            }
+        }
+        const double pass_sigma = std::sqrt(0.25 / kShots);
+        REQUIRE(std::abs(double(kept) / kShots - 0.5) <= 6.0 * pass_sigma);
+        const double fault_sigma = std::sqrt(0.21 / kept);
+        REQUIRE(std::abs(double(fault_survivors) / kept - 0.3) <= 6.0 * fault_sigma);
+    }
+
+    SECTION("reusable unitary prefix and trajectory divergence account for table outputs") {
+        // An MCONTROL output that feeds no downstream expression leaves a
+        // unitary prefix reusable; one that feeds a later expression rejects it.
+        const auto build_exec = [](std::string_view text) {
+            const HirModule hir = clifft::trace(clifft::parse(text));
+            return sampling::ExecutablePlan(sampling::plan_sampling(hir));
+        };
+        const sampling::ExecutablePlan inert = build_exec(R"(
+            CONTROL_TABLE[id](0, 1)
+            MPAD 0
+            MCONTROL[id] rec[-1]
+            H 0
+            T 0
+            H 0
+            M 0
+        )");
+        REQUIRE(inert.has_reusable_unitary_prefix());
+
+        const sampling::ExecutablePlan feeding = build_exec(R"(
+            CONTROL_TABLE[id](0, 1)
+            X_ERROR(0.2) 1
+            M 1
+            MCONTROL[id] rec[-1]
+            H 0
+            T 0
+            CX rec[-1] 0
+            T 0
+            H 0
+            M 0
+        )");
+        REQUIRE_FALSE(feeding.has_reusable_unitary_prefix());
+
+        // 1-input, 8-output fanout where all 8 output bits flip active T signs:
+        // divergence and shared-state reservation are both bounded by num_inputs = 1.
+        const SamplingPlan fanout_plan = sampling::plan_sampling(clifft::trace(clifft::parse(R"(
+            CONTROL_TABLE[fanout](0, 255)
+            MPAD 0
+            MCONTROL[fanout](8) rec[-1]
+            H 0 1
+            T 0 1
+            CX rec[-8] 0
+            CZ rec[-7] 0
+            CX rec[-6] 1
+            CZ rec[-5] 1
+            H 0 1
+            T 0 1
+            CX rec[-4] 0
+            CZ rec[-3] 0
+            CX rec[-2] 1
+            CZ rec[-1] 1
+            H 0 1
+            T 0 1
+            M 0 1
+        )")));
+        const sampling::ExecutablePlan fanout_exec(fanout_plan);
+        REQUIRE(fanout_exec.trajectory_divergence().mid_circuit_active_measurements == 1);
+
+        const sampling::PreparedBatchNoise noise(fanout_exec, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(fanout_exec, /*enabled=*/false);
+        const sampling::SharingKey key(fanout_exec);
+        REQUIRE(key.separates_groups());
+        sampling::SharingExecutor shared_exec(fanout_exec, noise, checks, 256, 2, true, &key,
+                                              32 * 1024, sampling::BatchOutputMode::Rows);
+        shared_exec.run_batch(seed_root_from_seed(9202), 0, 256);
+        REQUIRE(shared_exec.surviving_shots() == 256);
+
+        // Conversely, when num_inputs > splits (3 inputs, 2 sign-feeding outputs),
+        // divergence counts only the 2 sign-feeding outputs.
+        const sampling::ExecutablePlan narrow_out = build_exec(R"(
+            CONTROL_TABLE[dec](0, 1, 2, 3, 4, 5, 6, 7)
+            MPAD 0 0 0
+            MCONTROL[dec](3) rec[-3] rec[-2] rec[-1]
+            H 0 1
+            T 0 1
+            CX rec[-3] 0
+            CX rec[-2] 1
+            T 0 1
+            M 0 1
+        )");
+        REQUIRE(narrow_out.trajectory_divergence().mid_circuit_active_measurements == 2);
+    }
+}
+
 // A random circuit of Clifford gates, faults, measurements, resets, computed
 // record bits, and conditioned gates on earlier records, ending with every
 // qubit measured. With t_gates it also holds T gates, so that conditioned
@@ -1041,8 +1175,8 @@ TEST_CASE("Random feed-forward circuits match the dense oracle", "[conditioned][
                 coverage.table_controlled);
         REQUIRE(coverage.framed >= 200);
         REQUIRE(coverage.retired >= 50);
-        REQUIRE(coverage.parity_controlled >= 25);
-        REQUIRE(coverage.table_controlled >= 25);
+        REQUIRE(coverage.parity_controlled >= 50);
+        REQUIRE(coverage.table_controlled >= 50);
     }
     SECTION("rounds beside a qubit that stays in the frame") {
         // Qubit 1 takes a conditioned gate and is measured last. Each round
@@ -1173,7 +1307,10 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
         ++sampled;
         split_trials += require_sampling_follows(plan, 7060 + 2 * trial) ? 1U : 0U;
     }
-    REQUIRE(split_trials >= 16);
+    // Unlike MPARITY, the planner keeps MCONTROL outputs as opaque symbols even
+    // when their inputs are deterministic |0> measurements, so a few random
+    // circuits emit conditional Cliffords that evaluate identically across shots.
+    REQUIRE(split_trials >= 20);
 
     // Rounds that release a frame coordinate before each conditioned gate.
     const std::string rounds =
