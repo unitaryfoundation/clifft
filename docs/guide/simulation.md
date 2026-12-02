@@ -179,7 +179,8 @@ for bit packing. Arrays with no declared columns always have shape
 settings used for the call (`executor`, `sharing`, `batch_size`, `shot_workers`,
 `intra_shot_workers`, `keep_records`, `bit_packed`, `noise_preparation`,
 `group_by_noise`, and `max_worker_state_bytes`), and `result.batch_tuning`
-holds the `BatchTuningReport` when `batch_size="tune"` was requested.
+holds the `BatchTuningReport` when `batch_size="tune"` was requested. Pass
+`execution=result.execution` to a later call to run it with the same settings.
 
 ### Detectors and observables
 

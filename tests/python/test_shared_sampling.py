@@ -673,17 +673,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
     assert bounded.execution.batch_size == report.batch_size
     assert bounded.execution.shot_workers == report.shot_workers
 
-    replayed = clifft.sample_survivors(
-        program,
-        1301,
-        seed=25,
-        batch_size=bounded.execution.batch_size,
-        threads=2,
-        sharing=bounded.execution.sharing,
-        group_by_noise=bounded.execution.group_by_noise,
-        noise_preparation=bounded.execution.noise_preparation,
-        max_worker_state_bytes=100 * 4096,
-    )
+    replayed = clifft.sample_survivors(program, 1301, seed=25, execution=bounded.execution)
     assert counts(bounded) == counts(replayed)
 
     zero_shots = clifft.sample_survivors(

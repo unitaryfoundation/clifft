@@ -101,6 +101,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> npt.NDArray[np.bool_]: ...
 
 
@@ -121,6 +122,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]: ...
 
 
@@ -141,6 +143,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> npt.NDArray[np.uint8]: ...
 
 
@@ -161,6 +164,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> tuple[npt.NDArray[np.uint8], npt.NDArray[np.uint8]]: ...
 
 
@@ -181,6 +185,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> (
     npt.NDArray[np.bool_]
     | npt.NDArray[np.uint8]
@@ -205,6 +210,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
+    execution: SamplingExecution | None = None,
 ) -> (
     npt.NDArray[np.bool_]
     | npt.NDArray[np.uint8]
@@ -220,7 +226,8 @@ def sample_detectors(
     ``normalize_syndromes``, ``expected_detectors``, and ``expected_observables``
     compilation settings; by default they are raw parities, not reference-normalized
     detection events. Other options, including ``sharing``, ``group_by_noise``,
-    ``noise_preparation``, and ``max_worker_state_bytes``, follow ``sample``.
+    ``noise_preparation``, ``max_worker_state_bytes``, and ``execution``, follow
+    ``sample``.
     For postselected programs, use ``sample_survivors(..., keep_records="syndromes")``.
     """
     result: SampleResult = sample(
@@ -238,6 +245,7 @@ def sample_detectors(
         group_by_noise=group_by_noise,
         noise_preparation=noise_preparation,
         max_worker_state_bytes=max_worker_state_bytes,
+        execution=execution,
     )
     if bit_packed:
         if separate_observables:
