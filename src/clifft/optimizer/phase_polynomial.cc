@@ -67,7 +67,12 @@ void PhasePolynomial<N>::Signature::add(Mask parity, int coefficient, Work& work
             continue;
         work.charge(bits.popcount());
         for (auto rest = bits; !rest.is_zero(); rest.clear_lowest_bit()) {
-            const auto it = pairs.try_emplace(std::pair{i, rest.lowest_bit()}).first;
+            const auto [it, inserted] = pairs.try_emplace(std::pair{i, rest.lowest_bit()});
+            if (inserted) {
+                // An entry holds a mask of N bits, and one parity over p
+                // axes adds p * (p - 1) / 2 of them.
+                work.check_terms(pairs.size());
+            }
             auto& pair = it->second;
             pair.weight = (pair.weight + coefficient) & 3;
             if (coefficient & 1)
@@ -203,7 +208,7 @@ std::vector<BitMask<N>> PhasePolynomial<N>::core_axes(uint32_t width, Work& work
     assert(width <= N);
     // Translations with Pauli derivatives form the null space of the
     // pair-versus-single signature, including its repeated-index rows.
-    std::vector<Mask> rows(N);
+    std::vector<Mask> rows(width);
     const auto insert = [&](Mask row) {
         while (!row.is_zero()) {
             auto& pivot = rows.at(row.lowest_bit());

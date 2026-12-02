@@ -33,6 +33,8 @@ struct WideBudget {
 
     bool try_charge(size_t amount);
     void charge(size_t amount = 1);
+    // Bounds each table of the polynomial: its parities, and the axis pairs
+    // of its signature.
     void check_terms(size_t size);
 };
 

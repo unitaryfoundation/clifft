@@ -682,8 +682,8 @@ std::string describe(phase_detail::ReductionLimit limit, const phase_detail::Wid
             return "a T region with more than " + std::to_string(phase_detail::kMaxParityAxes) +
                    " independent rotation axes was not reduced";
         case phase_detail::ReductionLimit::Terms:
-            return "a T region with more than " + std::to_string(budget.max_terms) +
-                   " distinct rotation axes was not reduced";
+            return "a T region with a phase polynomial of more than " +
+                   std::to_string(budget.max_terms) + " terms was not reduced";
         case phase_detail::ReductionLimit::Search:
             return "a T region was not reduced within the planner's work allowance";
     }

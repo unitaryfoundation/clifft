@@ -352,25 +352,26 @@ std::variant<WideRewrite, ReductionLimit> reduce_rotations_as(
     PhaseRegion<N> region(0, fixed);
     WideBudget reading{.max_updates = std::numeric_limits<size_t>::max(),
                        .max_terms = budget.max_terms};
-    for (const AxisRotation& rotation : rotations) {
-        if (!region.add_rotation(rotation.axis, rotation.dagger, num_qubits, fixed, nullptr,
-                                 max_axes, reading)) {
-            break;
-        }
-        ++region.end;
-    }
-    if (region.capped) {
-        return ReductionLimit::Axes;
-    }
-    if (reading.term_limit_reached) {
-        return ReductionLimit::Terms;
-    }
     try {
+        for (const AxisRotation& rotation : rotations) {
+            if (!region.add_rotation(rotation.axis, rotation.dagger, num_qubits, fixed, nullptr,
+                                     max_axes, reading)) {
+                break;
+            }
+            ++region.end;
+        }
+        if (region.capped) {
+            return ReductionLimit::Axes;
+        }
+        if (reading.term_limit_reached) {
+            return ReductionLimit::Terms;
+        }
         const auto reduction =
             region.polynomial.synthesize(static_cast<uint32_t>(region.axes.size()), budget);
         return materialize(reduction, region.axes, region.end, num_qubits, budget);
     } catch (const SearchLimit&) {
-        return budget.term_limit_reached ? ReductionLimit::Terms : ReductionLimit::Search;
+        return budget.term_limit_reached || reading.term_limit_reached ? ReductionLimit::Terms
+                                                                       : ReductionLimit::Search;
     }
 }
 

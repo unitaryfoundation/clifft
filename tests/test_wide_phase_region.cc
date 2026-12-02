@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -220,6 +221,25 @@ TEST_CASE("Rotation regions name the limit that stops their reduction", "[optimi
         budget.max_terms = kQubits - 1;
         const auto reduced = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, budget);
         REQUIRE(std::get<ReductionLimit>(reduced) == ReductionLimit::Terms);
+    }
+
+    SECTION("axis pairs of one parity") {
+        // A rotation about the product of every axis couples each pair of
+        // them: 190 pairs for 20 axes, beside 21 parities.
+        constexpr uint32_t kQubits = 20;
+        auto rotations = single_t(kQubits);
+        std::vector<uint32_t> all(kQubits);
+        std::iota(all.begin(), all.end(), 0u);
+        rotations.push_back({all});
+        const auto axes = axis_rotations(rotations, kQubits);
+        phase_detail::WideBudget tight;
+        tight.max_terms = 100;
+        const auto stopped = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, tight);
+        REQUIRE(std::get<ReductionLimit>(stopped) == ReductionLimit::Terms);
+        phase_detail::WideBudget loose;
+        loose.max_terms = 1000;
+        const auto reduced = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, loose);
+        REQUIRE(std::get<WideRewrite>(reduced).end == rotations.size());
     }
 
     SECTION("synthesis work") {

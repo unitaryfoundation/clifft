@@ -89,7 +89,7 @@ struct AxisRotation {
 // The limit that kept reduce_rotations from reducing a region.
 enum class ReductionLimit : uint8_t {
     Axes,    // More independent axes than max_axes.
-    Terms,   // More distinct parities than the budget's term table holds.
+    Terms,   // More parities, or axis pairs sharing one, than the budget's term limit.
     Search,  // Synthesis used up the budget's work allowance.
 };
 
@@ -102,7 +102,7 @@ enum class ReductionLimit : uint8_t {
 // A region may have up to max_axes independent axes, at most kMaxParityAxes.
 // Reading the rotations costs one pass over the axes for each, like the
 // caller's own handling of them, and is not charged to the budget; its work
-// allowance covers the synthesis and its term limit the parity table.
+// allowance covers the synthesis and its term limit the tables.
 std::variant<WideRewrite, ReductionLimit> reduce_rotations(uint32_t num_qubits,
                                                            std::span<const AxisRotation> rotations,
                                                            const KnownStabilizers& fixed,

@@ -5,6 +5,7 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/optimizer/peephole.h"
 #include "clifft/optimizer/phase_polynomial.h"
 #include "clifft/sampling/batch/executor.h"
 #include "clifft/sampling/batch/tuning.h"
@@ -288,6 +289,79 @@ TEST_CASE("Frame selection names the limit that leaves a T region unreduced",
         FAIL("a region beyond the axis limit must not fit a dense state");
     } catch (const std::overflow_error& overflow) {
         REQUIRE(std::string_view(overflow.what()).find(limit) != std::string_view::npos);
+    }
+}
+
+TEST_CASE("Frame selection keeps an ordinary plan beside a T region left unreduced",
+          "[reconstruction]") {
+    // A T layer and its inverse on fresh |+> qubits give the frame planner one
+    // axis per qubit, and two T gates about the product of all of them couple
+    // every pair of axes. With 640 qubits that is more pairs than the
+    // reducer's term limit, so the region stays unreduced. The peephole pass
+    // cancels the layer and fuses the two T gates into a Clifford, so the
+    // ordinary plan needs no active qubit for it.
+    const auto fresh_region = [](uint32_t first, uint32_t count) {
+        std::string layer;
+        std::string chain;
+        std::string unchain;
+        for (uint32_t q = first; q < first + count; ++q) {
+            const std::string name = std::to_string(q);
+            layer += "H " + name + "\nT " + name + "\nT_DAG " + name + "\n";
+            if (q + 1 < first + count) {
+                const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
+                chain += step;
+                unchain = step + unchain;
+            }
+        }
+        const std::string last = std::to_string(first + count - 1);
+        return layer + chain + "T " + last + "\nT " + last + "\n" + unchain;
+    };
+    const auto compile = [](const std::string& text) {
+        const Circuit source = parse(text);
+        HirModule hir = trace(source);
+        PeepholeFusionPass().run(hir);
+        return Program::compile(source, hir, false, true, {}, true);
+    };
+    constexpr uint32_t kOverLimit = 640;
+    const std::string limit = std::to_string(phase_detail::WideBudget().max_terms);
+    const auto names_limit = [&](std::string_view reason) {
+        return reason.find(limit) != std::string_view::npos;
+    };
+
+    SECTION("where a frame would start") {
+        // Unreduced, the region promotes a coordinate for every qubit.
+        const Program program = compile(fresh_region(0, kOverLimit) + "M 0\n");
+        REQUIRE_FALSE(program.original().uses_runtime_frame());
+        REQUIRE(program.original().peak_active_width() == 0);
+        REQUIRE(names_limit(program.runtime_frame_fallback_reason()));
+    }
+
+    SECTION("on a live frame") {
+        // A signed Bell pair starts a frame, and the spare measurement ends
+        // its region. The frame planner then takes the fresh region one
+        // rotation at a time, which gives its plan the widest bound.
+        const std::string pair = "H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nH 2\nM 2\n";
+        const std::string check = "MPP X0*X1\n";
+        const Program reduced = compile(pair + fresh_region(3, 8) + check);
+        REQUIRE(reduced.original().uses_runtime_frame());
+        REQUIRE(reduced.runtime_frame_fallback_reason().empty());
+
+        const Program program = compile(pair + fresh_region(3, kOverLimit) + check);
+        REQUIRE_FALSE(program.original().uses_runtime_frame());
+        REQUIRE(program.original().peak_active_width() == 1);
+        REQUIRE(names_limit(program.runtime_frame_fallback_reason()));
+    }
+
+    SECTION("with a conditioned gate that needs a frame") {
+        // No ordinary plan applies the conditioned S, so compilation fails
+        // and its message carries the reason.
+        const std::string conditioned = fresh_region(0, kOverLimit) + "M 0\nCS rec[-1] 1\nM 1\n";
+        try {
+            (void)compile(conditioned);
+            FAIL("the unreduced region must not fit a dense state");
+        } catch (const std::overflow_error& overflow) {
+            REQUIRE(names_limit(overflow.what()));
+        }
     }
 }
 
