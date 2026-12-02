@@ -75,6 +75,127 @@ SamplingPlanOptions source_map_options() {
     return options;
 }
 
+template <typename>
+[[maybe_unused]] inline constexpr bool kUnhandledPlanAction = false;
+
+size_t count_plan_stored_terms(const SamplingPlan& plan) {
+    size_t terms = 0;
+    for (const auto& planned : plan.actions) {
+        std::visit(
+            [&](const auto& typed) {
+                using T = std::decay_t<decltype(typed)>;
+                if constexpr (std::is_same_v<T, RotateActivePauli> ||
+                              std::is_same_v<T, PromoteDormantRotation> ||
+                              std::is_same_v<T, clifft::sampling::RotateFramePauli> ||
+                              std::is_same_v<T, clifft::sampling::WriteFrameExpectationValue> ||
+                              std::is_same_v<T, ApplyInstrument>) {
+                    terms += typed.sign.terms().size();
+                } else if constexpr (std::is_same_v<T,
+                                                    clifft::sampling::ApplyConditionalClifford>) {
+                    terms += typed.condition.terms().size();
+                } else if constexpr (std::is_same_v<T, MeasureActivePauli> ||
+                                     std::is_same_v<T, MeasureDormantRandom> ||
+                                     std::is_same_v<T, clifft::sampling::MeasureFramePauli> ||
+                                     std::is_same_v<T, RecordClassical>) {
+                    terms += typed.outcome.terms().size();
+                } else if constexpr (std::is_same_v<T, clifft::sampling::DefineSymbol>) {
+                    terms += typed.value.terms().size();
+                } else if constexpr (std::is_same_v<T, clifft::sampling::LookupControlTable>) {
+                    for (const AffineBool& input : typed.inputs) {
+                        terms += input.terms().size();
+                    }
+                } else if constexpr (std::is_same_v<T, ApplyReadoutNoise>) {
+                    terms += typed.source.terms().size();
+                } else if constexpr (std::is_same_v<T, WriteDetector>) {
+                    terms += typed.outcome.records().size();
+                } else if constexpr (std::is_same_v<T, WriteObservable>) {
+                    if (const auto* expr = std::get_if<AffineBool>(&typed.outcome)) {
+                        terms += expr->terms().size();
+                    } else {
+                        terms += std::get<RecordParity>(typed.outcome).records().size();
+                    }
+                } else if constexpr (std::is_same_v<T, WriteExpectationValue>) {
+                    if (typed.active.has_value()) {
+                        terms += typed.active->sign.terms().size();
+                    }
+                } else if constexpr (std::is_same_v<T, InstrumentBoundary> ||
+                                     std::is_same_v<T, clifft::sampling::RetireFrame> ||
+                                     std::is_same_v<T, clifft::sampling::ReleaseFrameCoordinate>) {
+                } else {
+                    static_assert(kUnhandledPlanAction<T>, "Unhandled SamplingAction alternative");
+                }
+            },
+            planned.action);
+    }
+    return terms;
+}
+
+size_t count_defined_symbols(const SamplingPlan& plan) {
+    return static_cast<size_t>(std::ranges::count_if(plan.actions, [](const auto& planned) {
+        return std::holds_alternative<clifft::sampling::DefineSymbol>(planned.action);
+    }));
+}
+
+std::string rotated_memory_z_d3_text(uint32_t rounds) {
+    return "R 1 3 5 8 10 12 15 17 19\n"
+           "X_ERROR(0.001) 1 3 5 8 10 12 15 17 19\n"
+           "R 2 9 11 13 14 16 18 25\n"
+           "X_ERROR(0.001) 2 9 11 13 14 16 18 25\n"
+           "H 2 11 16 25\n"
+           "DEPOLARIZE1(0.001) 2 11 16 25\n"
+           "CX 2 3 16 17 11 12 15 14 10 9 19 18\n"
+           "DEPOLARIZE2(0.001) 2 3 16 17 11 12 15 14 10 9 19 18\n"
+           "CX 2 1 16 15 11 10 8 14 3 9 12 18\n"
+           "DEPOLARIZE2(0.001) 2 1 16 15 11 10 8 14 3 9 12 18\n"
+           "CX 16 10 11 5 25 19 8 9 17 18 12 13\n"
+           "DEPOLARIZE2(0.001) 16 10 11 5 25 19 8 9 17 18 12 13\n"
+           "CX 16 8 11 3 25 17 1 9 10 18 5 13\n"
+           "DEPOLARIZE2(0.001) 16 8 11 3 25 17 1 9 10 18 5 13\n"
+           "H 2 11 16 25\n"
+           "DEPOLARIZE1(0.001) 2 11 16 25\n"
+           "X_ERROR(0.001) 2 9 11 13 14 16 18 25\n"
+           "MR 2 9 11 13 14 16 18 25\n"
+           "X_ERROR(0.001) 2 9 11 13 14 16 18 25\n"
+           "DETECTOR rec[-4]\n"
+           "DETECTOR rec[-7]\n"
+           "DETECTOR rec[-2]\n"
+           "DETECTOR rec[-5]\n"
+           "REPEAT " +
+           std::to_string(rounds - 1) +
+           " {\n"
+           "    H 2 11 16 25\n"
+           "    DEPOLARIZE1(0.001) 2 11 16 25\n"
+           "    CX 2 3 16 17 11 12 15 14 10 9 19 18\n"
+           "    DEPOLARIZE2(0.001) 2 3 16 17 11 12 15 14 10 9 19 18\n"
+           "    CX 2 1 16 15 11 10 8 14 3 9 12 18\n"
+           "    DEPOLARIZE2(0.001) 2 1 16 15 11 10 8 14 3 9 12 18\n"
+           "    CX 16 10 11 5 25 19 8 9 17 18 12 13\n"
+           "    DEPOLARIZE2(0.001) 16 10 11 5 25 19 8 9 17 18 12 13\n"
+           "    CX 16 8 11 3 25 17 1 9 10 18 5 13\n"
+           "    DEPOLARIZE2(0.001) 16 8 11 3 25 17 1 9 10 18 5 13\n"
+           "    H 2 11 16 25\n"
+           "    DEPOLARIZE1(0.001) 2 11 16 25\n"
+           "    X_ERROR(0.001) 2 9 11 13 14 16 18 25\n"
+           "    MR 2 9 11 13 14 16 18 25\n"
+           "    X_ERROR(0.001) 2 9 11 13 14 16 18 25\n"
+           "    DETECTOR rec[-8] rec[-16]\n"
+           "    DETECTOR rec[-7] rec[-15]\n"
+           "    DETECTOR rec[-6] rec[-14]\n"
+           "    DETECTOR rec[-5] rec[-13]\n"
+           "    DETECTOR rec[-4] rec[-12]\n"
+           "    DETECTOR rec[-3] rec[-11]\n"
+           "    DETECTOR rec[-2] rec[-10]\n"
+           "    DETECTOR rec[-1] rec[-9]\n"
+           "}\n"
+           "X_ERROR(0.001) 1 3 5 8 10 12 15 17 19\n"
+           "M 1 3 5 8 10 12 15 17 19\n"
+           "DETECTOR rec[-3] rec[-6] rec[-13]\n"
+           "DETECTOR rec[-5] rec[-6] rec[-8] rec[-9] rec[-16]\n"
+           "DETECTOR rec[-1] rec[-2] rec[-4] rec[-5] rec[-11]\n"
+           "DETECTOR rec[-4] rec[-7] rec[-14]\n"
+           "OBSERVABLE_INCLUDE(0) rec[-7] rec[-8] rec[-9]\n";
+}
+
 }  // namespace
 
 TEST_CASE("Sampling planner preserves empty module metadata") {
@@ -777,5 +898,131 @@ TEST_CASE("Sampling planner absorbs symbolic promotion signs into the Pauli fram
         const std::complex<double> overlap =
             std::conj(expected[0]) * actual[0] + std::conj(expected[1]) * actual[1];
         REQUIRE_THAT(std::abs(overlap), Catch::Matchers::WithinAbs(1.0, 1e-12));
+    }
+}
+
+TEST_CASE("Sampling planner stores linear expression terms across repeated rounds") {
+    SECTION("surface-code memory rounds") {
+        const auto compile_rounds = [](uint32_t rounds) {
+            HirModule hir = clifft::trace(clifft::parse(rotated_memory_z_d3_text(rounds)));
+            clifft::default_hir_pass_manager().run(hir);
+            SamplingPlan plan = plan_sampling(hir);
+            clifft::sampling::ExecutablePlan exec(plan);
+            clifft::sampling::ExecutablePlan syndromes = exec.compact_outputs(
+                clifft::sampling::SamplingOutputs{clifft::sampling::RecordOutputs::Syndromes},
+                /*early_postselection=*/true, /*survivor_counts=*/false);
+            return std::tuple{std::move(plan), std::move(exec), std::move(syndromes)};
+        };
+
+        const auto [plan_150, exec_150, syn_150] = compile_rounds(150);
+        const auto [plan_300, exec_300, syn_300] = compile_rounds(300);
+
+        REQUIRE(count_defined_symbols(plan_150) > 0);
+        REQUIRE(count_defined_symbols(plan_300) > count_defined_symbols(plan_150));
+
+        const double plan_ratio = static_cast<double>(count_plan_stored_terms(plan_300)) /
+                                  static_cast<double>(count_plan_stored_terms(plan_150));
+        const double exec_ratio = static_cast<double>(exec_300.num_expression_terms()) /
+                                  static_cast<double>(exec_150.num_expression_terms());
+        const double syn_ratio = static_cast<double>(syn_300.num_expression_terms()) /
+                                 static_cast<double>(syn_150.num_expression_terms());
+        CAPTURE(plan_ratio, exec_ratio, syn_ratio);
+        // Unfactored storage scales by ~4x when round count doubles; linear
+        // storage stays near 2x across the plan, executable, and syndrome view.
+        REQUIRE(plan_ratio >= 1.7);
+        REQUIRE(plan_ratio <= 2.35);
+        REQUIRE(exec_ratio >= 1.7);
+        REQUIRE(exec_ratio <= 2.35);
+        REQUIRE(syn_ratio >= 1.7);
+        REQUIRE(syn_ratio <= 2.35);
+    }
+
+    SECTION("chained MPARITY records") {
+        const auto build_mparity_chain = [](uint32_t links) {
+            std::string source = "H 0\nM 0\nR 0\n";
+            for (uint32_t i = 0; i < links; ++i) {
+                source += "H 0\nM 0\nR 0\nMPARITY rec[-1] !rec[-2]\n";
+                source += "DETECTOR rec[-1] rec[-2] rec[-3]\n";
+            }
+            source += "OBSERVABLE_INCLUDE(0) rec[-1]\n";
+            return source;
+        };
+
+        const SamplingPlan plan_200 =
+            plan_sampling(clifft::trace(clifft::parse(build_mparity_chain(200))));
+        const SamplingPlan plan_400 =
+            plan_sampling(clifft::trace(clifft::parse(build_mparity_chain(400))));
+
+        REQUIRE(count_defined_symbols(plan_200) > 0);
+        for (const auto& planned : plan_400.actions) {
+            if (const auto* classical = std::get_if<RecordClassical>(&planned.action)) {
+                REQUIRE(classical->outcome.terms().size() <= 16);
+            } else if (const auto* defined =
+                           std::get_if<clifft::sampling::DefineSymbol>(&planned.action)) {
+                REQUIRE(defined->value.terms().size() <= 17);
+            }
+        }
+
+        const clifft::sampling::ExecutablePlan exec_200(plan_200);
+        const clifft::sampling::ExecutablePlan exec_400(plan_400);
+        const clifft::sampling::ExecutablePlan syn_200 = exec_200.compact_outputs(
+            clifft::sampling::SamplingOutputs{clifft::sampling::RecordOutputs::Syndromes});
+        const clifft::sampling::ExecutablePlan syn_400 = exec_400.compact_outputs(
+            clifft::sampling::SamplingOutputs{clifft::sampling::RecordOutputs::Syndromes});
+
+        const double plan_ratio = static_cast<double>(count_plan_stored_terms(plan_400)) /
+                                  static_cast<double>(count_plan_stored_terms(plan_200));
+        const double exec_ratio = static_cast<double>(exec_400.num_expression_terms()) /
+                                  static_cast<double>(exec_200.num_expression_terms());
+        const double syn_ratio = static_cast<double>(syn_400.num_expression_terms()) /
+                                 static_cast<double>(syn_200.num_expression_terms());
+        CAPTURE(plan_ratio, exec_ratio, syn_ratio);
+        REQUIRE(plan_ratio >= 1.85);
+        REQUIRE(plan_ratio <= 2.15);
+        REQUIRE(exec_ratio >= 1.85);
+        REQUIRE(exec_ratio <= 2.15);
+        REQUIRE(syn_ratio >= 1.85);
+        REQUIRE(syn_ratio <= 2.15);
+
+        // Cross-check MPARITY factoring with Pauli feedback against the exact
+        // dense circuit oracle within its 256-realization enumerator cap.
+        const std::string oracle_source =
+            "H 0 1\nT 1\n"
+            "DEPOLARIZE2(0.12) 0 1\nDEPOLARIZE2(0.12) 0 1\n"
+            "H 0\nM 0\nH 0\nM 0\nMPARITY rec[-1] !rec[-2]\n"
+            "MPARITY !rec[-1] rec[-2]\nCZ rec[-1] 1\nH 1\nM 1\n";
+        const clifft::Circuit oracle_circuit = clifft::parse(oracle_source);
+        const HirModule oracle_hir = clifft::trace(oracle_circuit);
+        const SamplingPlan oracle_plan = plan_sampling(oracle_hir);
+        REQUIRE(count_defined_symbols(oracle_plan) >= 1);
+        clifft::test::require_distributions_equal(
+            clifft::test::compute_dense_circuit_distribution(oracle_circuit),
+            clifft::test::compute_exact_hir_distribution(oracle_hir));
+    }
+
+    SECTION("unreset feedback loop with runtime frame") {
+        const auto build_loop = [](uint32_t rounds) {
+            return "REPEAT " + std::to_string(rounds) +
+                   " {\n"
+                   "    DEPOLARIZE1(0.02) 0\n"
+                   "    MX 0\n"
+                   "    M 0\n"
+                   "}\n"
+                   "H 0\nT 0\nH 0\nM 0\n";
+        };
+
+        for (bool runtime_frame : {false, true}) {
+            CAPTURE(runtime_frame);
+            const SamplingPlan plan_600 = plan_sampling(
+                clifft::trace(clifft::parse(build_loop(600))), {.runtime_frame = runtime_frame});
+            const SamplingPlan plan_1200 = plan_sampling(
+                clifft::trace(clifft::parse(build_loop(1200))), {.runtime_frame = runtime_frame});
+            REQUIRE(count_defined_symbols(plan_600) > 0);
+            const double ratio = static_cast<double>(count_plan_stored_terms(plan_1200)) /
+                                 static_cast<double>(count_plan_stored_terms(plan_600));
+            CAPTURE(ratio);
+            REQUIRE(ratio >= 1.75);
+            REQUIRE(ratio <= 2.35);
+        }
     }
 }

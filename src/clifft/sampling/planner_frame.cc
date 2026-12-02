@@ -340,11 +340,26 @@ SymbolicPauliFrame::SymbolicPauliFrame(uint32_t num_qubits, uint32_t num_symbols
       num_symbols_(num_symbols),
       x_rows_(num_qubits),
       z_rows_(num_qubits),
+      x_hot_epochs_(num_qubits, 0),
+      z_hot_epochs_(num_qubits, 0),
       x_constants_(num_qubits, 0),
       z_constants_(num_qubits, 0),
       scratch_blocks_(((static_cast<size_t>(num_symbols) + 63) / 64 + kBlockWords - 1) /
                       kBlockWords),
       dirty_groups_((scratch_blocks_.size() + 63) / 64, 0) {}
+
+void SymbolicPauliFrame::ensure_symbols(uint32_t num_symbols) {
+    if (num_symbols <= num_symbols_) {
+        return;
+    }
+    num_symbols_ = num_symbols;
+    const size_t blocks =
+        ((static_cast<size_t>(num_symbols) + 63) / 64 + kBlockWords - 1) / kBlockWords;
+    if (blocks > scratch_blocks_.size()) {
+        scratch_blocks_.resize(blocks);
+        dirty_groups_.resize((blocks + 63) / 64, 0);
+    }
+}
 
 void SymbolicPauliFrame::apply(const PlannerPauli& correction, const AffineBool& condition) {
     assert(correction.num_qubits() == num_qubits_ &&
@@ -398,14 +413,58 @@ void SymbolicPauliFrame::apply(MaskView correction_x, MaskView correction_z,
             const uint32_t qubit = static_cast<uint32_t>(64 * word + bit);
             const uint64_t mask = uint64_t{1} << bit;
             if ((x_bits & mask) != 0) {
-                xor_packed_condition(x_rows_[qubit], x_constants_[qubit], cond_constant);
+                xor_packed_condition(x_rows_[qubit], x_hot_epochs_[qubit], x_constants_[qubit],
+                                     cond_constant);
             }
             if ((z_bits & mask) != 0) {
-                xor_packed_condition(z_rows_[qubit], z_constants_[qubit], cond_constant);
+                xor_packed_condition(z_rows_[qubit], z_hot_epochs_[qubit], z_constants_[qubit],
+                                     cond_constant);
             }
             support &= support - 1;
         }
     }
+}
+
+uint32_t SymbolicPauliFrame::count_row_terms(const std::vector<BlockEntry>& row) noexcept {
+    uint32_t count = 0;
+    for (const BlockEntry& entry : row) {
+        for (uint64_t word : entry.words) {
+            count += static_cast<uint32_t>(std::popcount(word));
+        }
+    }
+    return count;
+}
+
+AffineBool SymbolicPauliFrame::extract_row_parity(const std::vector<BlockEntry>& row,
+                                                  uint32_t count) const {
+    std::vector<SymbolId> terms;
+    terms.reserve(count);
+    for (const BlockEntry& entry : row) {
+        const size_t base_word = static_cast<size_t>(entry.block) * kBlockWords;
+        for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
+            uint64_t word = entry.words[lane];
+            while (word != 0) {
+                const uint32_t bit = std::countr_zero(word);
+                const size_t symbol = (base_word + lane) * 64 + bit;
+                assert(symbol < num_symbols_ &&
+                       "symbolic Pauli frame contains an out-of-range term");
+                terms.push_back(SymbolId{static_cast<uint32_t>(symbol)});
+                word &= word - 1;
+            }
+        }
+    }
+    assert(terms.size() == count && "symbolic Pauli frame term count drifted from row bits");
+    return AffineBool::from_canonical_terms(false, std::move(terms));
+}
+
+void SymbolicPauliFrame::set_row_symbol(std::vector<BlockEntry>& row, uint8_t& hot_state,
+                                        SymbolId symbol) {
+    const uint32_t sym = index(symbol);
+    assert(sym < num_symbols_ && "replacement symbol must belong to the symbolic Pauli frame");
+    BlockEntry entry{sym / (64 * kBlockWords), {}};
+    entry.words[(sym / 64) & (kBlockWords - 1)] = uint64_t{1} << (sym % 64);
+    row.assign(1, entry);
+    hot_state = 0;
 }
 
 AffineBool SymbolicPauliFrame::sign_for(const PlannerPauli& observable) {
@@ -455,30 +514,7 @@ AffineBool SymbolicPauliFrame::sign_for(MaskView observable_x, MaskView observab
     }
 
     if (hit_rows_.size() == 1) {
-        const auto& single = *hit_rows_[0];
-        size_t term_count = 0;
-        for (const BlockEntry& entry : single) {
-            for (uint64_t w : entry.words) {
-                term_count += std::popcount(w);
-            }
-        }
-        std::vector<SymbolId> terms;
-        terms.reserve(term_count);
-        for (const BlockEntry& entry : single) {
-            const size_t base_word = static_cast<size_t>(entry.block) * kBlockWords;
-            for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
-                uint64_t word = entry.words[lane];
-                while (word != 0) {
-                    const uint32_t bit = std::countr_zero(word);
-                    const size_t symbol = (base_word + lane) * 64 + bit;
-                    assert(symbol < num_symbols_ &&
-                           "symbolic Pauli frame contains an out-of-range term");
-                    terms.push_back(SymbolId{static_cast<uint32_t>(symbol)});
-                    word &= word - 1;
-                }
-            }
-        }
-        return AffineBool::from_canonical_terms(constant, std::move(terms));
+        return extract_row_parity(*hit_rows_[0], count_row_terms(*hit_rows_[0])) ^ constant;
     }
 
     uint32_t min_group = std::numeric_limits<uint32_t>::max();
@@ -532,8 +568,8 @@ AffineBool SymbolicPauliFrame::sign_for(MaskView observable_x, MaskView observab
     return AffineBool::from_canonical_terms(constant, std::move(terms));
 }
 
-void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row, uint8_t& constant,
-                                              bool cond_constant) {
+void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row, uint8_t& hot_state,
+                                              uint8_t& constant, bool cond_constant) {
     constant ^= static_cast<uint8_t>(cond_constant);
     if (cond_blocks_.empty()) {
         return;
@@ -575,6 +611,11 @@ void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row, uint
             const auto inserted_it = row.insert(it, cb);
             search_from = static_cast<size_t>(inserted_it - row.begin()) + 1;
         }
+    }
+    if (row.empty()) {
+        hot_state = 0;
+    } else {
+        hot_state &= kEpochCountMask;
     }
 }
 

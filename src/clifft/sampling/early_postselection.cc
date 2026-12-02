@@ -104,20 +104,9 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
         }
     }
 
-    std::vector<AffineBool> symbols;
-    symbols.reserve(plan.num_symbols_);
-    for (uint32_t symbol = 0; symbol < plan.num_symbols_; ++symbol) {
-        symbols.push_back(AffineBool::symbol(SymbolId{symbol}));
-    }
+    ExecutablePlan::DerivedSymbolExpander expander(plan.num_symbols_, expressions);
     std::vector<AffineBool> records(size_t{plan.num_visible_records_} + plan.num_hidden_records_);
-    const auto expand = [&](ExecutablePlan::PreparedExpression expression) {
-        const auto& original = expressions[expression.register_id];
-        AffineBool result(original.constant());
-        for (SymbolId symbol : original.terms()) {
-            result ^= symbols[index(symbol)];
-        }
-        return result;
-    };
+    std::vector<const AffineBool*> parity_seeds;
     std::map<uint32_t, AffineBool> branch_basis;
     std::map<uint32_t, AffineBool> noise_basis;
     const auto append_check = [&](AffineBool noise) {
@@ -139,8 +128,8 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
         checks_.push_back(std::move(check));
     };
 
-    // Expand record snapshots and derived symbols before eliminating unknown
-    // measurement/readout outcomes from the selected detector equations.
+    // Keep record snapshots factored until a selected detector expands them, so
+    // shared derived histories cancel before walking earlier rounds.
     for (const auto& action : plan.actions_) {
         std::visit(
             [&](const auto& typed) {
@@ -148,12 +137,12 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                 if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteActiveMeasurement> ||
                               std::is_same_v<T, ExecutablePlan::ExecuteDormantMeasurement> ||
                               std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement>) {
-                    records[typed.record] =
-                        expand(typed.correction) ^ AffineBool::symbol(SymbolId{typed.branch});
+                    records[typed.record] = expressions[typed.correction.register_id] ^
+                                            AffineBool::symbol(SymbolId{typed.branch});
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord>) {
-                    records[typed.record] = expand(typed.outcome);
+                    records[typed.record] = expressions[typed.outcome.register_id];
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition>) {
-                    symbols[typed.symbol] = expand(typed.value);
+                    expander.record_definition(typed.symbol, typed.value.register_id);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
                     if (typed.write_records) {
                         for (uint32_t j = 0; j < typed.num_outputs; ++j) {
@@ -170,11 +159,13 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                     if (!typed.postselected) {
                         return;
                     }
-                    AffineBool equation(typed.outcome.constant);
+                    parity_seeds.clear();
+                    parity_seeds.reserve(typed.outcome.count);
                     for (uint32_t term = 0; term < typed.outcome.count; ++term) {
                         const auto record = plan.record_parity_terms_[typed.outcome.begin + term];
-                        equation ^= records[record];
+                        parity_seeds.push_back(&records[record]);
                     }
+                    AffineBool equation = *expander.expand(parity_seeds, typed.outcome.constant);
                     while (true) {
                         const auto pivot = std::find_if(
                             equation.terms().rbegin(), equation.terms().rend(),

@@ -187,10 +187,45 @@ struct PlanningRecord {
 };
 
 struct PendingObservable {
-    AffineBool historical_value;
     std::vector<ObservableRecordReference> record_snapshots;
     std::vector<uint32_t> source_lines;
 };
+
+AffineBool xor_affine_values(std::span<const AffineBool* const> values, bool constant = false) {
+    if (values.empty()) {
+        return AffineBool(constant);
+    }
+    if (values.size() == 1) {
+        return constant ? (*values[0] ^ true) : *values[0];
+    }
+    if (values.size() == 2) {
+        return (*values[0] ^ *values[1]) ^ constant;
+    }
+    size_t total_terms = 0;
+    for (const AffineBool* value : values) {
+        constant ^= value->constant();
+        total_terms += value->terms().size();
+    }
+    std::vector<SymbolId> terms;
+    terms.reserve(total_terms);
+    for (const AffineBool* value : values) {
+        terms.insert(terms.end(), value->terms().begin(), value->terms().end());
+    }
+    std::ranges::sort(terms);
+    size_t out = 0;
+    for (size_t i = 0; i < terms.size();) {
+        size_t j = i + 1;
+        while (j < terms.size() && terms[j] == terms[i]) {
+            ++j;
+        }
+        if (((j - i) & 1U) != 0) {
+            terms[out++] = terms[i];
+        }
+        i = j;
+    }
+    terms.resize(out);
+    return AffineBool::from_canonical_terms(constant, std::move(terms));
+}
 
 // Only rotations and measurements may change their position relative to noise.
 void validate_logical_noise_prefix(const HirModule& hir) {
@@ -349,6 +384,7 @@ class NoiseSigns {
 struct PlanningRequirements {
     uint32_t symbol_count = 0;
     bool supports_final_state_queries = true;
+    std::optional<size_t> last_instrument_op;
 };
 
 bool operation_supports_final_state_queries(OpType type) {
@@ -389,7 +425,10 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
         switch (op.op_type()) {
             case OpType::MEASURE:
             case OpType::READOUT_NOISE:
+                add(1);
+                break;
             case OpType::INSTRUMENT:
+                result.last_instrument_op = i;
                 add(1);
                 break;
             case OpType::NOISE: {
@@ -481,6 +520,79 @@ std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPla
     return control_table_max_entries;
 }
 
+// A symbolic Pauli frame row read across multiple write epochs with more terms
+// than this is replaced by one derived symbol before emitting later expressions.
+constexpr size_t kMaxFrameRowTerms = 1024;
+constexpr uint8_t kMinFrameRowHotEpochs = 16;
+
+// A classical record parity with more terms than this is named by one derived
+// symbol so chained parities store a bounded term count per link.
+constexpr size_t kMaxInlineRecordTerms = 16;
+
+// Allocates derived symbols after the HIR symbol range so HIR noise-site and
+// instrument-prefix indices stay fixed while long parities are factored.
+class DerivedSymbolEmitter {
+  public:
+    DerivedSymbolEmitter(SamplingPlan& plan, SymbolicPauliFrame& symbolic_frame,
+                         uint32_t base_symbol_count)
+        : plan_(plan), symbolic_frame_(symbolic_frame), base_symbol_count_(base_symbol_count) {}
+
+    [[nodiscard]] SymbolId emit(AffineBool value, uint32_t active_width,
+                                std::span<const uint32_t> source_lines) {
+        if (num_derived_ == std::numeric_limits<uint32_t>::max() - base_symbol_count_) {
+            throw std::length_error("sampling planner symbol count exceeds uint32 range");
+        }
+        const SymbolId symbol{base_symbol_count_ + num_derived_++};
+        symbolic_frame_.ensure_symbols(base_symbol_count_ + num_derived_);
+        append_action(
+            plan_,
+            PlannedAction{active_width, active_width, DefineSymbol{symbol, std::move(value)}},
+            source_lines);
+        return symbol;
+    }
+
+    [[nodiscard]] AffineBool sign_for(MaskView observable_x, MaskView observable_z,
+                                      uint32_t active_width, std::span<const uint32_t> source_lines,
+                                      bool enabled = true) {
+        AffineBool sign = symbolic_frame_.sign_for(observable_x, observable_z);
+        if (!enabled || sign.terms().size() <= kMaxFrameRowTerms) {
+            return sign;
+        }
+        bool compacted = false;
+        symbolic_frame_.compact_for(observable_x, observable_z, kMaxFrameRowTerms,
+                                    kMinFrameRowHotEpochs, [&](AffineBool parity) {
+                                        compacted = true;
+                                        return emit(std::move(parity), active_width, source_lines);
+                                    });
+        return compacted ? symbolic_frame_.sign_for(observable_x, observable_z) : sign;
+    }
+
+    [[nodiscard]] ResolvedPauli resolve(MaskView initial_x, MaskView initial_z,
+                                        const AffineBool& initial_sign,
+                                        CoordinateFrame& coordinates, uint32_t active_width,
+                                        std::span<const uint32_t> source_lines,
+                                        bool enabled = true) {
+        AffineBool resolved_sign =
+            initial_sign ^ sign_for(initial_x, initial_z, active_width, source_lines, enabled);
+        Pauli body = coordinates.to_current(initial_x, initial_z);
+        resolved_sign ^= body.sign();
+        body.set_sign(false);
+        return ResolvedPauli{std::move(body), std::move(resolved_sign)};
+    }
+
+    [[nodiscard]] uint32_t symbol_bound() const noexcept {
+        return base_symbol_count_ + num_derived_;
+    }
+
+    [[nodiscard]] uint32_t count() const noexcept { return num_derived_; }
+
+  private:
+    SamplingPlan& plan_;
+    SymbolicPauliFrame& symbolic_frame_;
+    uint32_t base_symbol_count_ = 0;
+    uint32_t num_derived_ = 0;
+};
+
 // Emits a rotation about a Pauli already resolved into current coordinates and
 // returns whether it promoted a dormant coordinate.
 bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot, double half_turns,
@@ -517,24 +629,46 @@ bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot
 
 bool process_rotation(MaskView body_x, MaskView body_z, double half_turns, const AffineBool& sign,
                       SamplingPlan& plan, uint32_t& active_width, CoordinateFrame& coordinates,
-                      SymbolicPauliFrame& symbolic_frame, std::span<const uint32_t> source_lines) {
-    ResolvedPauli resolved = resolve_pauli(body_x, body_z, sign, coordinates, symbolic_frame);
-    const std::optional<uint32_t> dormant_pivot = first_x_at_or_above(resolved.body, active_width);
-    if (dormant_pivot.has_value() && !resolved.sign.terms().empty()) {
+                      SymbolicPauliFrame& symbolic_frame, DerivedSymbolEmitter& derived,
+                      bool can_factor_symbols, std::span<const uint32_t> source_lines) {
+    Pauli body = coordinates.to_current(body_x, body_z);
+    const std::optional<uint32_t> dormant_pivot = first_x_at_or_above(body, active_width);
+    if (!dormant_pivot.has_value()) {
+        const ActivePauli active = active_projection(body, active_width);
+        if (active.is_identity()) {
+            return false;
+        }
+        AffineBool resolved_sign = sign;
+        resolved_sign ^=
+            derived.sign_for(body_x, body_z, active_width, source_lines, can_factor_symbols);
+        resolved_sign ^= body.sign();
+        append_action(
+            plan,
+            PlannedAction{active_width, active_width,
+                          RotateActivePauli{active, half_turns, std::move(resolved_sign)}},
+            source_lines);
+        return false;
+    }
+
+    AffineBool resolved_sign = sign;
+    resolved_sign ^= symbolic_frame.sign_for(body_x, body_z);
+    resolved_sign ^= body.sign();
+    body.set_sign(false);
+    if (!resolved_sign.terms().empty()) {
         // Z on a dormant |0> coordinate stabilizes the state and anticommutes
         // with the promoted Pauli, so the symbolic sign moves into the Pauli
         // frame as Z on the pivot instead of branching the promotion.
-        const bool constant = resolved.sign.constant();
+        const bool constant = resolved_sign.constant();
         if (constant) {
-            resolved.sign ^= true;
+            resolved_sign ^= true;
         }
         const PauliStringView stabilizer =
             coordinates.current_to_initial().z_output(*dormant_pivot);
-        symbolic_frame.apply(stabilizer.x(), stabilizer.z(), resolved.sign);
-        resolved.sign = AffineBool(constant);
+        symbolic_frame.apply(stabilizer.x(), stabilizer.z(), resolved_sign);
+        resolved_sign = AffineBool(constant);
     }
-    return emit_rotation(std::move(resolved), dormant_pivot, half_turns, plan, active_width,
-                         coordinates, source_lines);
+    return emit_rotation(ResolvedPauli{std::move(body), std::move(resolved_sign)}, dormant_pivot,
+                         half_turns, plan, active_width, coordinates, source_lines);
 }
 
 // Measures a resolved Pauli with X support on a dormant |0> coordinate. The
@@ -561,9 +695,10 @@ AffineBool measure_dormant_random(const ResolvedPauli& resolved, uint32_t dorman
 AffineBool process_measurement(MaskView body_x, MaskView body_z, const AffineBool& sign,
                                RecordSlot record, SymbolId branch, SamplingPlan& plan,
                                uint32_t& active_width, CoordinateFrame& coordinates,
-                               SymbolicPauliFrame& symbolic_frame,
-                               std::span<const uint32_t> source_lines) {
-    ResolvedPauli resolved = resolve_pauli(body_x, body_z, sign, coordinates, symbolic_frame);
+                               SymbolicPauliFrame& symbolic_frame, DerivedSymbolEmitter& derived,
+                               bool can_factor_symbols, std::span<const uint32_t> source_lines) {
+    ResolvedPauli resolved = derived.resolve(body_x, body_z, sign, coordinates, active_width,
+                                             source_lines, can_factor_symbols);
     const std::optional<uint32_t> dormant_pivot = first_x_at_or_above(resolved.body, active_width);
     if (dormant_pivot.has_value()) {
         return measure_dormant_random(resolved, *dormant_pivot, record, branch, plan, active_width,
@@ -741,23 +876,25 @@ class FrameRegions {
   public:
     FrameRegions(const HirModule& hir, SamplingPlan& plan, uint32_t& active_width,
                  CoordinateFrame& coordinates, SymbolicPauliFrame& symbolic_frame,
-                 uint32_t num_hir_symbols)
+                 DerivedSymbolEmitter& derived)
         : hir_(hir),
           plan_(plan),
           active_width_(active_width),
           coordinates_(coordinates),
           symbolic_frame_(symbolic_frame),
-          num_hir_symbols_(num_hir_symbols),
+          derived_(derived),
           added_((hir.num_qubits + 63) / 64),
           scratch_((hir.num_qubits + 63) / 64) {}
 
     // True when planning changed the static coordinates, which the final
     // tableau then has to follow.
     [[nodiscard]] bool coordinates_changed() const { return coordinates_changed_; }
+    [[nodiscard]] uint32_t frame_width() const noexcept { return frame_width_; }
 
     // Mirrors a symbolic-frame update made while a region is held back.
     void note_frame_update(MaskView x, MaskView z, const AffineBool& condition) {
         if (updates_.has_value()) {
+            updates_->ensure_symbols(derived_.symbol_bound());
             updates_->apply(x, z, condition);
         }
     }
@@ -779,10 +916,11 @@ class FrameRegions {
         if (pending_.empty()) {
             settle_known_frame(source_lines(operation), /*release_partial=*/true);
             drop_inert_frame_terms();
-            updates_.emplace(hir_.num_qubits, num_hir_symbols_);
+            updates_.emplace(hir_.num_qubits, derived_.symbol_bound());
         }
+        const AffineBool entry = entry_parity(x, z, source_lines(operation));
         op_sign ^= updates_->sign_for(x, z);
-        pending_.push_back({operation, half_turns, std::move(op_sign), entry_parity(x, z)});
+        pending_.push_back({operation, half_turns, std::move(op_sign), entry});
     }
 
     // Called before every other operation that reads or changes the quantum
@@ -820,6 +958,19 @@ class FrameRegions {
 
     // A rotation after the frame is live. X support outside the frame adds
     // that coordinate to it.
+    void rotate(MaskView x, MaskView z, const AffineBool& op_sign, double half_turns,
+                std::span<const uint32_t> lines) {
+        assert(live_);
+        Pauli body = coordinates_.to_current(x, z);
+        if (!first_x_at_or_above(body, frame_width_).has_value() &&
+            frame_projection(body).is_identity()) {
+            return;
+        }
+        AffineBool sign = op_sign ^ derived_.sign_for(x, z, active_width_, lines) ^ body.sign();
+        body.set_sign(false);
+        rotate(ResolvedPauli{std::move(body), std::move(sign)}, half_turns, lines);
+    }
+
     void rotate(ResolvedPauli resolved, double half_turns, std::span<const uint32_t> lines) {
         assert(live_);
         if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
@@ -879,7 +1030,17 @@ class FrameRegions {
         // An inert Z on a dormant coordinate would enter the sign and become
         // a conditional Clifford of its own.
         drop_inert_frame_terms(&resolved.body);
-        resolved.sign = symbolic_frame_.sign_for(scratch_.x(), scratch_.z()) ^
+        if (!condition.constant() && condition.terms().empty()) {
+            return;
+        }
+        const uint32_t initial_bound = live_ ? frame_width_ : active_width_;
+        if (!condition.constant() &&
+            !first_x_at_or_above(resolved.body, initial_bound).has_value() &&
+            !last_x_below(resolved.body, initial_bound).has_value() &&
+            !first_z_below(resolved.body, initial_bound).has_value()) {
+            return;
+        }
+        resolved.sign = derived_.sign_for(scratch_.x(), scratch_.z(), active_width_, lines) ^
                         (hir_.sign(op) != resolved.body.sign());
         resolved.body.set_sign(false);
         if (condition.constant()) {
@@ -1009,13 +1170,10 @@ class FrameRegions {
                       lines);
     }
 
-    // Records the derived symbols and the final frame width, and gives every
-    // frame Pauli that many words. A plan whose regions left no frame action
-    // needs no frame.
+    // Records the final frame width and gives every frame Pauli that many
+    // words. A plan whose regions left no frame action needs no frame.
     void finish() {
-        assert(pending_.empty() && plan_.symbols.size() == num_hir_symbols_);
-        plan_.symbols.resize(static_cast<size_t>(num_hir_symbols_) + num_derived_symbols_,
-                             SymbolKind::Derived);
+        assert(pending_.empty());
         max_frame_width_ = std::max(max_frame_width_, frame_width_);
         const size_t words = (static_cast<size_t>(max_frame_width_) + 63) / 64;
         bool has_frame_action = false;
@@ -1088,7 +1246,7 @@ class FrameRegions {
     // and an independent axis adds its own. Two axes that differ by a
     // stabilizer of the reference state are independent here: a fault that
     // flipped that stabilizer gives them different signs.
-    [[nodiscard]] AffineBool entry_parity(MaskView x, MaskView z) {
+    [[nodiscard]] AffineBool entry_parity(MaskView x, MaskView z, std::span<const uint32_t> lines) {
         Pauli body(hir_.num_qubits);
         body.mut_x().xor_with(x);
         body.mut_z().xor_with(z);
@@ -1103,10 +1261,18 @@ class FrameRegions {
         if (body.x().is_zero() && body.z().is_zero()) {
             return parity;
         }
+        const Pauli current = coordinates_.to_current(x, z);
+        const uint32_t first_dormant = live_ ? frame_width_ : active_width_;
+        const bool non_trivial = first_x_at_or_above(current, first_dormant).has_value() ||
+                                 !(live_ ? frame_projection(current).is_identity()
+                                         : active_projection(current, active_width_).is_identity());
+        AffineBool entry_sign = non_trivial ? derived_.sign_for(x, z, active_width_, lines)
+                                            : symbolic_frame_.sign_for(x, z);
+        updates_->ensure_symbols(derived_.symbol_bound());
         // The frame at entry is the current one without the updates since.
         const AffineBool own =
             AffineBool::symbol(SymbolId{static_cast<uint32_t>(entry_signs_.size())});
-        entry_signs_.push_back(symbolic_frame_.sign_for(x, z) ^ updates_->sign_for(x, z));
+        entry_signs_.push_back(std::move(entry_sign) ^ updates_->sign_for(x, z));
         const uint32_t pivot = optimizer_detail::pivot_of(body);
         entry_rows_.push_back({std::move(body), pivot, parity ^ own});
         return own;
@@ -1144,12 +1310,8 @@ class FrameRegions {
             }
             std::optional<SymbolId>& symbol = entry_symbols_[index(entry)];
             if (!symbol.has_value()) {
-                symbol = SymbolId{num_hir_symbols_ + num_derived_symbols_++};
-                append_action(plan_,
-                              PlannedAction{active_width_, active_width_,
-                                            DefineSymbol{*symbol, AffineBool::from_canonical_terms(
-                                                                      false, terms)}},
-                              lines);
+                symbol = derived_.emit(AffineBool::from_canonical_terms(false, terms),
+                                       active_width_, lines);
             }
             condition ^= AffineBool::symbol(*symbol);
         }
@@ -1603,9 +1765,7 @@ class FrameRegions {
     uint32_t& active_width_;
     CoordinateFrame& coordinates_;
     SymbolicPauliFrame& symbolic_frame_;
-    // Derived symbols take the ids after the ones the HIR defines.
-    uint32_t num_hir_symbols_;
-    uint32_t num_derived_symbols_ = 0;
+    DerivedSymbolEmitter& derived_;
     // Dense copies of HIR Paulis: the rotation being added, and any other.
     DensePauliScratch added_;
     DensePauliScratch scratch_;
@@ -1702,9 +1862,12 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     }
     CoordinateFrame coordinates(hir.num_qubits);
     SymbolicPauliFrame symbolic_frame(hir.num_qubits, requirements.symbol_count);
+    DerivedSymbolEmitter derived(plan, symbolic_frame, requirements.symbol_count);
     std::vector<PlanningRecord> records(static_cast<size_t>(hir.num_measurements) +
                                         hir.num_hidden_measurements);
     std::vector<PendingObservable> observables(hir.num_observables);
+    std::map<std::pair<uint32_t, uint32_t>, AffineBool> overwritten_records;
+    std::vector<const AffineBool*> parity_values;
 
     auto require_record = [&](RecordSlot record, size_t operation_index) -> const AffineBool& {
         const uint32_t record_index = index(record);
@@ -1726,20 +1889,20 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
         records[record_index].value = std::move(value);
     };
 
-    auto record_parity = [&](const std::vector<uint32_t>& records,
+    auto record_parity = [&](const std::vector<uint32_t>& target_records,
                              size_t operation_index) -> AffineBool {
-        AffineBool result;
-        for (uint32_t record : records) {
-            result ^= require_record(RecordSlot{record}, operation_index);
+        parity_values.clear();
+        parity_values.reserve(target_records.size());
+        for (uint32_t record : target_records) {
+            parity_values.push_back(&require_record(RecordSlot{record}, operation_index));
         }
-        return result;
+        return xor_affine_values(parity_values);
     };
 
     uint32_t active_width = plan.initial_active_width;
     std::optional<FrameRegions> regions;
     if (options.runtime_frame && runtime_frame_unsupported_reason(hir).empty()) {
-        regions.emplace(hir, plan, active_width, coordinates, symbolic_frame,
-                        requirements.symbol_count);
+        regions.emplace(hir, plan, active_width, coordinates, symbolic_frame, derived);
     }
     // The symbolic frame takes every Pauli correction that depends on the shot.
     const auto apply_frame_pauli = [&](MaskView x, MaskView z, const AffineBool& condition) {
@@ -1757,6 +1920,8 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
         const HeisenbergOp& op = hir.ops[i];
         const std::span<const uint32_t> source_lines =
             plan.source_map.has_value() ? source_lines_for(hir, i) : std::span<const uint32_t>{};
+        const bool can_factor_symbols =
+            !requirements.last_instrument_op.has_value() || i > *requirements.last_instrument_op;
         supports_final_state_queries &= operation_supports_final_state_queries(op.op_type());
         switch (op.op_type()) {
             case OpType::T_GATE: {
@@ -1768,7 +1933,8 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 dense.load(hir.mask_view(op));
                 final_coordinates_changed |= process_rotation(
                     dense.x(), dense.z(), half_turns, noise_signs.sign_for(i, next_noise_site),
-                    plan, active_width, coordinates, symbolic_frame, source_lines);
+                    plan, active_width, coordinates, symbolic_frame, derived, can_factor_symbols,
+                    source_lines);
                 break;
             }
             case OpType::PHASE_ROTATION: {
@@ -1778,15 +1944,14 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 }
                 dense.load(hir.mask_view(op));
                 if (regions && regions->begin_operation(source_lines)) {
-                    regions->rotate(resolve_pauli(dense.x(), dense.z(),
-                                                  noise_signs.sign_for(i, next_noise_site),
-                                                  coordinates, symbolic_frame),
+                    regions->rotate(dense.x(), dense.z(), noise_signs.sign_for(i, next_noise_site),
                                     op.alpha(), source_lines);
                     break;
                 }
                 final_coordinates_changed |= process_rotation(
                     dense.x(), dense.z(), op.alpha(), noise_signs.sign_for(i, next_noise_site),
-                    plan, active_width, coordinates, symbolic_frame, source_lines);
+                    plan, active_width, coordinates, symbolic_frame, derived, can_factor_symbols,
+                    source_lines);
                 break;
             }
             case OpType::MEASURE: {
@@ -1796,16 +1961,17 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 if (regions && regions->begin_operation(source_lines)) {
                     assign_record(
                         record,
-                        regions->measure(resolve_pauli(dense.x(), dense.z(),
-                                                       noise_signs.sign_for(i, next_noise_site),
-                                                       coordinates, symbolic_frame),
+                        regions->measure(derived.resolve(dense.x(), dense.z(),
+                                                         noise_signs.sign_for(i, next_noise_site),
+                                                         coordinates, active_width, source_lines),
                                          record, branch, source_lines),
                         i);
                     break;
                 }
                 const AffineBool outcome = process_measurement(
                     dense.x(), dense.z(), noise_signs.sign_for(i, next_noise_site), record, branch,
-                    plan, active_width, coordinates, symbolic_frame, source_lines);
+                    plan, active_width, coordinates, symbolic_frame, derived, can_factor_symbols,
+                    source_lines);
                 assign_record(record, outcome, i);
                 break;
             }
@@ -1838,6 +2004,13 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 }
                 AffineBool value =
                     record_parity(hir.parity_targets[targets_index], i) ^ op.is_inverted();
+                if (can_factor_symbols && value.terms().size() > kMaxInlineRecordTerms) {
+                    const bool constant = value.constant();
+                    const SymbolId symbol =
+                        derived.emit(AffineBool::from_canonical_terms(false, value.terms()),
+                                     active_width, source_lines);
+                    value = AffineBool::symbol(symbol) ^ constant;
+                }
                 append_action(
                     plan, PlannedAction{active_width, active_width, RecordClassical{value, record}},
                     source_lines);
@@ -1929,6 +2102,9 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                                                     entry.prob_one_to_zero, entry_index}},
                     source_lines);
                 PlanningRecord& updated = records[index(record)];
+                if (!observables.empty()) {
+                    overwritten_records.try_emplace({index(record), updated.generation}, source);
+                }
                 updated.value = source ^ AffineBool::symbol(flip);
                 ++updated.generation;
                 break;
@@ -1979,9 +2155,9 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     throw std::invalid_argument("sampling planner observable is out of range");
                 }
                 PendingObservable& pending = observables[observable_index];
-                pending.historical_value ^= record_parity(hir.observable_targets[targets_index], i);
                 for (uint32_t record : hir.observable_targets[targets_index]) {
-                    pending.record_snapshots.push_back({record, records.at(record).generation});
+                    (void)require_record(RecordSlot{record}, i);
+                    pending.record_snapshots.push_back({record, records[record].generation});
                 }
                 if (plan.source_map.has_value()) {
                     pending.source_lines.insert(pending.source_lines.end(), source_lines.begin(),
@@ -1998,24 +2174,33 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 const ExpValSlot slot{exp_val_index};
                 dense.load(hir.mask_view(op));
                 const bool live_frame = regions && regions->begin_operation(source_lines);
-                ResolvedPauli resolved =
-                    resolve_pauli(dense.x(), dense.z(), noise_signs.sign_for(i, next_noise_site),
-                                  coordinates, symbolic_frame);
+                Pauli body = coordinates.to_current(dense.x(), dense.z());
+                const uint32_t width_bound = live_frame ? regions->frame_width() : active_width;
+                if (first_x_at_or_above(body, width_bound).has_value()) {
+                    append_action(plan,
+                                  PlannedAction{active_width, active_width,
+                                                WriteExpectationValue{std::nullopt, slot}},
+                                  source_lines);
+                    break;
+                }
+                AffineBool sign = noise_signs.sign_for(i, next_noise_site) ^
+                                  derived.sign_for(dense.x(), dense.z(), active_width, source_lines,
+                                                   can_factor_symbols) ^
+                                  body.sign();
+                body.set_sign(false);
+                ResolvedPauli resolved{std::move(body), std::move(sign)};
                 if (live_frame) {
                     regions->write_expectation(std::move(resolved), slot, source_lines);
                     break;
                 }
-                const bool is_zero = first_x_at_or_above(resolved.body, active_width).has_value();
-                append_action(
-                    plan,
-                    PlannedAction{active_width, active_width,
-                                  WriteExpectationValue{
-                                      is_zero ? std::nullopt
-                                              : std::optional<ActiveExpectation>{ActiveExpectation{
+                append_action(plan,
+                              PlannedAction{active_width, active_width,
+                                            WriteExpectationValue{
+                                                std::optional<ActiveExpectation>{ActiveExpectation{
                                                     active_projection(resolved.body, active_width),
                                                     std::move(resolved.sign)}},
-                                      slot}},
-                    source_lines);
+                                                slot}},
+                              source_lines);
                 break;
             }
             case OpType::NUM_OP_TYPES:
@@ -2033,6 +2218,8 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     if (plan.symbols.size() != requirements.symbol_count) {
         throw std::logic_error("sampling planner symbol prepass disagrees with HIR lowering");
     }
+    plan.symbols.resize(static_cast<size_t>(requirements.symbol_count) + derived.count(),
+                        SymbolKind::Derived);
     if (regions) {
         regions->finish();
     }
@@ -2051,7 +2238,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     }
     for (uint32_t observable = 0; observable < observables.size(); ++observable) {
         PendingObservable& pending = observables[observable];
-        pending.historical_value ^= option_bit(options.expected_observables, observable);
+        const bool expected = option_bit(options.expected_observables, observable);
         canonicalize_record_snapshots(pending.record_snapshots);
         const bool records_are_current =
             std::ranges::all_of(pending.record_snapshots, [&](const auto& reference) {
@@ -2064,10 +2251,20 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
             for (const ObservableRecordReference& reference : pending.record_snapshots) {
                 snapshot_records.push_back(reference.record);
             }
-            outcome = make_record_parity(snapshot_records,
-                                         option_bit(options.expected_observables, observable));
+            outcome = make_record_parity(snapshot_records, expected);
         } else {
-            outcome = std::move(pending.historical_value);
+            parity_values.clear();
+            parity_values.reserve(pending.record_snapshots.size());
+            for (const ObservableRecordReference& reference : pending.record_snapshots) {
+                const PlanningRecord& current = records[reference.record];
+                if (reference.generation == current.generation) {
+                    parity_values.push_back(&*current.value);
+                } else {
+                    parity_values.push_back(
+                        &overwritten_records.at({reference.record, reference.generation}));
+                }
+            }
+            outcome = xor_affine_values(parity_values, expected);
         }
         const std::span<const uint32_t> source_lines =
             plan.source_map.has_value() ? std::span<const uint32_t>(pending.source_lines)

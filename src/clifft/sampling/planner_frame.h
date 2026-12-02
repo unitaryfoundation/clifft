@@ -3,6 +3,8 @@
 #include "clifft/sampling/plan.h"
 
 #include <array>
+#include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -74,13 +76,48 @@ class SymbolicPauliFrame {
   public:
     SymbolicPauliFrame(uint32_t num_qubits, uint32_t num_symbols);
 
+    void ensure_symbols(uint32_t num_symbols);
     void apply(MaskView correction_x, MaskView correction_z, const AffineBool& condition);
     void apply(const PlannerPauli& correction, const AffineBool& condition);
     [[nodiscard]] AffineBool sign_for(MaskView observable_x, MaskView observable_z);
     [[nodiscard]] AffineBool sign_for(const PlannerPauli& observable);
 
+    // Replaces any anticommuting row read across min_hot_epochs distinct write
+    // epochs while exceeding max_terms with one derived symbol. Counting write
+    // epochs rather than same-round reads leaves short multi-stabilizer QEC and
+    // cultivation circuits untouched while bounding multi-round growth.
+    template <typename DefineSymbolFn>
+    void compact_for(MaskView observable_x, MaskView observable_z, size_t max_terms,
+                     uint8_t min_hot_epochs, DefineSymbolFn&& define_symbol) {
+        assert(min_hot_epochs > 0 && min_hot_epochs <= kEpochCountMask);
+        for_each_anticommuting_row(
+            observable_x, observable_z, [&](std::vector<BlockEntry>& row, uint8_t& hot_state) {
+                if (row.size() * (64 * kBlockWords) <= max_terms) {
+                    hot_state = 0;
+                    return;
+                }
+                const uint32_t count = count_row_terms(row);
+                if (count <= max_terms) {
+                    hot_state = 0;
+                    return;
+                }
+                if ((hot_state & kReadInCurrentEpoch) != 0) {
+                    return;
+                }
+                const uint8_t epochs = static_cast<uint8_t>((hot_state & kEpochCountMask) + 1U);
+                if (epochs < min_hot_epochs) {
+                    hot_state = static_cast<uint8_t>(epochs | kReadInCurrentEpoch);
+                    return;
+                }
+                const SymbolId symbol = define_symbol(extract_row_parity(row, count));
+                set_row_symbol(row, hot_state, symbol);
+            });
+    }
+
   private:
     static constexpr uint32_t kBlockWords = 4;
+    static constexpr uint8_t kReadInCurrentEpoch = 0x80;
+    static constexpr uint8_t kEpochCountMask = 0x7f;
     using WordBlock = std::array<uint64_t, kBlockWords>;
 
     struct BlockEntry {
@@ -88,12 +125,48 @@ class SymbolicPauliFrame {
         WordBlock words{};
     };
 
-    void xor_packed_condition(std::vector<BlockEntry>& row, uint8_t& constant, bool cond_constant);
+    template <typename Visitor>
+    void for_each_anticommuting_row(MaskView observable_x, MaskView observable_z,
+                                    Visitor&& visitor) {
+        const size_t num_words = (static_cast<size_t>(num_qubits_) + 63) / 64;
+        const uint32_t tail_bits = num_qubits_ % 64;
+        const uint64_t last_word_mask =
+            tail_bits == 0 ? ~uint64_t{0} : (uint64_t{1} << tail_bits) - 1;
+        for (size_t word = 0; word < num_words; ++word) {
+            const uint64_t x_bits = observable_x.words[word];
+            const uint64_t z_bits = observable_z.words[word];
+            uint64_t support = x_bits | z_bits;
+            if (word + 1 == num_words) {
+                support &= last_word_mask;
+            }
+            while (support != 0) {
+                const uint32_t bit = std::countr_zero(support);
+                const uint32_t q = static_cast<uint32_t>(64 * word + bit);
+                const uint64_t mask = uint64_t{1} << bit;
+                if ((x_bits & mask) != 0) {
+                    visitor(z_rows_[q], z_hot_epochs_[q]);
+                }
+                if ((z_bits & mask) != 0) {
+                    visitor(x_rows_[q], x_hot_epochs_[q]);
+                }
+                support &= support - 1;
+            }
+        }
+    }
+
+    [[nodiscard]] static uint32_t count_row_terms(const std::vector<BlockEntry>& row) noexcept;
+    [[nodiscard]] AffineBool extract_row_parity(const std::vector<BlockEntry>& row,
+                                                uint32_t count) const;
+    void set_row_symbol(std::vector<BlockEntry>& row, uint8_t& hot_state, SymbolId symbol);
+    void xor_packed_condition(std::vector<BlockEntry>& row, uint8_t& hot_state, uint8_t& constant,
+                              bool cond_constant);
 
     uint32_t num_qubits_;
     uint32_t num_symbols_;
     std::vector<std::vector<BlockEntry>> x_rows_;
     std::vector<std::vector<BlockEntry>> z_rows_;
+    std::vector<uint8_t> x_hot_epochs_;
+    std::vector<uint8_t> z_hot_epochs_;
     std::vector<uint8_t> x_constants_;
     std::vector<uint8_t> z_constants_;
     std::vector<WordBlock> scratch_blocks_;

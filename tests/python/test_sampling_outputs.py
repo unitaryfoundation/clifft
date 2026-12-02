@@ -467,3 +467,96 @@ def test_width_zero_postselected_multiword_matches_stim() -> None:
         assert_two_sample_close(
             result.detectors[:, ~mask_bool].sum(axis=0), shots, stim_det_counts, shots
         )
+
+
+def test_long_surface_memory_and_mparity_chains_match_reference() -> None:
+    # 120 unreset memory rounds trigger derived-symbol factoring on data-qubit
+    # histories while exercising full-record, detector-only, and postselected
+    # survivor sampling against Stim.
+    circuit = stim.Circuit.generated(
+        "surface_code:rotated_memory_z",
+        distance=3,
+        rounds=120,
+        after_clifford_depolarization=1e-3,
+        after_reset_flip_probability=1e-3,
+        before_measure_flip_probability=1e-3,
+    )
+    unselected = clifft.compile(str(circuit))
+    assert "DEFINE_SYMBOL" in unselected.original_plan.inspect()
+
+    shots = 4096
+    full = clifft.sample(unselected, shots, seed=101)
+    dets_only, obs_only = clifft.sample_detectors(
+        unselected, shots, seed=101, separate_observables=True
+    )
+    np.testing.assert_array_equal(dets_only, full.detectors)
+    np.testing.assert_array_equal(obs_only, full.observables)
+
+    stim_dets, stim_obs = circuit.compile_detector_sampler(seed=103).sample(
+        shots, separate_observables=True
+    )
+    assert_two_sample_close(dets_only.sum(axis=0), shots, stim_dets.sum(axis=0), shots)
+    assert_two_sample_close(obs_only.sum(axis=0), shots, stim_obs.sum(axis=0), shots)
+
+    mask = [1] * 8 + [0] * (circuit.num_detectors - 16) + [1] * 8
+    mask_bool = np.array(mask, dtype=bool)
+    program = clifft.compile(str(circuit), postselection_mask=mask)
+
+    surviving = ~stim_dets[:, mask_bool].any(axis=1)
+    stim_summary = np.array(
+        [
+            surviving.sum(),
+            stim_obs[surviving].any(axis=1).sum(),
+        ],
+        dtype=np.int64,
+    )
+    for sharing_opt in ("auto", True):
+        survivors = clifft.sample_survivors(
+            program, shots, seed=107, keep_records="syndromes", sharing=sharing_opt
+        )
+        assert not survivors.detectors[:, mask_bool].any()
+        actual_summary = np.array(
+            [survivors.passed_shots, survivors.logical_errors], dtype=np.int64
+        )
+        assert_two_sample_close(actual_summary, shots, stim_summary, shots)
+
+    # A 64-link running MPARITY chain exercises multi-step MPARITY factoring,
+    # detector cancellation across links, and exact record replay.
+    pure_lines = ["H 0", "MR 0"]
+    lines = ["H 0", "MR 0"]
+    for _ in range(64):
+        pure_lines.extend(["H 0", "MR 0", "MPARITY rec[-1] rec[-2]"])
+        lines.extend(
+            [
+                "H 0",
+                "X_ERROR(0.05) 0",
+                "MR 0",
+                "MPARITY rec[-1] rec[-2]",
+                "DETECTOR rec[-1] rec[-2] rec[-3]",
+            ]
+        )
+    lines.append("OBSERVABLE_INCLUDE(0) rec[-1]")
+    chain_prog = clifft.compile("\n".join(lines))
+    assert "DEFINE_SYMBOL" in chain_prog.original_plan.inspect()
+
+    chain_res = clifft.sample(chain_prog, 512, seed=109)
+    chain_dets, chain_obs = clifft.sample_detectors(
+        chain_prog, 512, seed=109, separate_observables=True
+    )
+    assert not chain_res.detectors.any()
+    assert not chain_dets.any()
+    running = chain_res.measurements[:, [0]].copy()
+    raw_steps = chain_res.measurements[:, 1::2]
+    parities = chain_res.measurements[:, 2::2]
+    for step in range(64):
+        running = running ^ raw_steps[:, [step]]
+        np.testing.assert_array_equal(parities[:, [step]], running)
+    np.testing.assert_array_equal(chain_res.observables[:, [0]], running)
+    np.testing.assert_array_equal(chain_obs[:, [0]], running)
+
+    pure_prog = clifft.compile("\n".join(pure_lines))
+    log_probs = clifft.record_probabilities(pure_prog, chain_res.measurements[:8], return_log=True)
+    np.testing.assert_allclose(log_probs, -65.0 * np.log(2.0))
+    corrupted = chain_res.measurements[:4].copy()
+    corrupted[:, -1] ^= 1
+    assert np.all(np.isneginf(clifft.record_probabilities(pure_prog, corrupted, return_log=True)))
