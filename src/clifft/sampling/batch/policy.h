@@ -158,6 +158,8 @@ struct BatchExecutionPolicy {
 
     // Whether a shared batch groups its shots upfront by a sharing key.
     bool group_by_noise = false;
+
+    friend bool operator==(const BatchExecutionPolicy&, const BatchExecutionPolicy&) = default;
 };
 
 namespace batch_detail {

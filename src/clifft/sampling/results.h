@@ -38,6 +38,9 @@ struct BatchTuningTrial {
     double setup_seconds = 0;
     double warmup_seconds = 0;
     double elapsed_seconds = 0;
+    // Rate of the fastest timed probe. Other processes can only slow a probe
+    // down, so the fastest one is the least disturbed.
+    double fastest_shots_per_second = 0;
 
     [[nodiscard]] bool used_warmup() const noexcept { return shots == 0 && warmup_seconds > 0; }
 
@@ -45,7 +48,7 @@ struct BatchTuningTrial {
         if (used_warmup()) {
             return static_cast<double>(warmup_shots) / warmup_seconds;
         }
-        return elapsed_seconds > 0 ? static_cast<double>(shots) / elapsed_seconds : 0;
+        return fastest_shots_per_second;
     }
 };
 
