@@ -67,7 +67,15 @@ void PhasePolynomial<N>::Signature::add(Mask parity, int coefficient, Work& work
             continue;
         work.charge(bits.popcount());
         for (auto rest = bits; !rest.is_zero(); rest.clear_lowest_bit()) {
-            const auto it = pairs.try_emplace(std::pair{i, rest.lowest_bit()}).first;
+            const auto [it, inserted] = pairs.try_emplace(std::pair{i, rest.lowest_bit()});
+            if constexpr (N > 128) {
+                // One parity over p axes adds p * (p - 1) / 2 entries. Up to
+                // two mask words that stays a few thousand small ones; the
+                // widest masks need the term limit as a bound on this table.
+                if (inserted) {
+                    work.check_terms(pairs.size());
+                }
+            }
             auto& pair = it->second;
             pair.weight = (pair.weight + coefficient) & 3;
             if (coefficient & 1)
@@ -170,7 +178,8 @@ std::optional<PauliDerivative<N>> PhasePolynomial<N>::derivative(Mask flip, Work
     // For every parity p that changes, the difference is c*(1-2*p).
     // Its quadratic part is binary and higher degrees vanish modulo eight.
     std::array<uint8_t, N> linear{};
-    std::array<Mask, N> quadratic{};
+    // N masks of N bits are too large for the stack at kMaxParityAxes.
+    std::vector<Mask> quadratic(N);
     work.charge(terms_.size());
     for (const auto& [parity, coefficient] : terms_) {
         if (!((parity & flip).popcount() & 1))
@@ -202,7 +211,7 @@ std::vector<BitMask<N>> PhasePolynomial<N>::core_axes(uint32_t width, Work& work
     assert(width <= N);
     // Translations with Pauli derivatives form the null space of the
     // pair-versus-single signature, including its repeated-index rows.
-    std::array<Mask, N> rows{};
+    std::vector<Mask> rows(width);
     const auto insert = [&](Mask row) {
         while (!row.is_zero()) {
             auto& pivot = rows.at(row.lowest_bit());
@@ -360,5 +369,6 @@ PhaseReduction<N> PhasePolynomial<N>::synthesize(uint32_t width, std::span<const
 
 template class PhasePolynomial<64>;
 template class PhasePolynomial<128>;
+template class PhasePolynomial<kMaxParityAxes>;
 
 }  // namespace clifft::phase_detail

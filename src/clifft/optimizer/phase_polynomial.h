@@ -12,9 +12,16 @@
 #include <vector>
 
 // Sparse sums of XOR parities modulo eight for commuting Pauli rotations.
-// The common case uses one machine word. Only the optional two-word search
-// draws on the work allowance shared across a pass.
+// The common case uses one machine word. The wider instantiations draw on a
+// work allowance: two words for the optional search of the optimizer pass,
+// and kMaxParityAxes bits for the T regions of a runtime Clifford frame.
 namespace clifft::phase_detail {
+
+// Most independent rotation axes one phase polynomial can address. A
+// transversal layer on encoded blocks has about one axis per data qubit that
+// the blocks' stabilizers leave independent. Masks of this width cost little
+// next to planning a region that needs them, which takes a minute or more.
+inline constexpr uint32_t kMaxParityAxes = 2048;
 
 struct SearchLimit {};
 struct WideBudget {
@@ -26,6 +33,8 @@ struct WideBudget {
 
     bool try_charge(size_t amount);
     void charge(size_t amount = 1);
+    // Bounds the table of parities, and with the widest masks also the table
+    // of axis pairs in the signature.
     void check_terms(size_t size);
 };
 
@@ -88,5 +97,6 @@ class PhasePolynomial {
 
 extern template class PhasePolynomial<64>;
 extern template class PhasePolynomial<128>;
+extern template class PhasePolynomial<kMaxParityAxes>;
 
 }  // namespace clifft::phase_detail

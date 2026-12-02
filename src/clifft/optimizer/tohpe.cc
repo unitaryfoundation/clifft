@@ -1,5 +1,7 @@
 #include "clifft/optimizer/tohpe.h"
 
+#include "clifft/optimizer/phase_polynomial.h"
+
 #include <algorithm>
 #include <bit>
 #include <bitset>
@@ -137,5 +139,6 @@ std::vector<BitMask<N>> tohpe(std::vector<BitMask<N>> columns, uint32_t core_wid
 
 template std::vector<BitMask<64>> tohpe(std::vector<BitMask<64>>, uint32_t);
 template std::vector<BitMask<128>> tohpe(std::vector<BitMask<128>>, uint32_t);
+template std::vector<BitMask<kMaxParityAxes>> tohpe(std::vector<BitMask<kMaxParityAxes>>, uint32_t);
 
 }  // namespace clifft::phase_detail

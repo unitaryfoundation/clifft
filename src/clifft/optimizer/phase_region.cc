@@ -3,6 +3,7 @@
 #include "clifft/optimizer/pauli_axis.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace clifft::phase_detail {
 using optimizer_detail::body_bit;
@@ -42,7 +43,7 @@ bool PhaseRegion<N>::add_rotation(const PauliString& axis, bool dagger, uint32_t
         capped = true;
         return false;
     }
-    if constexpr (N == 128) {
+    if constexpr (N > 64) {
         // A full table can still update or cancel an existing parity.
         // Stop before changing the basis so this prefix can be synthesized.
         const auto& terms = polynomial.terms();
@@ -146,11 +147,13 @@ bool PhaseRegion<N>::extend(const HirModule& hir, const KnownStabilizers& fixed,
 
 template struct PhaseRegion<64>;
 template struct PhaseRegion<128>;
+template struct PhaseRegion<kMaxParityAxes>;
 
 namespace {
 using Mask = BitMask<128>;
 
-WideRewrite materialize(const PhaseReduction<128>& reduction, const std::vector<PauliString>& axes,
+template <size_t N>
+WideRewrite materialize(const PhaseReduction<N>& reduction, const std::vector<PauliString>& axes,
                         size_t end, uint32_t width, WideBudget& budget) {
     WideRewrite result{end, reduction.core_width, reduction.t_count, {}, {}, {}, false};
     for (const auto& [mask, c] : reduction.phases) {
@@ -338,27 +341,56 @@ std::optional<WideRewrite> try_wide_region(const HirModule& hir, size_t start,
     return best;
 }
 
-std::optional<WideRewrite> reduce_rotations(uint32_t num_qubits,
-                                            std::span<const AxisRotation> rotations,
-                                            const KnownStabilizers& fixed, uint32_t variable_limit,
-                                            WideBudget& budget) {
+namespace {
+
+// reduce_rotations with parity masks of N bits.
+template <size_t N>
+std::variant<WideRewrite, ReductionLimit> reduce_rotations_as(
+    uint32_t num_qubits, std::span<const AxisRotation> rotations, const KnownStabilizers& fixed,
+    uint32_t max_axes, WideBudget& budget) {
+    assert(max_axes <= N);
+    PhaseRegion<N> region(0, fixed);
+    WideBudget reading{.max_updates = std::numeric_limits<size_t>::max(),
+                       .max_terms = budget.max_terms};
     try {
-        PhaseRegion<128> region(0, fixed);
         for (const AxisRotation& rotation : rotations) {
             if (!region.add_rotation(rotation.axis, rotation.dagger, num_qubits, fixed, nullptr,
-                                     variable_limit, budget)) {
+                                     max_axes, reading)) {
                 break;
             }
             ++region.end;
         }
-        if (region.capped || budget.term_limit_reached) {
-            return std::nullopt;
+        if (region.capped) {
+            return ReductionLimit::Axes;
+        }
+        if (reading.term_limit_reached) {
+            return ReductionLimit::Terms;
         }
         const auto reduction =
             region.polynomial.synthesize(static_cast<uint32_t>(region.axes.size()), budget);
         return materialize(reduction, region.axes, region.end, num_qubits, budget);
     } catch (const SearchLimit&) {
-        return std::nullopt;
+        return budget.term_limit_reached || reading.term_limit_reached ? ReductionLimit::Terms
+                                                                       : ReductionLimit::Search;
     }
+}
+
+}  // namespace
+
+std::variant<WideRewrite, ReductionLimit> reduce_rotations(uint32_t num_qubits,
+                                                           std::span<const AxisRotation> rotations,
+                                                           const KnownStabilizers& fixed,
+                                                           uint32_t max_axes, WideBudget& budget) {
+    // Most regions fit two-word masks, which keep the scratch tables small.
+    // A region that outgrows them is read again with the widest masks.
+    constexpr uint32_t kNarrowAxes = 128;
+    auto reduced = reduce_rotations_as<kNarrowAxes>(num_qubits, rotations, fixed,
+                                                    std::min(max_axes, kNarrowAxes), budget);
+    const ReductionLimit* limit = std::get_if<ReductionLimit>(&reduced);
+    if (limit != nullptr && *limit == ReductionLimit::Axes && max_axes > kNarrowAxes) {
+        reduced =
+            reduce_rotations_as<kMaxParityAxes>(num_qubits, rotations, fixed, max_axes, budget);
+    }
+    return reduced;
 }
 }  // namespace clifft::phase_detail

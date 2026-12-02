@@ -5,6 +5,8 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/optimizer/peephole.h"
+#include "clifft/optimizer/phase_polynomial.h"
 #include "clifft/sampling/batch/executor.h"
 #include "clifft/sampling/batch/tuning.h"
 #include "clifft/sampling/planner.h"
@@ -273,6 +275,104 @@ TEST_CASE("Frame selection reports what a frame does not support", "[reconstruct
     const Program probed_program = Program::compile(probed, probed_hir, false, true, {}, true);
     REQUIRE(probed_program.original().uses_runtime_frame());
     REQUIRE(probed_program.runtime_frame_fallback_reason().empty());
+}
+
+TEST_CASE("Frame selection names the limit that leaves a T region unreduced",
+          "[reconstruction][expensive]") {
+    // Every pair adds an independent axis to the one T region: one more than
+    // the reducer's parity masks hold. The region then keeps a signed rotation
+    // for every pair, which no dense state fits.
+    const Circuit source = signed_pairs(phase_detail::kMaxParityAxes + 1, 0);
+    const std::string limit = std::to_string(phase_detail::kMaxParityAxes);
+    try {
+        (void)Program::compile(source, trace(source), false, true, {}, true);
+        FAIL("a region beyond the axis limit must not fit a dense state");
+    } catch (const std::overflow_error& overflow) {
+        REQUIRE(std::string_view(overflow.what()).find(limit) != std::string_view::npos);
+    }
+}
+
+TEST_CASE("Frame selection keeps an ordinary plan beside a T region left unreduced",
+          "[reconstruction]") {
+    // A signed Bell pair starts a frame, and the spare measurement ends its
+    // region. Then a T layer and its inverse on fresh |+> qubits give the
+    // frame planner one axis per qubit, and two T gates about the product of
+    // all of them couple every pair of axes. With 640 qubits that is more
+    // pairs than the reducer's term limit. Unreduced, the region needs an
+    // active qubit per axis in every shot, so the frame plan fails. The
+    // peephole pass cancels the layer and fuses the two T gates into a
+    // Clifford, so the ordinary plan needs one active qubit, for the pair.
+    const auto compile = [](uint32_t fresh) {
+        std::string text = "H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nH 2\nM 2\n";
+        std::string chain;
+        std::string unchain;
+        for (uint32_t q = 3; q < 3 + fresh; ++q) {
+            const std::string name = std::to_string(q);
+            text += "H " + name + "\nT " + name + "\nT_DAG " + name + "\n";
+            if (q + 1 < 3 + fresh) {
+                const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
+                chain += step;
+                unchain = step + unchain;
+            }
+        }
+        const std::string last = std::to_string(2 + fresh);
+        text += chain + "T " + last + "\nT " + last + "\n" + unchain + "MPP X0*X1\n";
+        const Circuit source = parse(text);
+        HirModule hir = trace(source);
+        PeepholeFusionPass().run(hir);
+        return Program::compile(source, hir, false, true, {}, true);
+    };
+    const Program reduced = compile(8);
+    REQUIRE(reduced.original().uses_runtime_frame());
+    REQUIRE(reduced.runtime_frame_fallback_reason().empty());
+
+    const Program program = compile(640);
+    REQUIRE_FALSE(program.original().uses_runtime_frame());
+    REQUIRE(program.original().peak_active_width() == 1);
+    const std::string limit = std::to_string(phase_detail::WideBudget().max_terms);
+    REQUIRE(program.runtime_frame_fallback_reason().find(limit) != std::string::npos);
+}
+
+TEST_CASE("The reference shot keeps the frame planner's error beside the ordinary one",
+          "[reconstruction]") {
+    // A T gate on each of 640 |+> qubits needs an active qubit apiece in an
+    // ordinary plan. Two more about the product of every Z couple each pair of
+    // axes, more pairs than the reducer's term limit, so the frame plan fails
+    // as well, and its error is the one that names a limit.
+    constexpr uint32_t kQubits = 640;
+    std::string text;
+    std::string chain;
+    std::string unchain;
+    std::string product;
+    for (uint32_t q = 0; q < kQubits; ++q) {
+        const std::string name = std::to_string(q);
+        text += "H " + name + "\nT " + name + "\n";
+        product += (q == 0 ? "X" : "*X") + name;
+        if (q + 1 < kQubits) {
+            const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
+            chain += step;
+            unchain = step + unchain;
+        }
+    }
+    const std::string last = std::to_string(kQubits - 1);
+    text += chain + "T " + last + "\nT " + last + "\n" + unchain;
+    text += "MPP " + product + "\nDETECTOR rec[-1]\n";
+    const HirModule hir = trace(parse(text));
+    const std::string limit = std::to_string(phase_detail::WideBudget().max_terms);
+    const auto error_of = [&](bool runtime_frame) {
+        try {
+            (void)compute_reference_syndrome(hir, nullptr, {}, runtime_frame);
+        } catch (const std::overflow_error& overflow) {
+            return std::string(overflow.what());
+        }
+        return std::string();
+    };
+    const std::string ordinary = error_of(false);
+    REQUIRE_FALSE(ordinary.empty());
+    REQUIRE(ordinary.find(limit) == std::string::npos);
+    const std::string with_frame = error_of(true);
+    REQUIRE(with_frame.starts_with(ordinary));
+    REQUIRE(with_frame.find(limit) != std::string::npos);
 }
 
 TEST_CASE("Automatic frame selection takes a reconstruction below its width floor",

@@ -675,8 +675,20 @@ void process_instrument(const HirModule& hir, const HeisenbergOp& op, uint32_t n
                   source_lines);
 }
 
-// Region axes are tracked as multiword parity masks of this many bits.
-constexpr uint32_t kMaxRegionAxes = 128;
+// Names the limit that kept the frame planner from reducing a T region.
+std::string describe(phase_detail::ReductionLimit limit, const phase_detail::WideBudget& budget) {
+    switch (limit) {
+        case phase_detail::ReductionLimit::Axes:
+            return "a T region with more than " + std::to_string(phase_detail::kMaxParityAxes) +
+                   " independent rotation axes was not reduced";
+        case phase_detail::ReductionLimit::Terms:
+            return "a T region with a phase polynomial of more than " +
+                   std::to_string(budget.max_terms) + " terms was not reduced";
+        case phase_detail::ReductionLimit::Search:
+            return "a T region was not reduced within the planner's work allowance";
+    }
+    return "a T region was not reduced";
+}
 
 // An entry sign with more terms than this is named by one derived symbol that
 // every conditional Clifford needing it shares.
@@ -1352,13 +1364,17 @@ class FrameRegions {
     }
 
     // Coordinates that rotating about these physical Paulis in order would
-    // promote, counted on a copy of the coordinate frame. Coordinates from
-    // first_dormant on are dormant.
-    [[nodiscard]] uint32_t count_promotions(std::span<const Pauli> axes,
-                                            uint32_t first_dormant) const {
+    // promote, counted on a copy of the coordinate frame and no further than
+    // `enough`. Coordinates from first_dormant on are dormant.
+    [[nodiscard]] uint32_t count_promotions(
+        std::span<const Pauli> axes, uint32_t first_dormant,
+        uint32_t enough = std::numeric_limits<uint32_t>::max()) const {
         CoordinateFrame trial = coordinates_;
         uint32_t width = first_dormant;
         for (const Pauli& axis : axes) {
+            if (width - first_dormant == enough) {
+                break;
+            }
             Pauli body = trial.to_current(axis);
             body.set_sign(false);
             if (const auto pivot = first_x_at_or_above(body, width)) {
@@ -1415,9 +1431,24 @@ class FrameRegions {
             dormant.insert(std::move(z));
         }
         phase_detail::WideBudget budget;
-        const auto rewrite =
-            phase_detail::reduce_rotations(n, rotations, dormant, kMaxRegionAxes, budget);
-        if (!rewrite || rewrite->end == 0) {
+        const auto reduced = phase_detail::reduce_rotations(n, rotations, dormant,
+                                                            phase_detail::kMaxParityAxes, budget);
+        if (const auto* limit = std::get_if<phase_detail::ReductionLimit>(&reduced)) {
+            // Unreduced, each rotation about a new axis promotes a coordinate
+            // in every shot, also where a live frame leaves that to the
+            // executor. A region that cannot fit a dense state this way fails
+            // here, where the error can name the limit.
+            const uint32_t room = kDenseActiveWidthLimit - (live_ ? 0 : active_width_);
+            if (count_promotions(signed_axes, first_dormant, room) == room) {
+                throw std::overflow_error(
+                    "sampling planner active width would reach " +
+                    std::to_string(kDenseActiveWidthLimit) + ", but the dense-state limit is " +
+                    std::to_string(kDenseActiveWidthLimit) + "; " + describe(*limit, budget));
+            }
+            return {};
+        }
+        const auto* rewrite = &std::get<phase_detail::WideRewrite>(reduced);
+        if (rewrite->end == 0) {
             return {};
         }
         const auto member = [&](size_t i) -> const PendingRotation& {

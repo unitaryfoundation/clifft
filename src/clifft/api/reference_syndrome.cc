@@ -95,9 +95,11 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
                 clean_program.emplace(std::move(frame));
             }
         } catch (const std::overflow_error& overflow) {
-            if (overflow_reason.empty()) {
-                overflow_reason = overflow.what();
-            }
+            // The frame planner's error says why a frame did not help either.
+            overflow_reason =
+                overflow_reason.empty()
+                    ? overflow.what()
+                    : overflow_reason + " (runtime frame fallback: " + overflow.what() + ")";
         }
     }
     if (!clean_program) {
