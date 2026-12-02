@@ -108,8 +108,14 @@ candidates are packed batches of up to 8192 lanes with early postselection.
 It then varies one setting of the fastest candidate at a time: `group_by_noise`
 for a shared batch, then `noise_preparation` for a packed or shared batch. An
 explicit `sharing`, `group_by_noise`, or `noise_preparation` is kept and not
-varied. A candidate measured at under half the rate of the current best stops
-after one timed probe, which leaves more of the budget for close candidates.
+varied. Each candidate is timed until its rate stops rising, since new workers
+take a few batches to warm up, and a candidate that settles under half the
+rate of the current best after four timed probes stops there, which leaves more
+of the budget for close candidates.
+A candidate replaces the current best only when it measures more than 3%
+faster, and the automatic choice, which is timed first, is timed once more
+before another candidate replaces it. Calibration therefore keeps `auto`
+unless an alternative is clearly ahead.
 
 Ordinary workers are built on every call, so their setup counts against a
 candidate over the requested shots. Shared workers stay with the `Program`
@@ -173,8 +179,10 @@ workload or machine changes; selections are not cached automatically.
     Each trial records `sharing`, `batch_size`, `shot_workers`,
     `noise_preparation`, `group_by_noise`, `setup_seconds`, `warmup_shots`,
     `warmup_seconds`, subsequent measured `shots` and `elapsed_seconds`, and
-    `shots_per_second`. `used_warmup` indicates that throughput comes from the
-    first probe alone; setup time is excluded.
+    `shots_per_second`, the rate of the fastest timed probe. Other processes
+    can only slow a probe down, so the fastest one is the least disturbed.
+    `used_warmup` indicates that throughput comes from the first probe alone;
+    setup time is excluded.
 
     To reproduce the worker allocation as well, pass
     `thread_layout=(report.shot_workers, report.intra_shot_workers)` from a

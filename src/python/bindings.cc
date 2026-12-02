@@ -661,7 +661,8 @@ NB_MODULE(_clifft_core, m) {
         .def_prop_ro("used_warmup", &clifft::sampling::BatchTuningTrial::used_warmup,
                      "Whether throughput comes from the first probe only.")
         .def_prop_ro("shots_per_second", &clifft::sampling::BatchTuningTrial::shots_per_second,
-                     "Attempted-shot throughput used for selection, or zero without timing data.")
+                     "Attempted-shot throughput of the fastest timed probe, which selection "
+                     "compares, or zero without timing data.")
         .def("__repr__", [](const clifft::sampling::BatchTuningTrial& trial) {
             return "BatchTuningTrial(sharing=" + std::string(trial.sharing ? "True" : "False") +
                    ", batch_size=" + std::to_string(trial.batch_size) +

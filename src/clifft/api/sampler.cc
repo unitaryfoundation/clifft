@@ -391,15 +391,18 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             const bool tune_grouping = safe >= 2 && grouped && !options.group_by_noise &&
                                        shared_preparation->sharing_key().separates_groups();
             const bool tune_noise = !options.noise_preparation && compiled.num_noise_sites() != 0;
-            size_t refinements =
-                (tune_grouping ? 1 : 0) + (tune_noise ? kTunedNoiseModes.size() - 1 : 0);
+            // Trials still to come after the capacity sweep: those later,
+            // and one more of the baseline if another candidate leads by then.
+            size_t later =
+                (tune_grouping ? 1 : 0) + (tune_noise ? kTunedNoiseModes.size() - 1 : 0) + 1;
             if (candidates.empty()) {
                 tuning = untimed("output_budget");
             } else if (candidates.size() == 1) {
                 tuning = untimed("single_candidate");
             } else {
                 batch_detail::BatchTuningSweep sweep(
-                    policy, 1, std::max(0.0, *options.tuning_budget_seconds - now()),
+                    candidates.front().policy, 1,
+                    std::max(0.0, *options.tuning_budget_seconds - now()),
                     make_seed_root(shots, seed), now, shots);
                 using Workers = std::vector<std::unique_ptr<SharedWorker>>;
                 std::shared_ptr<Workers> trial_workers;
@@ -425,12 +428,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     };
                 };
                 auto leader = candidates.front();
-                const auto measure = [&](const batch_detail::BatchTuningCandidate& candidate,
-                                         size_t remaining) {
-                    if (sweep.measure(candidate, remaining, make_probe)) {
+                // A leading shared trial leaves its workers in the idle cache,
+                // where the production call finds them warm.
+                const auto lead = [&](const batch_detail::BatchTuningCandidate& candidate,
+                                      bool leads) {
+                    if (leads) {
                         leader = candidate;
-                        // A leading shared trial leaves its workers in the idle
-                        // cache, where the production call finds them warm.
                         if (candidate.policy.sharing) {
                             shared_preparation->return_shared_workers(
                                 shared_worker_key(shared_preparation->plan(), trial, outputs),
@@ -439,8 +442,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     }
                     trial_workers.reset();
                 };
+                const auto measure = [&](const batch_detail::BatchTuningCandidate& candidate,
+                                         size_t remaining) {
+                    lead(candidate, sweep.measure(candidate, remaining, make_probe));
+                };
                 for (size_t i = 0; i < candidates.size(); ++i) {
-                    measure(candidates[i], candidates.size() - i + refinements);
+                    measure(candidates[i], candidates.size() - i + later);
                 }
                 // Capacity a shared worker fits with the given noise preparation and grouping.
                 const auto shared_capacity = [&](BatchNoiseMode noise_mode, bool group) {
@@ -456,9 +463,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                         leader.policy.lane_capacity <=
                             shared_capacity(*leader.policy.noise_mode,
                                             alternative.policy.group_by_noise)) {
-                        measure(alternative, refinements);
+                        measure(alternative, later);
                     }
-                    --refinements;
+                    --later;
                 }
                 if (tune_noise && leader.policy.lane_capacity > 1) {
                     const auto start = leader.policy;
@@ -482,11 +489,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                 });
                         }
                         if (fits) {
-                            measure(alternative, refinements);
+                            measure(alternative, later);
                         }
-                        --refinements;
+                        --later;
                     }
                 }
+                lead(candidates.front(), sweep.confirm_baseline(candidates.front(), make_probe));
                 tuning = sweep.finish();
                 policy = BatchExecutionPolicy{.lane_capacity = tuning->batch_size,
                                               .worker_count = tuning->shot_workers,

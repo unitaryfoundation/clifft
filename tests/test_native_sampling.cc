@@ -408,7 +408,7 @@ TEST_CASE("Native calibration tries the grouping and noise preparation of the le
     });
     const auto& report = *tuned.batch_tuning;
     // Trials before the grouped one sweep the capacity at the automatic
-    // settings. It and the trials after it keep the leading capacity.
+    // settings. It and the noise trials after it keep the leading capacity.
     const auto grouped = std::ranges::find_if(
         report.trials, [](const BatchTuningTrial& trial) { return trial.group_by_noise; });
     REQUIRE(grouped != report.trials.end());
@@ -416,8 +416,14 @@ TEST_CASE("Native calibration tries the grouping and noise preparation of the le
         REQUIRE(trial->sharing);
         REQUIRE(trial->noise_preparation == BatchNoiseMode::SiteSparse);
     }
+    // The last trial times the baseline again when another candidate leads.
+    const auto& first = report.trials.front();
+    const auto& last = report.trials.back();
+    const bool confirmed = &last != &*grouped && last.batch_size == first.batch_size &&
+                           last.noise_preparation == first.noise_preparation &&
+                           !last.group_by_noise;
     std::set<BatchNoiseMode> modes;
-    for (auto trial = grouped; trial != report.trials.end(); ++trial) {
+    for (auto trial = grouped; trial != report.trials.end() - confirmed; ++trial) {
         REQUIRE(trial->batch_size == grouped->batch_size);
         modes.insert(trial->noise_preparation.value());
     }
