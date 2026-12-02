@@ -5,7 +5,8 @@
 // Evaluates the exact joint distribution of a parsed clifft::Circuit directly
 // from its AST using 2^n statevector linear algebra and explicit trajectory
 // branching over quantum noise, projective measurements, resets, readout flips,
-// classical feedback, EXP_VAL probes, and postselected detectors.
+// classical feedback, computed record bits, EXP_VAL probes, and postselected
+// detectors.
 //
 // Shares no code with clifft::trace, HirModule, plan_sampling, ExecutablePlan,
 // or Executor, providing an independent reference for calibrating the HIR
@@ -398,8 +399,8 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
                         const uint32_t rec_idx = node.targets[i].value();
                         const uint64_t q_bit = uint64_t{1} << node.targets[i + 1].value();
                         const PauliSpec spec{
-                            .x_mask = (node.gate == GateType::CX) ? q_bit : 0,
-                            .z_mask = (node.gate == GateType::CZ) ? q_bit : 0,
+                            .x_mask = (node.gate != GateType::CZ) ? q_bit : 0,
+                            .z_mask = (node.gate != GateType::CX) ? q_bit : 0,
                             .neg_sign = false,
                         };
                         for (TrajectoryBranch& br : active) {
@@ -416,6 +417,33 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
                             apply_two_qubit_clifford_dense(br.psi, node.gate, q1, q2);
                         }
                     }
+                }
+                break;
+            }
+
+            // A phase gate under a record control: the first target is the
+            // record, the rest the Pauli product.
+            case GateType::CSPP:
+            case GateType::CSPP_DAG: {
+                const uint32_t rec_idx = node.targets.at(0).value();
+                const PauliSpec spec = build_target_pauli_spec(
+                    std::vector<Target>(node.targets.begin() + 1, node.targets.end()));
+                const double alpha = node.gate == GateType::CSPP ? 0.5 : -0.5;
+                for (TrajectoryBranch& br : active) {
+                    if (br.records[rec_idx] != 0) {
+                        apply_pauli_rotation(br.psi, circuit.num_qubits, spec, alpha);
+                    }
+                }
+                break;
+            }
+
+            case GateType::MPARITY: {
+                for (TrajectoryBranch& br : active) {
+                    uint8_t parity = 0;
+                    for (const Target& t : node.targets) {
+                        parity ^= br.records[t.value()] ^ static_cast<uint8_t>(t.is_inverted());
+                    }
+                    br.records[br.next_meas++] = parity;
                 }
                 break;
             }

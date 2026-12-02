@@ -497,19 +497,26 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
             case GateType::YCY:
             case GateType::YCZ: {
                 if (!node.targets.empty() && node.targets[0].is_rec()) {
-                    // Classical feedback: CX rec[-k] q or CZ rec[-k] q.
+                    // Classical feedback: CX, CY, or CZ rec[-k] q.
+                    PauliAxis axis;
+                    switch (node.gate) {
+                        case GateType::CX:
+                            axis = PauliAxis::X;
+                            break;
+                        case GateType::CY:
+                            axis = PauliAxis::Y;
+                            break;
+                        case GateType::CZ:
+                            axis = PauliAxis::Z;
+                            break;
+                        default:
+                            throw std::runtime_error(
+                                "Classical feedback requires CX, CY, or CZ, not " +
+                                std::string(gate_name(node.gate)));
+                    }
                     for (size_t i = 0; i + 1 < node.targets.size(); i += 2) {
-                        uint32_t rec_abs_idx = node.targets[i].value();
-                        uint32_t target_qubit = node.targets[i + 1].value();
-                        ControllingMeasIdx controlling_meas{rec_abs_idx};
-
-                        if (node.gate == GateType::CX) {
-                            assign_rewound_axis(mask, inverse, target_qubit, PauliAxis::X);
-                        } else if (node.gate == GateType::CZ) {
-                            assign_rewound_axis(mask, inverse, target_qubit, PauliAxis::Z);
-                        } else {
-                            throw std::runtime_error("CY classical feedback not supported");
-                        }
+                        const ControllingMeasIdx controlling_meas{node.targets[i].value()};
+                        assign_rewound_axis(mask, inverse, node.targets[i + 1].value(), axis);
                         hir.append_conditional(controlling_meas, mask);
                     }
                 } else {
@@ -549,6 +556,26 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 bool dagger = node.gate == GateType::TPP_DAG;
                 assign_rewound(mask, rewound.view(), inversion_parity);
                 hir.append_tgate(dagger, mask);
+                break;
+            }
+
+            // A phase gate under a record control: the quarter turn about the
+            // rewound product. The inverse gate is the turn about its negation.
+            case GateType::CSPP:
+            case GateType::CSPP_DAG: {
+                if (node.targets.size() < 2 || !node.targets[0].is_rec() ||
+                    node.targets[0].is_inverted()) {
+                    throw std::invalid_argument(
+                        std::string(gate_name(node.gate)) +
+                        " requires a measurement record followed by a Pauli product");
+                }
+                const std::vector<Target> product(node.targets.begin() + 1, node.targets.end());
+                bool inversion_parity;
+                auto obs = build_pauli_string(product, circuit.num_qubits, inversion_parity);
+                const PauliString rewound = inverse.apply(obs.view());
+                assign_rewound(mask, rewound.view(),
+                               inversion_parity != (node.gate == GateType::CSPP_DAG));
+                hir.append_conditional_clifford(ControllingMeasIdx{node.targets[0].value()}, mask);
                 break;
             }
 
@@ -839,6 +866,20 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                     hir.append_measure(meas_idx, mask);
                     ++meas_idx;
                 }
+                break;
+            }
+
+            case GateType::MPARITY: {
+                std::vector<uint32_t> targets;
+                bool inverted = false;
+                for (const auto& target : node.targets) {
+                    targets.push_back(target.value());
+                    inverted ^= target.is_inverted();
+                }
+                const auto list_idx = static_cast<uint32_t>(hir.parity_targets.size());
+                hir.parity_targets.push_back(std::move(targets));
+                hir.append_record_parity(meas_idx, list_idx, inverted);
+                ++meas_idx;
                 break;
             }
 

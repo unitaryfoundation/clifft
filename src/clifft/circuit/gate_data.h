@@ -9,7 +9,8 @@
 // - Measurements (M, MX, MPP, MR, MRX)
 // - Resets (R, RX) - decomposed by parser into M + feedback
 // - Annotations (TICK)
-// - Classical feedback (uses CX/CZ with rec targets)
+// - Classical feedback (CX/CY/CZ and CSPP/CSPP_DAG with a rec control)
+// - Computed record bits (MPARITY)
 
 #include <cstdint>
 #include <string_view>
@@ -159,6 +160,15 @@ enum class GateType : uint16_t {
     // Conditional partner annotations; appended to preserve existing gate values.
     LEAKAGE_INTERACTION,
     LOSS_INTERACTION,
+
+    // Pauli-product phase gates applied in the shots where a measurement
+    // record is 1: the first target is the record, the rest the product. The
+    // parser lowers every other conditioned Clifford gate to these.
+    CSPP,
+    CSPP_DAG,
+
+    // Computed record bit: appends the parity of earlier measurement records.
+    MPARITY,
 
     // Sentinel for unknown/unsupported gates
     UNKNOWN,
@@ -321,6 +331,11 @@ inline constexpr GateTraits kGateTraitsData[] = {
     // Conditional partner annotations
     {.arity = P, .name = "LEAKAGE_INTERACTION"},
     {.arity = P, .name = "LOSS_INTERACTION"},
+    // Record-conditioned Pauli-product phase gates
+    {.arity = ML, .name = "CSPP"},
+    {.arity = ML, .name = "CSPP_DAG"},
+    // Computed record bit
+    {.arity = A, .measurement = true, .name = "MPARITY"},
     // Sentinel
     {.arity = S, .name = "UNKNOWN"},
 };
@@ -400,6 +415,9 @@ inline constexpr bool is_noise_gate(GateType g) {
 }
 inline constexpr bool is_exp_val(GateType g) {
     return g == GateType::EXP_VAL;
+}
+inline constexpr bool is_conditioned_phase_gate(GateType g) {
+    return g == GateType::CSPP || g == GateType::CSPP_DAG;
 }
 inline constexpr bool is_inline_noncomputational_annotation(GateType g) {
     return g == GateType::LEAKAGE || g == GateType::LOSS;

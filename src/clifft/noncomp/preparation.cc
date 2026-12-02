@@ -97,6 +97,17 @@ ResolvedNonComputationalCircuit prepare_circuit(const Circuit& circuit,
             "sample_noncomputational: EXP_VAL probes are not supported in noncomputational "
             "sampling");
     }
+    // Trajectory rewriting follows CX and CZ feedback only.
+    for (const AstNode& node : circuit.nodes) {
+        const bool y_feedback =
+            node.gate == GateType::CY && !node.targets.empty() && node.targets[0].is_rec();
+        if (is_conditioned_phase_gate(node.gate) || node.gate == GateType::MPARITY || y_feedback) {
+            throw std::invalid_argument(
+                "sample_noncomputational: " + std::string(gate_name(node.gate)) +
+                (node.gate == GateType::MPARITY ? "" : " under a record control") +
+                " is not supported in noncomputational sampling");
+        }
+    }
     std::vector<std::optional<uint32_t>> generated_by;
     Circuit annotated = expand_transition_hooks(circuit, model, &generated_by);
     ResolvedNonComputationalCircuit resolved(std::move(annotated), model, "sample_noncomputational",

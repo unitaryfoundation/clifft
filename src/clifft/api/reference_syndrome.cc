@@ -64,13 +64,16 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
         default_hir_pass_manager(/*include_schedule=*/false).run(clean_hir);
     }
 
-    // Compile without postselection or expected parities.
+    // Compile without postselection or expected parities. Only a frame plan
+    // applies a conditioned gate other than a Pauli.
     std::optional<sampling::ExecutablePlan> clean_program;
     std::string overflow_reason;
-    try {
-        clean_program.emplace(sampling::plan_sampling(clean_hir));
-    } catch (const std::overflow_error& overflow) {
-        overflow_reason = overflow.what();
+    if (!runtime_frame || !clean_hir.has_conditional_clifford()) {
+        try {
+            clean_program.emplace(sampling::plan_sampling(clean_hir));
+        } catch (const std::overflow_error& overflow) {
+            overflow_reason = overflow.what();
+        }
     }
     if (runtime_frame &&
         (!clean_program || clean_program->peak_active_width() > kMaxDirectReferenceWidth)) {
@@ -91,7 +94,11 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
                  frame.peak_active_width() == clean_program->peak_active_width())) {
                 clean_program.emplace(std::move(frame));
             }
-        } catch (const std::overflow_error&) {}
+        } catch (const std::overflow_error& overflow) {
+            if (overflow_reason.empty()) {
+                overflow_reason = overflow.what();
+            }
+        }
     }
     if (!clean_program) {
         if (reconstruction_source == nullptr) {

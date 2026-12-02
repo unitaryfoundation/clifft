@@ -14,6 +14,7 @@ namespace clifft {
     switch (type) {
         case OpType::EXP_VAL:
         case OpType::INSTRUMENT:
+        case OpType::CONDITIONAL_CLIFFORD:
             return true;
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
@@ -23,6 +24,7 @@ namespace clifft {
         case OpType::READOUT_NOISE:
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:
+        case OpType::RECORD_PARITY:
         case OpType::NUM_OP_TYPES:
             return false;
     }
@@ -37,7 +39,14 @@ void for_each_classical_record(const HeisenbergOp& op, const HirModule& hir, Cal
             callback(static_cast<uint32_t>(op.meas_record_idx()));
             return;
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
             callback(static_cast<uint32_t>(op.controlling_meas()));
+            return;
+        case OpType::RECORD_PARITY:
+            callback(static_cast<uint32_t>(op.meas_record_idx()));
+            for (uint32_t idx : hir.parity_targets[op.parity_target_list_idx()]) {
+                callback(idx);
+            }
             return;
         case OpType::READOUT_NOISE:
             callback(hir.readout_noise[static_cast<uint32_t>(op.readout_noise_idx())].meas_idx);

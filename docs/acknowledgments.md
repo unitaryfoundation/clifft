@@ -199,6 +199,34 @@ with SOFT; the fixture headers and tutorials record their individual sources.
 - [Code and circuits](https://github.com/Strilanc/magic-state-cultivation).
 - [Published data](https://doi.org/10.5281/zenodo.13777072).
 
+## Magna
+
+Magna's circuit notation writes classically controlled gates by prefixing the
+gate name with `C` and placing the classical control first (`CS c q`,
+`CCZ c a b`). Clifft adopts that naming convention for
+[conditioned Clifford gates](reference/gates.md#conditioned-gates) with Stim
+`rec[-k]` controls, extending Stim's `CX`/`CY`/`CZ` feedback syntax to the full
+Clifford gate set while lowering non-Pauli conditions onto Clifft's bounded
+runtime Clifford frame.
+
+- Yifei Wang and Yingfei Gu, ["Magna: simulating magic state factories as cheaply as Clifford circuits"](https://arxiv.org/abs/2610.22315)
+  (2026).
+- [Magna source](https://github.com/itpyi/magna).
+
+## Fold-transversal S circuits
+
+Clifft reuses a distance-3 rotated surface-code circuit from Zihan Chen et al.'s
+study of fold-transversal Clifford gates on neutral-atom arrays. Conditioning
+both fold-transversal `S` layers on a single random coin bit provides an
+end-to-end validation [fixture](https://github.com/unitaryfoundation/clifft/blob/main/tests/fixtures/chen_double_fold_s_d3.stim)
+whose logical $X$ readout must match the coin bit in every noiseless shot at
+zero dense active width. The fixture header records the pinned upstream
+revision, circuit modifications, and MIT license.
+
+- Zihan Chen et al., ["Transversal Logical Clifford gates on rotated surface codes with reconfigurable neutral atom arrays"](https://arxiv.org/abs/2412.01391)
+  (2024).
+- [Circuits and decoding code](https://github.com/Zihan-Chen-PhMA/Dynamical-S-gate-decoding).
+
 ## xoshiro256++
 
 Clifft uses David Blackman and Sebastiano Vigna's xoshiro256++ random-number

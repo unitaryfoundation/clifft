@@ -118,7 +118,7 @@ noisy or random-sign $T$ regions dominate active width:
 |---|---|---|---|
 | **[HIR passes and scheduling](#active-width-scheduling)** | Static gate cancellation, phase-polynomial reduction, and operation ordering on the original plan | On (`default_hir_pass_manager`) | Cannot cancel $T$ rotations whose signs vary across shots |
 | **[Global reconstruction](#global-reconstruction-for-sampling)** | Output-specific circuit rewriting for closed-output sampling (`sample()`, `sample_detectors()`, `sample_survivors()`) | `reconstruction="auto"` | Adds compile time; does not apply to exact queries, replay, or fixed-fault sampling |
-| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
+| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes; also required for non-Pauli [conditioned gates](#conditioned-gates) | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
 
 ## Active-width scheduling
 
@@ -288,11 +288,14 @@ Things to know when choosing it:
   `program.sampling_plan(keep_records=...)` shows which plan runs.
 - A frame ends once measurements or resets have fixed the state of every
   qubit it covers, and the next T region starts a new one. A factory repeated
-  on the same qubits is therefore reduced in every round. When they fix only
-  part of it, such as a factory's ancillas while its output stays unmeasured,
-  the frame gives that part back where the next T region starts, and the
-  region is reduced on it. T gates on what the frame still covers are applied
-  one at a time without the reduction.
+  on the same qubits is therefore reduced in every round. When measurements
+  fix only part of the frame, such as a factory's ancillas while its output
+  stays unmeasured, the planner releases those coordinates before the next T
+  region or [conditioned gate](#conditioned-gates), so later T regions on
+  them can still be reduced and a reset ancilla is conditioned again from
+  $|0\rangle$.
+  T gates on qubits that remain in the frame execute one at a time without
+  that reduction.
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the
@@ -305,6 +308,42 @@ Things to know when choosing it:
   of a circuit too wide to sample directly, which is then taken on a frame: a
   detector or observable that is random without noise can get a different
   reference value than `runtime_frame=False` gives it.
+
+### Conditioned gates
+
+Unitary feed-forward—such as the `S` correction in `T`-gate teleportation or a
+conditioned transversal Clifford on a code block—applies a non-Pauli Clifford
+gate only on shots where a measurement record is 1. Because static coordinate
+planning cannot absorb a Clifford gate that varies across shots, non-Pauli
+[conditioned gates](../reference/gates.md#conditioned-gates) require a runtime
+Clifford frame:
+
+- `runtime_frame=True` and `runtime_frame="auto"` both select the frame plan
+  regardless of circuit width, keeping dense active width bounded by the
+  circuit's non-Clifford gates.
+- `runtime_frame=False` (the default) raises a `ValueError` pointing to the
+  `runtime_frame` option.
+- Pauli feedback (`CX`, `CY`, `CZ` with a record control) and `MPARITY` are
+  tracked in the symbolic Pauli frame and do not require `runtime_frame`.
+
+```python
+import clifft
+
+teleport = """
+H 0 1
+T 0
+CX 1 0
+M 0
+CS rec[-1] 1
+"""
+program = clifft.compile(teleport, runtime_frame="auto")
+assert program.original_plan.uses_runtime_frame
+assert program.original_plan.peak_active_width == 1
+```
+
+Global reconstruction declines circuits containing non-Pauli conditioned gates
+or `MPARITY` (retaining the original frame plan), and `clifft.noncomp` rejects
+them.
 
 See [Runtime Clifford Frames](../theory/runtime-clifford-frame.md) for the
 state factorization, sign-splitting identity, and retirement/release lifecycle.
@@ -384,6 +423,27 @@ When optimizing for survivor sampling or normalized syndromes, pass
 `expected_observables` to `clifft.trace()`. The resulting `HirModule` carries
 those settings through HIR optimization and into `clifft.lower(hir)`
 automatically.
+
+Pass `runtime_frame=True` to `clifft.lower()` to plan on a
+[runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)
+(required when `hir` contains non-Pauli
+[conditioned gates](#conditioned-gates)). `HirModule` does not store this
+setting, and `lower()` builds a single plan rather than supporting
+`runtime_frame="auto"`. Because HIR passes can reorder measurements across a
+commuting T region that frame planning would otherwise reduce, pass the
+unoptimized `HirModule` from `clifft.trace()` when you want the same frame
+plan as `clifft.compile()`. `clifft.trace(..., normalize_syndromes=True)` and
+`clifft.compute_reference_syndrome()` also accept `runtime_frame=True` for
+their noiseless reference shot.
+
+```python
+import clifft
+
+hir = clifft.trace(clifft.parse("H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1"))
+clifft.default_hir_pass_manager().run(hir)
+program = clifft.lower(hir, runtime_frame=True)
+assert program.original_plan.uses_runtime_frame
+```
 
 Internally, lowering first creates a semantic sampling plan that selects active
 coordinates and records expressions, rotations, measurements, width

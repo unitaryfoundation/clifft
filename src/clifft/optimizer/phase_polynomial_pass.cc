@@ -26,7 +26,8 @@ size_t last_t_end(const HirModule& hir) {
 }
 
 bool is_quantum_or_observer(OpType type) {
-    return type != OpType::DETECTOR && type != OpType::OBSERVABLE && type != OpType::READOUT_NOISE;
+    return type != OpType::DETECTOR && type != OpType::OBSERVABLE &&
+           type != OpType::READOUT_NOISE && type != OpType::RECORD_PARITY;
 }
 
 bool operation_supports_final_state_queries(OpType type) {

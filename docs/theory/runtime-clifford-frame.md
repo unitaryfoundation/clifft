@@ -18,6 +18,12 @@ dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
 superposition. For user-facing options and selection thresholds, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
+Classical unitary feed-forward introduces the same per-shot Clifford divergence:
+a non-Pauli [conditioned gate](../reference/gates.md#conditioned-gates) applies
+a Clifford transformation conditioned on a measurement outcome, which the
+planner lowers directly onto $R_j(s)$ as described in
+[Conditioned Clifford Gates](#conditioned-clifford-gates).
+
 ## Bounded Frame State Model
 
 When a runtime Clifford frame is active after planned step $j$, the factored
@@ -89,6 +95,56 @@ enter without prior shot-dependent Clifford divergence, the planner:
    symbolic Pauli frame or cancelling them—and applies the remaining conditional
    Cliffords to the $r$-coordinate frame $R_j(s)$.
 
+## Conditioned Clifford Gates
+
+Unitary feed-forward such as `CS rec[-1] q` applies a Clifford gate conditioned
+on a classical measurement record $m(s) \in \{0, 1\}$. Because no single static
+coordinate map $C_j$ can represent a Clifford transformation applied only on a
+subset of trajectories, non-Pauli conditioned gates lower to conditional
+Clifford updates on the runtime frame $R_j(s)$.
+
+Up to global phase, every Clifford unitary factors into Pauli-product quarter
+turns $S_P = \exp(-i\tfrac{\pi}{4} P)$ followed by a Pauli operator—for example,
+$S = S_Z$, $H = X\,S_Y$, and $CZ_{a,b} = S_{-Z_a Z_b}\,S_{Z_b}\,S_{Z_a}$ (up to
+phase). Because conjugation by $S_P$ acts on unsigned Paulis as a symplectic
+transvection, Clifft finds a minimal-turn factorization for each one- and
+two-qubit Clifford gate via breadth-first search over its unsigned tableau
+action. A global phase conditioned on a classical measurement record is
+unobservable within each measurement branch, so conditioning the gate on $m$ is
+equivalent to conditioning each quarter turn and the trailing Pauli on $m$. The
+trailing Pauli is absorbed into the symbolic Pauli frame $P_j(s)$ like ordinary
+Pauli feedback.
+
+After rewinding through $C_j$, a conditioned quarter turn about physical Pauli
+$P$ maps to $S_Q^{\,m}$ in current coordinates, where $Q = C_j^{-1}(P)$ up to
+sign. Conjugating through the symbolic Pauli frame $P_j(s)$ introduces a
+shot-dependent sign flip $f(s) \in \{0, 1\}$ whenever prior faults or feedback
+anticommute with $P$. Letting $A = S_{\pm Q}$ denote the quarter turn with its
+noiseless reference sign, trajectories with $f = 0$ apply $A^m$ while
+trajectories with $f = 1$ apply $(A^\dagger)^m = A^{-m}$. Since
+
+$$
+m\,(1 - 2f) = (m \oplus f) - f,
+$$
+
+the planner emits at most two conditional Clifford actions on $R_j(s)$: $A$
+conditioned on $m \oplus f$ and $A^\dagger$ conditioned on $f$ (reducing to a
+single action $A$ on $m$ when $f = 0$). As in $T$-region planning, inert $Z$
+factors on dormant $|0\rangle$ coordinates are stripped from $P_j(s)$ before
+evaluating $f(s)$.
+
+If no runtime frame is active, the conditioned turn initializes one on the
+current active coordinates and promotes at most one dormant coordinate if $Q$
+carries $X$ or $Y$ support outside the frame. Two special cases require no frame
+update: a turn supported purely as $Z$ on dormant $|0\rangle$ coordinates acts
+as an unobservable branch phase and is elided, and a controlling record with a
+known constant value splits via $U^{1 \oplus m'} = U\,(U^{-1})^{m'}$ so the
+unconditional factor $U$ is absorbed into $C_j$. Any known frame stabilizers
+from earlier measurements that anticommute with $Q$ are discarded (`intersect`)
+because they no longer hold across both branches of $m$. Conditioned Clifford
+gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
+tableau work without increasing dense active width.
+
 ## Evolving and Retiring the Frame
 
 Once a frame is live, rotations, measurements, and expectation-value probes
@@ -114,11 +170,13 @@ resets leave stabilizers with known symbolic signs until a later operation
 anticommutes with them. When such stabilizers pin every coordinate of the
 frame—for instance, after measuring or resetting all qubits of a magic-state
 factory—the planner moves their signs back into $P_j(s)$ and resets each shot's
-tableau to the identity so the next $T$ region starts cleanly. When measurements
-pin only part of the frame (such as factory ancillas while output qubits stay
-unmeasured), the planner decouples and releases those pinned coordinates at the
-start of the next $T$ region so rotations on them can still be reduced
-statically.
+tableau to the identity so the next $T$ region starts cleanly. When measurements pin only part of the frame (such as factory ancillas while
+output qubits stay unmeasured), the planner decouples and releases those
+pinned coordinates before the next $T$ region or conditioned gate. Static core
+reduction can then still apply to later $T$ regions on the released qubits.
+Repeated rounds of ancilla feed-forward, measurement, and reset keep $r_j$
+bounded while data qubits stay in the frame, and a gate conditioned on a
+reused ancilla carries no sign from its reset.
 
 ## Limitations and Tradeoffs
 
@@ -126,15 +184,20 @@ statically.
   $\pi/4$ rotation. Flipping the sign of a generic continuous rotation
   $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which is non-Clifford and
   cannot be absorbed into a stabilizer tableau.
+- **Clifford conditions only:** Conditioning a non-Clifford gate such as `T` or
+  `R_Z(alpha)` on a measurement record would change active width on a subset of
+  trajectories and cannot be represented as a stabilizer-tableau update; the
+  parser rejects non-Clifford conditioned gates.
 - **Later rotations on live frame coordinates:** Phase-polynomial reduction
   requires incoming trajectories on the region's coordinates to differ by at
   most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **No HIR passes or transition instruments:** Frame plans are built directly
-  from the traced circuit without the HIR pass pipeline (moving measurements
-  earlier splits commuting $T$ regions), and circuits with transition
-  instruments keep their static plan.
+- **HIR passes and transition instruments:** `clifft.compile()` builds frame
+  plans from the traced circuit before the HIR pass pipeline (moving
+  measurements earlier splits commuting $T$ regions), while `clifft.lower()`
+  plans whichever `HirModule` it is given. Transition instruments are not
+  supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot, so `peak_active_width` reports a cross-shot upper bound (with
   the scalar executor growing its coefficient buffer lazily only if a shot

@@ -43,7 +43,8 @@ inline MeasRecordIdx& operator++(MeasRecordIdx& idx) {
     return idx;
 }
 
-/// Index of the measurement that controls a CONDITIONAL_PAULI
+/// Index of the measurement record that controls a CONDITIONAL_PAULI or a
+/// CONDITIONAL_CLIFFORD
 enum class ControllingMeasIdx : uint32_t {};
 
 /// Index into HirModule::noise_sites side-table
@@ -198,7 +199,13 @@ enum class OpType : uint8_t {
     OBSERVABLE,         // Logical observable accumulator
     EXP_VAL,            // Non-destructive expectation value probe
     INSTRUMENT,         // State-dependent jump site (references InstrumentSite side-table)
-    NUM_OP_TYPES        // Sentinel: must remain last for binding completeness checks
+    // Classical feedback: apply the quarter turn exp(-i pi/4 P) about the
+    // signed Pauli P if measurement was 1. Unlike a Clifford gate it cannot
+    // enter the tableau, and unlike a conditional Pauli it changes how later
+    // Paulis act, so passes never move another operation across it.
+    CONDITIONAL_CLIFFORD,
+    RECORD_PARITY,  // Writes the parity of earlier measurement records to a new record
+    NUM_OP_TYPES    // Sentinel: must remain last for binding completeness checks
 };
 
 // A single operation in the Heisenberg IR.
@@ -219,6 +226,7 @@ enum class OpType : uint8_t {
 // builders copy the given (X, Z, sign) mask into a new arena slot.
 struct HeisenbergOp {
     static constexpr uint8_t FLAG_IS_DAGGER = 1 << 0;
+    static constexpr uint8_t FLAG_INVERTED = 1 << 1;
     static constexpr uint8_t FLAG_HIDDEN = 1 << 2;
 
     [[nodiscard]] OpType op_type() const { return type_; }
@@ -242,15 +250,27 @@ struct HeisenbergOp {
             flags_ &= ~FLAG_HIDDEN;
     }
 
+    /// A RECORD_PARITY whose value is the complement of its targets' parity.
+    [[nodiscard]] bool is_inverted() const { return (flags_ & FLAG_INVERTED) != 0; }
+
+    /// The record a MEASURE or a RECORD_PARITY writes.
     [[nodiscard]] MeasRecordIdx meas_record_idx() const {
-        assert(type_ == OpType::MEASURE && "meas_record_idx called on non-MEASURE op");
-        return static_cast<MeasRecordIdx>(measure_.meas_record_idx);
+        assert((type_ == OpType::MEASURE || type_ == OpType::RECORD_PARITY) &&
+               "meas_record_idx called on an op that writes no record");
+        return static_cast<MeasRecordIdx>(type_ == OpType::MEASURE ? measure_.meas_record_idx
+                                                                   : parity_.meas_record_idx);
     }
 
     [[nodiscard]] ControllingMeasIdx controlling_meas() const {
-        assert(type_ == OpType::CONDITIONAL_PAULI &&
+        assert((type_ == OpType::CONDITIONAL_PAULI || type_ == OpType::CONDITIONAL_CLIFFORD) &&
                "controlling_meas called on non-CONDITIONAL op");
         return static_cast<ControllingMeasIdx>(conditional_.controlling_meas);
+    }
+
+    [[nodiscard]] uint32_t parity_target_list_idx() const {
+        assert(type_ == OpType::RECORD_PARITY &&
+               "parity_target_list_idx called on non-RECORD_PARITY op");
+        return parity_.target_list_idx;
     }
 
     [[nodiscard]] NoiseSiteIdx noise_site_idx() const {
@@ -314,6 +334,22 @@ struct HeisenbergOp {
                                          ControllingMeasIdx controlling_meas) {
         HeisenbergOp op(OpType::CONDITIONAL_PAULI, handle);
         op.conditional_.controlling_meas = static_cast<uint32_t>(controlling_meas);
+        return op;
+    }
+    static HeisenbergOp make_conditional_clifford(PauliMaskHandle handle,
+                                                  ControllingMeasIdx controlling_meas) {
+        HeisenbergOp op(OpType::CONDITIONAL_CLIFFORD, handle);
+        op.conditional_.controlling_meas = static_cast<uint32_t>(controlling_meas);
+        return op;
+    }
+    static HeisenbergOp make_record_parity(MeasRecordIdx meas_idx, uint32_t target_list_idx,
+                                           bool inverted) {
+        HeisenbergOp op(OpType::RECORD_PARITY, kNoMask);
+        op.parity_.meas_record_idx = static_cast<uint32_t>(meas_idx);
+        op.parity_.target_list_idx = target_list_idx;
+        if (inverted) {
+            op.flags_ |= FLAG_INVERTED;
+        }
         return op;
     }
     static HeisenbergOp make_noise(NoiseSiteIdx site_idx) {
@@ -414,6 +450,10 @@ struct HeisenbergOp {
     struct InstrumentPayload {
         uint32_t site_idx;
     };
+    struct ParityPayload {
+        uint32_t meas_record_idx;
+        uint32_t target_list_idx;
+    };
 
     union {
         MeasurePayload measure_;
@@ -425,6 +465,7 @@ struct HeisenbergOp {
         PhasePayload phase_;
         ExpValPayload exp_val_;
         InstrumentPayload instrument_;
+        ParityPayload parity_;
     };
 };
 
@@ -497,6 +538,7 @@ struct HirModule {
     std::vector<InstrumentSite> instrument_sites;
     std::vector<std::vector<uint32_t>> detector_targets;
     std::vector<std::vector<uint32_t>> observable_targets;
+    std::vector<std::vector<uint32_t>> parity_targets;
 
     uint32_t num_qubits = 0;
     uint32_t num_measurements = 0;
@@ -532,18 +574,27 @@ struct HirModule {
     std::optional<size_t> forced_traceout_slot;
 
     /// True when the evolution is a fixed unitary: no measurements, noise,
-    /// readout noise, or measurement-conditioned Paulis. Deterministic
+    /// readout noise, or measurement-conditioned gates. Deterministic
     /// modules have a well-defined final state ray; stochastic ones are only
     /// defined per shot.
     [[nodiscard]] bool is_deterministic() const {
         for (const auto& op : ops) {
             const OpType type = op.op_type();
             if (type == OpType::MEASURE || type == OpType::NOISE || type == OpType::READOUT_NOISE ||
-                type == OpType::CONDITIONAL_PAULI || type == OpType::INSTRUMENT) {
+                type == OpType::CONDITIONAL_PAULI || type == OpType::CONDITIONAL_CLIFFORD ||
+                type == OpType::INSTRUMENT) {
                 return false;
             }
         }
         return true;
+    }
+
+    /// True when a conditioned gate other than a Pauli remains, which only a
+    /// plan with a runtime Clifford frame can apply.
+    [[nodiscard]] bool has_conditional_clifford() const {
+        return std::ranges::any_of(ops, [](const HeisenbergOp& op) {
+            return op.op_type() == OpType::CONDITIONAL_CLIFFORD;
+        });
     }
 
     /// Whether noise positions are recorded. A partial mapping is invalid.
@@ -628,6 +679,10 @@ struct HirModule {
         ops.push_back(HeisenbergOp::make_conditional(pauli_masks.append(mask), idx));
         return ops.back();
     }
+    HeisenbergOp& append_conditional_clifford(ControllingMeasIdx idx, PauliMaskView mask) {
+        ops.push_back(HeisenbergOp::make_conditional_clifford(pauli_masks.append(mask), idx));
+        return ops.back();
+    }
     HeisenbergOp& append_phase_rotation(double alpha, PauliMaskView mask) {
         ops.push_back(HeisenbergOp::make_phase_rotation(pauli_masks.append(mask), alpha));
         return ops.back();
@@ -657,6 +712,11 @@ struct HirModule {
     }
     HeisenbergOp& append_observable(ObservableIdx obs_idx, uint32_t target_list_idx) {
         ops.push_back(HeisenbergOp::make_observable(obs_idx, target_list_idx));
+        return ops.back();
+    }
+    HeisenbergOp& append_record_parity(MeasRecordIdx meas_idx, uint32_t target_list_idx,
+                                       bool inverted) {
+        ops.push_back(HeisenbergOp::make_record_parity(meas_idx, target_list_idx, inverted));
         return ops.back();
     }
 

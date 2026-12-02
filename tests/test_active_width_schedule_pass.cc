@@ -88,7 +88,11 @@ bool ops_equal(const HirModule& a, const HeisenbergOp& op_a, const HirModule& b,
         case OpType::MEASURE:
             return op_a.meas_record_idx() == op_b.meas_record_idx();
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
             return op_a.controlling_meas() == op_b.controlling_meas();
+        case OpType::RECORD_PARITY:
+            return op_a.meas_record_idx() == op_b.meas_record_idx() &&
+                   op_a.parity_target_list_idx() == op_b.parity_target_list_idx();
         case OpType::NOISE:
             return op_a.noise_site_idx() == op_b.noise_site_idx();
         case OpType::READOUT_NOISE:
@@ -261,6 +265,33 @@ TEST_CASE("Schedule pass exits before building the dependence relation when noth
     REQUIRE(pass.result_peak() == pass.incumbent_peak());
     REQUIRE(pass.result_dense_work() == pass.incumbent_dense_work());
     REQUIRE(hir_unchanged(hir, original));
+}
+
+// A conditioned gate other than a Pauli moves a coordinate to the runtime
+// Clifford frame, where the width after a set of independent operations
+// depends on their order. The search assumes it does not.
+TEST_CASE("Schedule pass keeps the order of a circuit with a conditioned gate", "[schedule_pass]") {
+    // Measuring qubit 2 before the T on qubit 1 lowers the peak from 2 to 1.
+    const std::string movable = "H 1\nT 1\nR_PAULI(0.25) X2\nM 2\nM 1\nMX 0\n";
+    SECTION("Pauli feedback leaves the circuit to the search") {
+        HirModule hir = clifft::trace(clifft::parse(movable + "CX rec[-1] 3\nM 3\n"));
+        ActiveWidthSchedulePass pass;
+        pass.run(hir);
+        REQUIRE(pass.applied());
+        REQUIRE(pass.incumbent_peak() == 2);
+        REQUIRE(pass.result_peak() == 1);
+    }
+    SECTION("a conditioned gate keeps the input order") {
+        const HirModule original = clifft::trace(clifft::parse(movable + "CH rec[-1] 3\nM 3\n"));
+        HirModule hir = original;
+        ActiveWidthSchedulePass pass;
+        pass.run(hir);
+        REQUIRE_FALSE(pass.applied());
+        REQUIRE(pass.classification_probes() == 0);
+        REQUIRE(pass.incumbent_peak() == 2);
+        REQUIRE(pass.result_peak() == 2);
+        REQUIRE(hir_unchanged(hir, original));
+    }
 }
 
 // This circuit has rotations and nonzero peak width, so search must run.

@@ -214,6 +214,11 @@ executions, including discarded candidates and replays; `classification_probes`
 counts checks for expanding operations. These counters exclude graph
 construction and final analysis. For per-operation widths, use
 [`clifft.active_width_trace`](python-api.md#clifft.active_width_trace).
+
+A circuit with a non-Pauli [conditioned gate](gates.md#conditioned-gates) keeps
+its input order, and `applied` is `False`. Such a gate moves a qubit to the
+runtime Clifford frame, where the width after a set of independent operations
+depends on their order, and the search does not model that.
 {% endif %}
 
 {% endfor %}

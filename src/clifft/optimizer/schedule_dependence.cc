@@ -188,37 +188,7 @@ ScheduleDependence ScheduleDependence::build(const HirModule& hir,
             auto for_each_support = [&](auto&& on_x, auto&& on_z, auto&& on_slot) {
                 j_support.x().for_each_set_bit(on_x);
                 j_support.z().for_each_set_bit(on_z);
-                switch (type_j) {
-                    case OpType::MEASURE:
-                        on_slot(static_cast<uint32_t>(op_j.meas_record_idx()));
-                        break;
-                    case OpType::CONDITIONAL_PAULI:
-                        on_slot(static_cast<uint32_t>(op_j.controlling_meas()));
-                        break;
-                    case OpType::READOUT_NOISE:
-                        on_slot(hir.readout_noise[static_cast<uint32_t>(op_j.readout_noise_idx())]
-                                    .meas_idx);
-                        break;
-                    case OpType::DETECTOR:
-                        for (uint32_t m :
-                             hir.detector_targets[static_cast<uint32_t>(op_j.detector_idx())]) {
-                            on_slot(m);
-                        }
-                        break;
-                    case OpType::OBSERVABLE:
-                        for (uint32_t m :
-                             hir.observable_targets[op_j.observable_target_list_idx()]) {
-                            on_slot(m);
-                        }
-                        break;
-                    case OpType::T_GATE:
-                    case OpType::PHASE_ROTATION:
-                    case OpType::NOISE:
-                    case OpType::EXP_VAL:
-                    case OpType::INSTRUMENT:
-                    case OpType::NUM_OP_TYPES:
-                        break;
-                }
+                for_each_classical_record(op_j, hir, on_slot);
             };
 
             // Try nearby predecessors first: their ancestor sets can rule out
@@ -249,7 +219,7 @@ ScheduleDependence ScheduleDependence::build(const HirModule& hir,
                 }
             };
 
-            const bool is_barrier = type_j == OpType::EXP_VAL || type_j == OpType::INSTRUMENT;
+            const bool is_barrier = is_positional_barrier(type_j);
             if (j > 0 && is_barrier) {
                 scan_dense();
             } else if (j > 0) {

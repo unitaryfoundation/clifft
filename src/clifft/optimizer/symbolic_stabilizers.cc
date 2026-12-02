@@ -394,6 +394,9 @@ void SymbolicStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) 
     switch (op.op_type()) {
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
+        // A conditioned gate fires in some shots only, so a stabilizer that
+        // anticommutes with its axis no longer holds in all of them.
+        case OpType::CONDITIONAL_CLIFFORD:
             if (!empty_rows()) {
                 dense_.load(hir.mask_view(op));
                 intersect(PauliCommutation(dense_));
@@ -504,6 +507,9 @@ void SymbolicStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) 
         case OpType::INSTRUMENT:
             forget();
             break;
+        // A computed record has no tracked value, so feedback on it is
+        // treated as feedback on an unknown bit.
+        case OpType::RECORD_PARITY:
         case OpType::EXP_VAL:
         case OpType::DETECTOR:
         case OpType::OBSERVABLE:

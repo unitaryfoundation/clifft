@@ -371,7 +371,7 @@ def test_valid_boundaries_sample_noncomp_like_stim(
 @pytest.mark.parametrize("gate", ["CX", "CNOT", "ZCX"])
 @pytest.mark.parametrize("targets", ["0 rec[-1]", "rec[-1] rec[-2]"])
 def test_cx_feedback_cannot_target_records(gate, targets, read_circuit):
-    with pytest.raises(clifft.ParseError, match="Feedback syntax requires"):
+    with pytest.raises(clifft.ParseError, match="takes one measurement record"):
         read_circuit(f"M 0 1\n{gate} {targets}")
 
 

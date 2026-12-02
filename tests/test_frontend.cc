@@ -6,6 +6,7 @@
 
 #include "clifft/circuit/parser.h"
 #include "clifft/frontend/frontend.h"
+#include "clifft/util/hir_introspection.h"
 #include "clifft/util/numeric.h"
 
 #include "reference_clifford.h"
@@ -874,26 +875,22 @@ TEST_CASE("Frontend: broadcast classical feedback accepts two record targets",
     REQUIRE(hir.ops[3].controlling_meas() == ControllingMeasIdx{1});
 }
 
-TEST_CASE("Frontend: CY classical feedback throws", "[frontend][regression]") {
-    // CY rec[-k] q classical feedback is not supported
-    // We need to manually construct this since the parser won't generate it
+TEST_CASE("Frontend: CY classical feedback applies Y", "[frontend]") {
+    const HirModule hir = trace(parse("M 1\nCY rec[-1] 0"));
+    REQUIRE(hir.num_ops() == 2);
+    REQUIRE(hir.ops[1].op_type() == OpType::CONDITIONAL_PAULI);
+    REQUIRE(hir.ops[1].controlling_meas() == ControllingMeasIdx{0});
+    REQUIRE(format_pauli_mask(hir.mask_view(hir.ops[1])) == "+Y0");
+}
+
+TEST_CASE("Frontend: record feedback on another two-qubit gate throws", "[frontend]") {
+    // The parser lowers conditioned gates, so only a hand-built circuit can
+    // carry a record on a gate without a feedback form.
     Circuit circuit;
     circuit.num_qubits = 1;
     circuit.num_measurements = 1;
-
-    // First add a measurement
-    AstNode m_node;
-    m_node.gate = GateType::M;
-    m_node.targets.push_back(Target::qubit(0));
-    circuit.nodes.push_back(m_node);
-
-    // Then add CY rec[-1] 0
-    AstNode cy_node;
-    cy_node.gate = GateType::CY;
-    cy_node.targets.push_back(Target::rec(0));  // rec[-1] -> absolute index 0
-    cy_node.targets.push_back(Target::qubit(0));
-    circuit.nodes.push_back(cy_node);
-
+    circuit.nodes.push_back({GateType::M, {Target::qubit(0)}, {}});
+    circuit.nodes.push_back({GateType::SWAP, {Target::rec(0), Target::qubit(0)}, {}});
     REQUIRE_THROWS_AS(trace(circuit), std::runtime_error);
 }
 

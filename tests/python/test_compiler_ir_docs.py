@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+import clifft
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 HIR_HEADER = ROOT / "src" / "clifft" / "frontend" / "hir.h"
 COMPILER_IR_JSON = ROOT / "docs" / "compiler_ir.json"
@@ -73,3 +75,36 @@ class TestJsonStructure:
             assert "summary" in doc, f"{name} missing 'summary'"
             assert "detail" in doc, f"{name} missing 'detail'"
             assert "operands" in doc, f"{name} missing 'operands'"
+
+
+class TestHirDisplayKeywords:
+    """The playground finds an op's hover text by the first keyword on its line."""
+
+    def test_traced_ops_start_with_a_documented_keyword(
+        self, compiler_ir_data: dict[str, Any]
+    ) -> None:
+        hir = clifft.trace(
+            clifft.parse(
+                """
+                H 0
+                T 0
+                R_Z(0.3) 0
+                X_ERROR(0.1) 0
+                M(0.01) 0
+                CX rec[-1] 1
+                CS rec[-1] 1
+                MPARITY rec[-1]
+                DETECTOR rec[-1]
+                OBSERVABLE_INCLUDE(0) rec[-1]
+                EXP_VAL Z1
+                """
+            )
+        )
+        seen = set()
+        for index in range(len(hir)):
+            op = hir[index]
+            name = op.op_type.name
+            seen.add(name)
+            assert str(op).split()[0] in compiler_ir_data["hir_ops"][name]["display"], str(op)
+        # Instrument sites need options that trace does not take from Python.
+        assert seen == set(compiler_ir_data["hir_ops"]) - {"INSTRUMENT"}

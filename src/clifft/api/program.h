@@ -31,7 +31,10 @@ struct SamplingPreparationOptions {
 
 class Program {
   public:
-    explicit Program(sampling::ExecutablePlan original);
+    // Wraps an ExecutablePlan built outside compile(), recording
+    // runtime_frame_fallback_reason when original does not use a runtime frame.
+    explicit Program(sampling::ExecutablePlan original,
+                     std::string runtime_frame_fallback_reason = "runtime_frame is disabled");
 
     // An unset reconstruction or runtime_frame selects automatically. With
     // runtime_frame true or unset, the circuit is also planned on a runtime
@@ -40,7 +43,9 @@ class Program {
     // sampling distribution, and from original_hir otherwise. When the plan
     // carries a frame it becomes the original plan: always for true, and for
     // the automatic choice when the ordinary plan is unavailable or enough
-    // wider.
+    // wider. A circuit with a conditioned gate other than a Pauli has no
+    // ordinary plan: it takes the frame plan under either setting, and
+    // runtime_frame false throws std::invalid_argument.
     [[nodiscard]] static Program compile(const Circuit& source, const HirModule& original_hir,
                                          std::optional<bool> reconstruction = std::nullopt,
                                          bool passes_preserve_sampling = true,

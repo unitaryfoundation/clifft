@@ -10,6 +10,7 @@
 #include "clifft/tableau/pauli_string.h"
 #include "clifft/util/mask_view.h"
 
+#include <cassert>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -40,7 +41,7 @@ class DormantSubspace {
       private:
         friend class DormantSubspace;
 
-        enum class Kind : uint8_t { Intersect, Insert };
+        enum class Kind : uint8_t { Intersect, Insert, FrameGrow, FrameShrink };
 
         struct Entry {
             Kind kind = Kind::Intersect;
@@ -68,6 +69,7 @@ class DormantSubspace {
         // Row i owns words_[row_ends_[i - 1], row_ends_[i]).
         std::vector<size_t> row_ends_;
         std::vector<PauliWord> words_;
+        uint32_t frame_ = 0;
     };
 
     explicit DormantSubspace(uint32_t num_qubits);
@@ -77,7 +79,10 @@ class DormantSubspace {
     DormantSubspace(DormantSubspace&&) = default;
     DormantSubspace& operator=(DormantSubspace&&) = default;
 
-    [[nodiscard]] uint32_t active_width() const { return num_qubits_ - dimension_; }
+    // Coordinates outside S are active, except those a conditioned gate has
+    // moved to the runtime Clifford frame and no rotation has activated yet.
+    [[nodiscard]] uint32_t active_width() const { return num_qubits_ - dimension_ - frame_; }
+    [[nodiscard]] uint32_t frame_coordinates() const { return frame_; }
 
     // Pauli arguments are unsigned bodies; signs do not affect S. The sparse
     // overloads cost time in proportion to the body's support.
@@ -101,11 +106,25 @@ class DormantSubspace {
     bool apply_rotation(const PauliString& axis) { return apply_rotation(body_of(axis)); }
     bool apply_rotation(PauliMaskView axis, UndoLog* undo = nullptr);
 
+    // A conditioned gate about `axis`. Where it anticommutes with S, the
+    // stabilizers it disturbs hold in some shots only: S is restricted as by a
+    // rotation, but the coordinate enters the runtime Clifford frame and the
+    // active width stays. Returns whether S changed.
+    bool apply_conditioned(PauliMaskView axis, UndoLog* undo = nullptr);
+
+    // A rotation that commutes with S without belonging to it may anticommute
+    // with a stabilizer that holds in some shots, and then activates one frame
+    // coordinate in those shots. Counts one frame coordinate as active, so the
+    // active width bounds the width of every shot. Returns whether a frame
+    // coordinate was left to count.
+    bool activate_frame_coordinate(UndoLog* undo = nullptr);
+
     enum class MeasurementEffect : uint8_t { DormantRandom, Classical, Active };
 
     // A body anticommuting with S replaces a generator (DormantRandom,
     // width unchanged). A body in S is Classical and leaves S unchanged.
-    // A commuting body outside S adds a generator (Active, width drops by one).
+    // A commuting body outside S adds a generator (Active): it fixes a frame
+    // coordinate while one remains, and otherwise the width drops by one.
     MeasurementEffect apply_measurement(const PauliString& body) {
         return apply_measurement(body_of(body));
     }
@@ -170,9 +189,13 @@ class DormantSubspace {
     // pivot from existing rows to preserve the reduced basis.
     void insert_reduced(UndoLog* undo);
 
+    void change_frame(bool grow, UndoLog* undo);
+
     uint32_t num_qubits_;
     uint32_t words_per_row_;
     uint32_t dimension_;
+    // Coordinates outside S that belong to the runtime Clifford frame.
+    uint32_t frame_ = 0;
     std::vector<uint64_t> rows_x_;
     std::vector<uint64_t> rows_z_;
     std::vector<uint64_t> col_x_;
@@ -205,6 +228,10 @@ enum class WidthEffect : uint8_t {
     InstrumentActivate,     // p anticommutes with S, damping applies: InstrumentMode::Activate.
     InstrumentDormantTrap,  // p anticommutes with S, damping neglected:
                             // InstrumentMode::DormantTrap.
+    // A conditioned gate whose p anticommutes with S: ApplyConditionalClifford.
+    // The coordinate enters the runtime Clifford frame at no active width. A
+    // later RotationNeutral may activate it, and counts as if it did.
+    ConditionalClifford,
 };
 
 // Schedulers branch on expansions; other effects can be applied eagerly.
@@ -257,11 +284,14 @@ inline bool is_expanding(const HirModule& hir, const HeisenbergOp& op,
     }
 }
 
-// Requires a non-expanding verdict for this op and the current subspace.
-// For rotations, only the stabilizer-versus-active membership test remains.
+// Requires a non-expanding verdict for this op and the current subspace, and
+// a subspace without frame coordinates, which a neutral rotation would
+// activate. For rotations, only the stabilizer-versus-active membership test
+// remains.
 inline WidthTransition apply_non_expanding(const HirModule& hir, const HeisenbergOp& op,
                                            DormantSubspace& subspace,
                                            DormantSubspace::UndoLog* undo = nullptr) {
+    assert(subspace.frame_coordinates() == 0);
     if (op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION) {
         const uint32_t width = subspace.active_width();
         const bool stabilizer = subspace.contains(hir.mask_view(op));

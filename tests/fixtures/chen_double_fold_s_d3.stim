@@ -1,0 +1,118 @@
+# Fold-transversal S applied twice to a distance-3 rotated surface code in |+>,
+# with both applications conditioned on one random bit: S_2_mid_2_d_3 of
+# Chen et al., "Transversal Logical Clifford gates on rotated surface codes
+# with reconfigurable neutral atom arrays".
+# Source: https://github.com/Zihan-Chen-PhMA/Dynamical-S-gate-decoding
+# Paper: https://arxiv.org/abs/2412.01391
+# SPDX-License-Identifier: MIT
+# Upstream license, reproduced at the end of this header:
+# https://github.com/Zihan-Chen-PhMA/Dynamical-S-gate-decoding/blob/c3b7a1e2f95d49a5853d5534a4596854317890e9/LICENSE
+# Revision: c3b7a1e2f95d49a5853d5534a4596854317890e9
+# circuit_garage/S_2_mid_2_d_3_noise_0_001_.stim
+# Modified by Clifft: noise, detectors, ticks, and coordinates removed; qubit 17
+# measured in X as a fair coin (record 0); the CZ, S, and S_DAG layers of both
+# folds conditioned on that record. Two logical S gates are a logical Z, so the
+# final logical X readout equals the coin.
+#
+# MIT License
+#
+# Copyright (c) 2024 Zihan Chen
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+R 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16
+MX 17
+H 9 10 11 12 0 1 2 3 4 5 6 7 8
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CCZ rec[-25] 0 8 rec[-25] 1 5 rec[-25] 3 7 rec[-25] 9 10
+CS rec[-25] 2 rec[-25] 4 rec[-25] 6
+CS_DAG rec[-25] 14 rec[-25] 15
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CCZ rec[-49] 0 8 rec[-49] 1 5 rec[-49] 3 7 rec[-49] 9 10
+CS rec[-49] 2 rec[-49] 4 rec[-49] 6
+CS_DAG rec[-49] 14 rec[-49] 15
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 9 10 11 12
+CX 1 14 3 15 5 16 9 0 10 4 12 6
+CX 4 14 6 15 8 16 9 1 10 5 12 7
+CX 0 13 2 14 4 15 9 3 10 7 11 1
+CX 3 13 5 14 7 15 9 4 10 8 11 2
+H 9 10 11 12
+MR 9 10 11 12 13 14 15 16
+H 0 1 2 3 4 5 6 7 8
+M 0 1 2 3 4 5 6 7 8
+OBSERVABLE_INCLUDE(0) rec[-8] rec[-5] rec[-2]

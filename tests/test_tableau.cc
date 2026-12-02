@@ -1,3 +1,4 @@
+#include "clifft/tableau/quarter_turns.h"
 #include "clifft/tableau/tableau.h"
 
 #include <array>
@@ -5,6 +6,7 @@
 #include <cstdint>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 
 namespace {
@@ -129,6 +131,15 @@ void check_tableau_well_formed(const clifft::Tableau& tableau) {
             }
         }
     }
+}
+
+clifft::PauliString local_pauli(clifft::LocalPauli pauli, uint32_t num_qubits) {
+    clifft::PauliString result(num_qubits);
+    for (uint32_t q = 0; q < num_qubits; ++q) {
+        result.set_pauli(q, ((pauli.x >> q) & 1) != 0, ((pauli.z >> q) & 1) != 0);
+    }
+    result.set_sign(false);
+    return result;
 }
 
 }  // namespace
@@ -289,4 +300,51 @@ TEST_CASE("Native Pauli rotations compose across mask words", "[tableau]") {
             CHECK(prepended_pauli == pauli_rotation.then(pauli_rotation).then(before));
         }
     }
+}
+
+TEST_CASE("Quarter turns and a Pauli reproduce every named Clifford gate", "[tableau]") {
+    using clifft::GateType;
+    using clifft::quarter_turn_decomposition;
+    using clifft::Tableau;
+    for (const GateCase& gate : kNamedCliffords) {
+        CAPTURE(gate.name);
+        const clifft::QuarterTurnDecomposition& decomposition =
+            quarter_turn_decomposition(gate.gate);
+        Tableau product(gate.arity);
+        for (const clifft::QuarterTurn& turn : decomposition.turns) {
+            REQUIRE_FALSE(turn.axis.is_identity());
+            product = product.then(Tableau::from_pauli_rotation(
+                local_pauli(turn.axis, gate.arity).view(), turn.dagger));
+        }
+        Tableau pauli(gate.arity);
+        pauli.prepend_pauli(local_pauli(decomposition.pauli, gate.arity).view());
+        REQUIRE(product.then(pauli) == Tableau::from_named_gate(gate.gate));
+        // The unsigned actions of one- and two-qubit Cliffords form the
+        // symmetric groups on three and six letters, with the quarter turns
+        // as their transpositions.
+        REQUIRE(decomposition.turns.size() <= (gate.arity == 1 ? 2U : 5U));
+    }
+
+    const auto turns = [](GateType gate) { return quarter_turn_decomposition(gate).turns.size(); };
+    for (GateType pauli : {GateType::X, GateType::Y, GateType::Z}) {
+        CHECK(turns(pauli) == 0);
+        CHECK_FALSE(quarter_turn_decomposition(pauli).pauli.is_identity());
+    }
+    // A gate that is one quarter turn keeps its direction and needs no Pauli.
+    for (GateType phase : {GateType::S, GateType::S_DAG, GateType::SQRT_X, GateType::SQRT_YY_DAG}) {
+        CHECK(turns(phase) == 1);
+        CHECK(quarter_turn_decomposition(phase).pauli.is_identity());
+    }
+    CHECK(quarter_turn_decomposition(GateType::S).turns[0] ==
+          clifft::QuarterTurn{clifft::LocalPauli{0, 1}, false});
+    CHECK(quarter_turn_decomposition(GateType::S_DAG).turns[0] ==
+          clifft::QuarterTurn{clifft::LocalPauli{0, 1}, true});
+    CHECK(turns(GateType::H) == 1);
+    CHECK(turns(GateType::C_XYZ) == 2);
+    CHECK(turns(GateType::ISWAP) == 2);
+    for (GateType three : {GateType::CX, GateType::CY, GateType::CZ, GateType::SWAP}) {
+        CHECK(turns(three) == 3);
+    }
+    CHECK_THROWS_AS(quarter_turn_decomposition(GateType::SPP), std::invalid_argument);
+    CHECK_THROWS_AS(quarter_turn_decomposition(GateType::T), std::invalid_argument);
 }

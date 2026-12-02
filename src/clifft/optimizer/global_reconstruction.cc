@@ -554,6 +554,9 @@ bool node_is_nonclifford(const AstNode& node) {
         case GateType::HERALD_LOSS_EVENT:
         case GateType::LEAKAGE_INTERACTION:
         case GateType::LOSS_INTERACTION:
+        case GateType::CSPP:
+        case GateType::CSPP_DAG:
+        case GateType::MPARITY:
         case GateType::UNKNOWN:
             return false;
     }
@@ -564,6 +567,12 @@ SourceScan scan_source(const Circuit& circuit, const ReconstructionLimits& limit
     require_supported(circuit.nodes.size() <= limits.max_operations,
                       "source operation limit exceeded");
     require_supported(circuit.num_exp_vals == 0, "expectation values require the original program");
+    for (const AstNode& node : circuit.nodes) {
+        require_supported(!is_conditioned_phase_gate(node.gate),
+                          "conditioned gates require the original program");
+        require_supported(node.gate != GateType::MPARITY,
+                          "computed record bits require the original program");
+    }
     require_supported(
         circuit.num_measurements <= limits.max_outputs &&
             uint64_t{circuit.num_detectors} + circuit.num_observables <= limits.max_outputs,
@@ -752,6 +761,9 @@ SourceScan scan_source(const Circuit& circuit, const ReconstructionLimits& limit
             case GateType::HERALD_LOSS_EVENT:
             case GateType::LEAKAGE_INTERACTION:
             case GateType::LOSS_INTERACTION:
+            case GateType::CSPP:
+            case GateType::CSPP_DAG:
+            case GateType::MPARITY:
             case GateType::UNKNOWN:
                 break;
         }
@@ -1328,6 +1340,9 @@ void dispatch_circuit_slice(const Circuit& circuit, size_t begin, size_t end,
             case GateType::HERALD_LOSS_EVENT:
             case GateType::LEAKAGE_INTERACTION:
             case GateType::LOSS_INTERACTION:
+            case GateType::CSPP:
+            case GateType::CSPP_DAG:
+            case GateType::MPARITY:
             case GateType::UNKNOWN:
                 require_supported(false, "unsupported source operation");
                 break;
