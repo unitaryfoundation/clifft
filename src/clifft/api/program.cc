@@ -92,8 +92,6 @@ Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, bool passes_preserve_sampling,
                          const ReconstructionLimits& limits, std::optional<bool> runtime_frame) {
-    // The limit that left a T region of the frame plan unreduced, if one did.
-    std::string region_limit;
     const auto plan_on_frame = [&] {
         std::optional<HirModule> traced;
         if (passes_preserve_sampling) {
@@ -101,14 +99,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             traced->postselection = original_hir.postselection;
         }
         return sampling::ExecutablePlan(
-            sampling::plan_sampling(traced ? *traced : original_hir,
-                                    {.runtime_frame = true, .frame_region_limit = &region_limit}));
-    };
-    // An unreduced region explains a frame plan that is missing or too wide.
-    const auto name_region_limit = [&](std::string& reason) {
-        if (!reason.empty() && !region_limit.empty()) {
-            reason += "; " + region_limit;
-        }
+            sampling::plan_sampling(traced ? *traced : original_hir, {.runtime_frame = true}));
     };
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // where a frame is allowed that plan is the original one at any width.
@@ -131,9 +122,6 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         if (frame_required) {
             data->runtime_frame_fallback_reason = overflow.what();
         }
-    }
-    if (frame_required) {
-        name_region_limit(data->runtime_frame_fallback_reason);
     }
     // The automatic choice compares a frame plan's upper bound on the active
     // width with an ordinary plan's width. Below this ordinary width,
@@ -167,11 +155,6 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                                                              data->original->peak_active_width();
                 if (!needs_frame && !narrower) {
                     reason = "no signed T region is narrower on a runtime Clifford frame";
-                } else if (!narrower && !region_limit.empty()) {
-                    // The unreduced region keeps a rotation for every T
-                    // gate, so the plan has nothing over an ordinary plan
-                    // that is as narrow, and its shots may not fit at all.
-                    reason = "runtime Clifford frame plan is no narrower than the ordinary plan";
                 } else if (needs_frame && compare_widths &&
                            frame.peak_active_width() + kMinRuntimeFrameWidthReduction >
                                data->original->peak_active_width()) {
@@ -188,7 +171,6 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             } catch (const std::overflow_error& overflow) {
                 reason = overflow.what();
             }
-            name_region_limit(reason);
         }
     }
     if (reconstruction == false) {

@@ -225,21 +225,31 @@ TEST_CASE("Rotation regions name the limit that stops their reduction", "[optimi
 
     SECTION("axis pairs of one parity") {
         // A rotation about the product of every axis couples each pair of
-        // them: 190 pairs for 20 axes, beside 21 parities.
-        constexpr uint32_t kQubits = 20;
-        auto rotations = single_t(kQubits);
-        std::vector<uint32_t> all(kQubits);
-        std::iota(all.begin(), all.end(), 0u);
-        rotations.push_back({all});
-        const auto axes = axis_rotations(rotations, kQubits);
+        // them. The term limit bounds that table only with the widest masks:
+        // 130 axes give 8,385 pairs beside 131 parities, while the 190 pairs
+        // of 20 axes fit two-word masks and do not count.
+        const auto with_product = [&](uint32_t qubits) {
+            auto rotations = single_t(qubits);
+            std::vector<uint32_t> all(qubits);
+            std::iota(all.begin(), all.end(), 0u);
+            rotations.push_back({all});
+            return axis_rotations(rotations, qubits);
+        };
         phase_detail::WideBudget tight;
-        tight.max_terms = 100;
-        const auto stopped = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, tight);
+        tight.max_terms = 1000;
+        const auto stopped = phase_detail::reduce_rotations(130, with_product(130), fixed,
+                                                            phase_detail::kMaxParityAxes, tight);
         REQUIRE(std::get<ReductionLimit>(stopped) == ReductionLimit::Terms);
         phase_detail::WideBudget loose;
-        loose.max_terms = 1000;
-        const auto reduced = phase_detail::reduce_rotations(kQubits, axes, fixed, 128, loose);
-        REQUIRE(std::get<WideRewrite>(reduced).end == rotations.size());
+        const auto reduced = phase_detail::reduce_rotations(130, with_product(130), fixed,
+                                                            phase_detail::kMaxParityAxes, loose);
+        REQUIRE(std::get<WideRewrite>(reduced).end == 131);
+
+        phase_detail::WideBudget narrow;
+        narrow.max_terms = 100;
+        const auto two_words =
+            phase_detail::reduce_rotations(20, with_product(20), fixed, 128, narrow);
+        REQUIRE(std::get<WideRewrite>(two_words).end == 21);
     }
 
     SECTION("synthesis work") {

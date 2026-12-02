@@ -4,7 +4,6 @@
 #include "clifft/sampling/plan.h"
 
 #include <span>
-#include <string>
 #include <string_view>
 
 namespace clifft::sampling {
@@ -26,11 +25,6 @@ struct SamplingPlanOptions {
     // a region by Cliffords instead of widening the coefficient state. HIR
     // with transition instruments keeps the static plan.
     bool runtime_frame = false;
-    // Receives the limit that left a T region unreduced on a runtime Clifford
-    // frame, if one did. It is written when the region is planned, so it also
-    // explains a plan that then fails on the active width of the region's
-    // rotations.
-    std::string* frame_region_limit = nullptr;
 };
 
 // EXP_VAL probes become plan actions. Exact final-state queries instead retain

@@ -301,10 +301,9 @@ Things to know when choosing it:
   every data qubit that the blocks' stabilizers leave independent, a few
   hundred for a factory on a few thousand qubits, and planning time grows
   with that count. A region with more than 2,048 independent axes is not
-  reduced: it keeps a signed rotation for every T gate, which rarely fits a
-  dense state. The `OverflowError`, or
-  `program.runtime_frame_fallback_reason` where another plan is kept, then
-  names the limit.
+  reduced. Unreduced it needs an active qubit for every independent axis,
+  which no dense state fits, so the `OverflowError` names the limit, or
+  `program.runtime_frame_fallback_reason` does where another plan is kept.
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the

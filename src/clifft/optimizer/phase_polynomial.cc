@@ -68,10 +68,13 @@ void PhasePolynomial<N>::Signature::add(Mask parity, int coefficient, Work& work
         work.charge(bits.popcount());
         for (auto rest = bits; !rest.is_zero(); rest.clear_lowest_bit()) {
             const auto [it, inserted] = pairs.try_emplace(std::pair{i, rest.lowest_bit()});
-            if (inserted) {
-                // An entry holds a mask of N bits, and one parity over p
-                // axes adds p * (p - 1) / 2 of them.
-                work.check_terms(pairs.size());
+            if constexpr (N > 128) {
+                // One parity over p axes adds p * (p - 1) / 2 entries. Up to
+                // two mask words that stays a few thousand small ones; the
+                // widest masks need the term limit as a bound on this table.
+                if (inserted) {
+                    work.check_terms(pairs.size());
+                }
             }
             auto& pair = it->second;
             pair.weight = (pair.weight + coefficient) & 3;

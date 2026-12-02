@@ -416,6 +416,18 @@ def test_a_full_parity_table_leaves_work_for_the_next_region() -> None:
     assert phase.output_t_count == 1
 
 
+def test_the_parity_limit_does_not_count_the_axis_pairs_of_one_parity() -> None:
+    # A rotation about the product of 68 axes is one parity that couples 2,278
+    # pairs of them.
+    qs = " ".join(map(str, range(68)))
+    product = "*".join(f"Z{q}" for q in range(68))
+    source = f"H {qs}\nT {qs}\nT_DAG {qs}\nTPP {product}\nR_X(0.137) 0"
+    phase = _run_phase(source, max_wide_terms=100)
+    assert not phase.wide_budget_exhausted
+    assert phase.input_t_count == 137
+    assert phase.output_t_count == 1
+
+
 @pytest.mark.parametrize("limit", ["variables", "work", None])
 def test_wide_observer_extension_keeps_reducible_prefix(limit: str | None) -> None:
     # The 32 four-qubit parity cubes are identity. The remaining prefix

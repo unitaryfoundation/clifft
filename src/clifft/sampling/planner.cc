@@ -753,14 +753,13 @@ class FrameRegions {
   public:
     FrameRegions(const HirModule& hir, SamplingPlan& plan, uint32_t& active_width,
                  CoordinateFrame& coordinates, SymbolicPauliFrame& symbolic_frame,
-                 uint32_t num_hir_symbols, std::string* region_limit)
+                 uint32_t num_hir_symbols)
         : hir_(hir),
           plan_(plan),
           active_width_(active_width),
           coordinates_(coordinates),
           symbolic_frame_(symbolic_frame),
           num_hir_symbols_(num_hir_symbols),
-          region_limit_(region_limit),
           added_((hir.num_qubits + 63) / 64),
           scratch_((hir.num_qubits + 63) / 64) {}
 
@@ -1365,13 +1364,17 @@ class FrameRegions {
     }
 
     // Coordinates that rotating about these physical Paulis in order would
-    // promote, counted on a copy of the coordinate frame. Coordinates from
-    // first_dormant on are dormant.
-    [[nodiscard]] uint32_t count_promotions(std::span<const Pauli> axes,
-                                            uint32_t first_dormant) const {
+    // promote, counted on a copy of the coordinate frame and no further than
+    // `enough`. Coordinates from first_dormant on are dormant.
+    [[nodiscard]] uint32_t count_promotions(
+        std::span<const Pauli> axes, uint32_t first_dormant,
+        uint32_t enough = std::numeric_limits<uint32_t>::max()) const {
         CoordinateFrame trial = coordinates_;
         uint32_t width = first_dormant;
         for (const Pauli& axis : axes) {
+            if (width - first_dormant == enough) {
+                break;
+            }
             Pauli body = trial.to_current(axis);
             body.set_sign(false);
             if (const auto pivot = first_x_at_or_above(body, width)) {
@@ -1431,8 +1434,16 @@ class FrameRegions {
         const auto reduced = phase_detail::reduce_rotations(n, rotations, dormant,
                                                             phase_detail::kMaxParityAxes, budget);
         if (const auto* limit = std::get_if<phase_detail::ReductionLimit>(&reduced)) {
-            if (region_limit_ != nullptr && region_limit_->empty()) {
-                *region_limit_ = describe(*limit, budget);
+            // Unreduced, each rotation about a new axis promotes a coordinate
+            // in every shot, also where a live frame leaves that to the
+            // executor. A region that cannot fit a dense state this way fails
+            // here, where the error can name the limit.
+            const uint32_t room = kDenseActiveWidthLimit - (live_ ? 0 : active_width_);
+            if (count_promotions(signed_axes, first_dormant, room) == room) {
+                throw std::overflow_error(
+                    "sampling planner active width would reach " +
+                    std::to_string(kDenseActiveWidthLimit) + ", but the dense-state limit is " +
+                    std::to_string(kDenseActiveWidthLimit) + "; " + describe(*limit, budget));
             }
             return {};
         }
@@ -1625,9 +1636,6 @@ class FrameRegions {
     SymbolicPauliFrame& symbolic_frame_;
     // Derived symbols take the ids after the ones the HIR defines.
     uint32_t num_hir_symbols_;
-    // Where the first region the reducer gives up on names its limit, if the
-    // caller asked.
-    std::string* region_limit_;
     uint32_t num_derived_symbols_ = 0;
     // Dense copies of HIR Paulis: the rotation being added, and any other.
     DensePauliScratch added_;
@@ -1762,7 +1770,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     std::optional<FrameRegions> regions;
     if (options.runtime_frame && runtime_frame_unsupported_reason(hir).empty()) {
         regions.emplace(hir, plan, active_width, coordinates, symbolic_frame,
-                        requirements.symbol_count, options.frame_region_limit);
+                        requirements.symbol_count);
     }
     // The symbolic frame takes every Pauli correction that depends on the shot.
     const auto apply_frame_pauli = [&](MaskView x, MaskView z, const AffineBool& condition) {

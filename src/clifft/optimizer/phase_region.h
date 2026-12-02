@@ -89,7 +89,7 @@ struct AxisRotation {
 // The limit that kept reduce_rotations from reducing a region.
 enum class ReductionLimit : uint8_t {
     Axes,    // More independent axes than max_axes.
-    Terms,   // More parities, or axis pairs sharing one, than the budget's term limit.
+    Terms,   // More parities than the budget's term limit, or more axis pairs sharing one.
     Search,  // Synthesis used up the budget's work allowance.
 };
 
