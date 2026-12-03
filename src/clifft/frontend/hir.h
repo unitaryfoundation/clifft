@@ -16,11 +16,13 @@
 #include "clifft/tableau/tableau.h"
 #include "clifft/util/config.h"
 #include "clifft/util/mask_view.h"
+#include "clifft/util/numeric.h"
 #include "clifft/util/pauli_arena.h"
 #include "clifft/util/pauli_mask.h"
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -364,6 +366,14 @@ struct HeisenbergOp {
         return phase_.alpha;
     }
 
+    [[nodiscard]] bool is_rotation() const {
+        return type_ == OpType::T_GATE || type_ == OpType::PHASE_ROTATION;
+    }
+
+    [[nodiscard]] double half_turns() const {
+        return type_ == OpType::T_GATE ? (is_dagger() ? -0.25 : 0.25) : alpha();
+    }
+
     // Static factories. Each takes the mask handle (or kNoMask for ops with
     // no Pauli) plus the per-op payload, and produces a fully-initialized
     // HeisenbergOp. Use HirModule::append_* to store the mask and build the
@@ -449,6 +459,10 @@ struct HeisenbergOp {
         return op;
     }
     static HeisenbergOp make_phase_rotation(PauliMaskHandle handle, double alpha) {
+        alpha = canonicalize_t_angle(alpha);
+        if (std::abs(alpha) == 0.25) {
+            return make_tgate(handle, alpha < 0);
+        }
         HeisenbergOp op(OpType::PHASE_ROTATION, handle);
         op.phase_.alpha = alpha;
         return op;
@@ -469,16 +483,6 @@ struct HeisenbergOp {
         aux_ = 0;
         set_dagger(dagger);
         measure_ = {0};
-    }
-
-    /// In-place rewrite the op as a PHASE_ROTATION(alpha) while preserving
-    /// its mask handle. Caller is responsible for resetting the mask slot's
-    /// sign.
-    void reset_to_phase_rotation(double alpha) {
-        type_ = OpType::PHASE_ROTATION;
-        flags_ = 0;
-        aux_ = 0;
-        phase_.alpha = alpha;
     }
 
   private:
@@ -780,7 +784,7 @@ struct HirModule {
             throw std::overflow_error("Conditional rotation table exceeds uint32 index range");
         }
         const auto angle_idx = static_cast<uint32_t>(conditional_rotation_angles.size());
-        conditional_rotation_angles.push_back(alpha);
+        conditional_rotation_angles.push_back(canonicalize_t_angle(alpha));
         ops.push_back(HeisenbergOp::make_conditional_rotation(pauli_masks.append(mask), idx,
                                                               angle_idx, inverted));
         return ops.back();
@@ -853,11 +857,10 @@ struct HirModule {
         op.reset_to_tgate(dagger);
     }
 
-    /// Convert an existing mask-carrying op to a PHASE_ROTATION while
-    /// preserving its mask handle. Resets the arena slot's sign to false.
-    void demote_to_phase_rotation(HeisenbergOp& op, double alpha) {
+    /// Store a fused or simplified rotation about the unsigned axis.
+    void rewrite_rotation(HeisenbergOp& op, double alpha) {
         set_sign(op, false);
-        op.reset_to_phase_rotation(alpha);
+        op = HeisenbergOp::make_phase_rotation(op.mask_handle(), alpha);
     }
 
     [[nodiscard]] size_t num_ops() const { return ops.size(); }

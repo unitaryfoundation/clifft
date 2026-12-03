@@ -632,35 +632,17 @@ TEST_CASE("Conditioned non-Clifford gates match the dense oracle across conditio
         REQUIRE(merge_plan.frame_width == 0);
         REQUIRE(merge_plan.peak_active_width == 0);
 
-        // Fixed-true folding only joins a T region for exact +/-0.25 half-turns
-        // modulo 2, so near-T angles agree between fixed and random controls.
-        const auto replay_one = [](const std::string& source) {
-            const sampling::ExecutablePlan exec(frame_plan(clifft::parse(source)));
-            sampling::Executor executor(exec, 1);
-            const std::array<uint8_t, 2> records{1, 1};
-            const auto replay = exec.uses_runtime_frame() ? executor.replay_frame_shot(records)
-                                                          : executor.replay_shot(records);
-            REQUIRE(replay.reachable);
-            return std::exp(replay.log_probability);
-        };
-        const double fixed_prob =
-            replay_one("MPAD 1\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
-        const double random_prob =
-            2.0 * replay_one("MX 0\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
-        REQUIRE(std::abs(fixed_prob - random_prob) <= 1e-12);
-        REQUIRE(std::abs(fixed_prob - 0.5) > 1e-9);
-
         // Large exact binary64 half-turn angles reduce modulo 4 half-turns
         // without losing precision in both prepare_promotion and prepare_rotation.
         const SamplingPlan large_angle =
-            check_exact("MX 0\nCR_X(1125899906842624.25) rec[-1] 1\nM 1");
-        const SamplingPlan small_angle = check_exact("MX 0\nCR_X(0.25) rec[-1] 1\nM 1");
+            check_exact("MX 0\nCR_X(562949953421312.375) rec[-1] 1\nM 1");
+        const SamplingPlan small_angle = check_exact("MX 0\nCR_X(0.375) rec[-1] 1\nM 1");
         require_distributions_equal(compute_exact_plan_distribution(small_angle),
                                     compute_exact_plan_distribution(large_angle));
         const SamplingPlan large_active = sampling::plan_sampling(
-            clifft::trace(clifft::parse("H 0\nT 0\nR_X(1125899906842624.25) 0\nM 0")));
+            clifft::trace(clifft::parse("H 0\nT 0\nR_X(562949953421312.375) 0\nM 0")));
         const SamplingPlan small_active =
-            sampling::plan_sampling(clifft::trace(clifft::parse("H 0\nT 0\nR_X(0.25) 0\nM 0")));
+            sampling::plan_sampling(clifft::trace(clifft::parse("H 0\nT 0\nR_X(0.375) 0\nM 0")));
         require_distributions_equal(compute_exact_plan_distribution(small_active),
                                     compute_exact_plan_distribution(large_active));
 
@@ -670,6 +652,35 @@ TEST_CASE("Conditioned non-Clifford gates match the dense oracle across conditio
             "M 1 2 3");
         REQUIRE(phase_only.frame_width == 0);
         REQUIRE(phase_only.peak_active_width == 0);
+    }
+
+    SECTION("near-T rotations agree across plans and firing conditions") {
+        // Repetition makes an unsnapped angle shift P(MY=1) by over 1e-9.
+        const auto replay_ones = [](const SamplingPlan& plan) {
+            const sampling::ExecutablePlan exec(plan);
+            sampling::Executor executor(exec, 1);
+            const std::vector<uint8_t> records(exec.num_visible_records(), 1);
+            const auto replay = exec.uses_runtime_frame() ? executor.replay_frame_shot(records)
+                                                          : executor.replay_shot(records);
+            REQUIRE(replay.reachable);
+            return std::exp(replay.log_probability);
+        };
+        const auto ordinary =
+            clifft::trace(clifft::parse("REPEAT 4096 {\nR_X(0.2500000000009) 1\n}\nMY 1"));
+        for (bool frame : {false, true}) {
+            const auto plan = sampling::plan_sampling(ordinary, {.runtime_frame = frame});
+            CHECK(std::abs(replay_ones(plan) - 0.5) < 1e-12);
+            if (frame) {
+                CHECK(plan.peak_active_width == 0);
+            }
+        }
+
+        const std::string rotations = "REPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1";
+        const auto fixed = frame_plan(clifft::parse("MPAD 1\n" + rotations));
+        CHECK(fixed.peak_active_width == 0);
+        CHECK(std::abs(replay_ones(fixed) - 0.5) < 1e-12);
+        const auto random = frame_plan(clifft::parse("MX 0\n" + rotations));
+        CHECK(std::abs(2.0 * replay_ones(random) - 0.5) < 1e-12);
     }
 
     SECTION("coordinate release and retirement across conditioned rotations") {
