@@ -703,8 +703,8 @@ constexpr size_t kInlineEntrySignTerms = 16;
 
 // Plans T regions and later operations for SamplingPlanOptions::runtime_frame.
 //
-// T rotations, including phase rotations by a quarter turn, are held back
-// while they commute, so a region can be reduced as one phase polynomial.
+// The planner holds commuting T and T_DAG rotations together so it can
+// reduce the region as one phase polynomial.
 // Relative to the reference trajectory, where every symbol is false, a
 // rotation whose sign carries the symbol parity t splits as
 //

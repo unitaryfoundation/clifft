@@ -473,10 +473,8 @@ struct HeisenbergOp {
         return op;
     }
 
-    /// In-place rewrite the op as a T_GATE while preserving its mask handle.
-    /// Used by optimizer passes (HirModule::demote_to_tgate) that fold a
-    /// PHASE_ROTATION at alpha = +/-1/4 into a T gate. Caller is responsible
-    /// for resetting the mask slot's sign.
+    /// Reuse this slot for a synthesized T gate, preserving its mask handle.
+    /// The caller sets the sign in the mask arena.
     void reset_to_tgate(bool dagger) {
         type_ = OpType::T_GATE;
         flags_ = 0;
