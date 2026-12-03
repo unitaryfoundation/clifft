@@ -105,6 +105,14 @@
       "display": [
         "RECORD_TABLE"
       ]
+    },
+    "CONDITIONAL_ROTATION": {
+      "category": "Feedback",
+      "summary": "Classical feedback: apply a general-angle Pauli-product rotation conditioned on a measurement.",
+      "detail": "When the referenced measurement record matches its polarity (1 for rec[k], 0 for !rec[k]), applies exp(-i*alpha*pi/2 * P) for the rewound signed Pauli product P and angle alpha in half-turns. Emitted for non-Clifford conditioned gates (such as CT, CTPP, CR_Z, and CU3) after Clifford angles canonicalize to identity, Pauli feedback, or CONDITIONAL_CLIFFORD. HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
+      "display": [
+        "CR_PAULI"
+      ]
     }
   },
   "plan_actions": {
@@ -129,8 +137,8 @@
     "ROTATE_FRAME": {
       "category": "Rotation",
       "summary": "Rotation about a Pauli product on the coordinates of the runtime Clifford frame.",
-      "detail": "Applies exp(-i*pi*half_turns/2 * P) where P is given on frame coordinates. Each shot maps P through its own frame. The result either acts on the current active coordinates, which traverses the coefficient state, or has X support on a dormant frame coordinate, which adds one active coordinate. The width shown is therefore an upper bound: it grows by one, up to the frame width. When the sign expression evaluates true the rotation direction is reversed.",
-      "operands": "Pauli product, half_turns, sign"
+      "detail": "Applies exp(-i*pi*half_turns/2 * P) where P is given on frame coordinates, on shots where any optional condition holds. Each selected shot maps P through its own frame. The result either acts on the current active coordinates, which traverses the coefficient state, or has X support on a dormant frame coordinate, which adds one active coordinate. The width shown is therefore an upper bound: it grows by one, up to the frame width. When the sign expression evaluates true the rotation direction is reversed.",
+      "operands": "Pauli product, half_turns, sign[, condition]"
     },
     "MEASURE_ACTIVE": {
       "category": "Measurement",
