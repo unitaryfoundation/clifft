@@ -70,8 +70,8 @@ class ExecutablePlan {
 
     explicit ExecutablePlan(const SamplingPlan& plan);
 
-    // Builds a plan for the requested outputs with expanded record snapshots. The
-    // plan has no presampled program; dense PreparedBatchNoise builds one.
+    // Builds a plan for the requested outputs, folding cancelling record
+    // snapshots and pruning unused symbol definitions.
     [[nodiscard]] ExecutablePlan compact_outputs(SamplingOutputs outputs = false,
                                                  bool early_postselection = true,
                                                  bool survivor_counts = true) const;
@@ -145,6 +145,9 @@ class ExecutablePlan {
     [[nodiscard]] size_t num_expression_registers() const noexcept {
         return expression_register_constants_.size();
     }
+    [[nodiscard]] size_t num_expression_terms() const noexcept {
+        return expression_dependencies_.num_terms();
+    }
     [[nodiscard]] bool output_parities_read_records() const noexcept {
         return !record_parity_terms_.empty();
     }
@@ -196,7 +199,50 @@ class ExecutablePlan {
     friend class BatchPresampledProgram;
     friend class ExecutablePlanBuilder;
 
+    [[nodiscard]] bool has_symbol_definitions() const noexcept;
     [[nodiscard]] std::vector<AffineBool> affine_registers() const;
+
+    // Expands affine expressions over ordered ExecuteSymbolDefinition nodes in
+    // reverse topological order so duplicate derived symbols cancel before
+    // walking their histories. Optional term and visit bounds let callers keep
+    // non-cancelling chains factored.
+    class DerivedSymbolExpander {
+      public:
+        DerivedSymbolExpander(uint32_t num_symbols, std::span<const AffineBool> expressions);
+
+        void record_definition(uint32_t symbol, uint32_t register_id);
+
+        [[nodiscard]] bool is_derived(uint32_t symbol) const noexcept {
+            return def_order_[symbol] != kNotDerived;
+        }
+
+        [[nodiscard]] size_t num_definitions() const noexcept { return defs_.size(); }
+        [[nodiscard]] uint32_t definition_symbol(size_t index) const noexcept {
+            return defs_[index].symbol;
+        }
+        [[nodiscard]] uint32_t definition_register(size_t index) const noexcept {
+            return defs_[index].register_id;
+        }
+
+        [[nodiscard]] std::optional<AffineBool> expand(
+            std::span<const AffineBool* const> seeds, bool initial_constant = false,
+            std::optional<size_t> max_terms = std::nullopt,
+            std::optional<size_t> search_budget = std::nullopt);
+
+      private:
+        static constexpr uint32_t kNotDerived = std::numeric_limits<uint32_t>::max();
+
+        struct Definition {
+            uint32_t symbol = 0;
+            uint32_t register_id = 0;
+        };
+
+        std::span<const AffineBool> expressions_;
+        std::vector<uint32_t> def_order_;
+        std::vector<Definition> defs_;
+        std::vector<uint32_t> heap_;
+        std::vector<SymbolId> base_terms_;
+    };
     // Flags the expression registers that determine a later rotation or
     // promotion sign, including the registers of symbol definitions those
     // signs depend on. With frame_signs, the conditions of conditional
@@ -234,6 +280,7 @@ class ExecutablePlan {
     // Construction transposes expression terms into one contiguous range per symbol.
     class ExpressionDependencies {
       public:
+        [[nodiscard]] size_t num_terms() const noexcept { return targets_.size(); }
         [[nodiscard]] std::span<const uint32_t> dependent_registers(
             uint32_t symbol) const noexcept {
             assert(static_cast<size_t>(symbol) + 1 < offsets_.size() &&
