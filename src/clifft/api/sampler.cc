@@ -154,7 +154,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         throw std::invalid_argument(
             "sampling requires a fixed plan with bound noise distributions");
     }
-    batch_detail::validate_batch_tuning_options(options.batch_size, options.tuning_budget_seconds);
+    batch_detail::validate_tuning_budget(options.tuning_budget_seconds);
     if (options.batch_size == 0 || options.max_worker_state_bytes == 0) {
         throw std::invalid_argument("batch_size and max_worker_state_bytes must be positive");
     }
@@ -280,10 +280,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         }
     };
     // Calibration times ordinary packed candidates here, next to any shared
-    // ones. A frame plan or an intra-shot layout leaves ordinary execution a
-    // single scalar candidate, which the plan sampler reports.
+    // ones. A frame plan, an intra-shot layout, or a requested scalar batch
+    // leaves ordinary execution a single scalar candidate, which the plan
+    // sampler reports.
     const bool calibrate_ordinary = kPackedBatchExecutionAvailable && options.sharing != true &&
-                                    !frame && layout.intra_shot_workers == 1 && calibrating;
+                                    options.batch_size != 1 && !frame &&
+                                    layout.intra_shot_workers == 1 && calibrating;
     if (safe < 2 && !calibrate_ordinary) {
         return run_ordinary(options.batch_size, options.tuning_budget_seconds,
                             options.thread_layout);
@@ -355,8 +357,18 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                                outputs.stride(plan.num_observables())
                                          : 0) +
                     (outputs.expectations() ? uint64_t{plan.num_exp_vals()} * sizeof(double) : 0);
-                candidates =
-                    shared_tuning_candidates(safe, shots, workers, row_bytes, policy.lane_capacity);
+                // A requested capacity is the only shared candidate. Without
+                // sharing=True, calibration offers it only where every lane
+                // can hold its own state.
+                if (!options.batch_size) {
+                    candidates = shared_tuning_candidates(safe, shots, workers, row_bytes,
+                                                          policy.lane_capacity);
+                } else if (options.sharing == true || policy.lane_capacity <= safe) {
+                    candidates =
+                        shared_tuning_candidates(std::max(safe, policy.lane_capacity), shots,
+                                                 workers, row_bytes, policy.lane_capacity);
+                    candidates.resize(std::min<size_t>(candidates.size(), 1));
+                }
                 for (auto& candidate : candidates) {
                     candidate.policy.noise_mode = policy.noise_mode;
                     candidate.policy.group_by_noise = policy.group_by_noise;
@@ -366,7 +378,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             // Ordinary candidates of the capacity sweep under one noise preparation.
             const auto ordinary_plan = [&](BatchNoiseMode noise_mode) {
                 return batch_detail::ordinary_tuning_plan(ordinary->plan(), shots, workers, outputs,
-                                                          survivors, &ordinary->noise(noise_mode));
+                                                          survivors, &ordinary->noise(noise_mode),
+                                                          options.batch_size);
             };
             if (calibrate_ordinary) {
                 ordinary = &program.sampling_preparation(
@@ -395,9 +408,15 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             // and one more of the baseline if another candidate leads by then.
             size_t later =
                 (tune_grouping ? 1 : 0) + (tune_noise ? kTunedNoiseModes.size() - 1 : 0) + 1;
+            // One capacity leaves nothing to compare, unless the caller fixed
+            // it and its grouping or noise preparation can still vary.
+            const bool fixed_capacity_varies =
+                options.batch_size && !candidates.empty() &&
+                ((tune_grouping && candidates.front().policy.sharing) ||
+                 (tune_noise && candidates.front().policy.lane_capacity > 1));
             if (candidates.empty()) {
                 tuning = untimed("output_budget");
-            } else if (candidates.size() == 1) {
+            } else if (candidates.size() == 1 && !fixed_capacity_varies) {
                 tuning = untimed("single_candidate");
             } else {
                 batch_detail::BatchTuningSweep sweep(
@@ -469,6 +488,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 }
                 if (tune_noise && leader.policy.lane_capacity > 1) {
                     const auto start = leader.policy;
+                    // A requested batch size starts from a preparation outside
+                    // the tuned ones, which leaves one more to try.
+                    later = 1 + static_cast<size_t>(std::ranges::count_if(
+                                    kTunedNoiseModes, [&](BatchNoiseMode noise_mode) {
+                                        return noise_mode != start.noise_mode;
+                                    }));
                     for (const BatchNoiseMode noise_mode : kTunedNoiseModes) {
                         if (noise_mode == start.noise_mode) {
                             continue;
@@ -496,6 +521,11 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 }
                 lead(candidates.front(), sweep.confirm_baseline(candidates.front(), make_probe));
                 tuning = sweep.finish();
+                // No alternative of a fixed capacity fit its storage limits.
+                if (candidates.size() == 1 && tuning->trials.size() == 1 &&
+                    tuning->stop_reason == "insufficient_measurements") {
+                    tuning->stop_reason = "single_candidate";
+                }
                 policy = BatchExecutionPolicy{.lane_capacity = tuning->batch_size,
                                               .worker_count = tuning->shot_workers,
                                               .sharing = tuning->sharing,

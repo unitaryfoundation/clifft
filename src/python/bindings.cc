@@ -61,7 +61,7 @@ using BatchOption = ThreadOption;
 using RecordOption = std::variant<bool, std::string>;
 using BoolOrAutoOption = RecordOption;
 using NoisePreparationOption = std::variant<clifft::sampling::BatchNoiseMode, std::string>;
-using ExecutionOption = std::optional<clifft::sampling::SamplingExecution>;
+using ExecutionOption = std::variant<std::string, clifft::sampling::SamplingExecution>;
 
 clifft::sampling::SamplingOutputs parse_record_option(const RecordOption& option,
                                                       bool bit_packed = false) {
@@ -171,6 +171,15 @@ ParsedBatchOption parse_batch_option(const BatchOption& option, std::optional<do
         std::nullopt};
 }
 
+// The standard samplers calibrate through execution='tune'.
+std::optional<uint32_t> parse_batch_size(const BatchOption& option) {
+    if (const auto* name = std::get_if<std::string>(&option); name != nullptr && *name == "tune") {
+        throw std::invalid_argument(
+            "batch_size='tune' is no longer accepted; pass execution='tune' instead");
+    }
+    return parse_positive_uint32_option(option, "batch_size", "a positive integer or 'auto'");
+}
+
 void warn_if_batch_tuning_inconclusive(
     const std::optional<clifft::sampling::BatchTuningReport>& report) {
     if (report.has_value() && report->stop_reason == "output_budget") {
@@ -185,7 +194,7 @@ void warn_if_batch_tuning_inconclusive(
         (report->stop_reason == "budget_exhausted" ||
          report->stop_reason == "insufficient_measurements")) {
         if (PyErr_WarnEx(PyExc_RuntimeWarning,
-                         "Insufficient timing data to compare batch sizes; using auto. "
+                         "Insufficient timing data to compare configurations; using auto. "
                          "Increase tuning_budget_seconds to allow more calibration.",
                          1) < 0) {
             throw nb::python_error();
@@ -234,29 +243,30 @@ clifft::SamplingOptions parse_sampling_options(
     if (max_worker_state_bytes <= 0) {
         throw std::invalid_argument("max_worker_state_bytes must be positive");
     }
-    if (execution) {
+    const auto batch_size = parse_batch_size(batch_option);
+    if (const auto* recorded = std::get_if<clifft::sampling::SamplingExecution>(&execution)) {
         // A recorded execution carries every setting below, so naming one of
         // them as well would leave two answers.
         const auto is_auto = [](const auto& option) {
             const auto* name = std::get_if<std::string>(&option);
             return name != nullptr && *name == "auto";
         };
-        auto options = clifft::replay_options(*execution);
+        auto options = clifft::replay_options(*recorded);
         const auto state_bytes = static_cast<uint64_t>(max_worker_state_bytes);
         const bool default_state_bytes =
             state_bytes == clifft::sampling::kDefaultSharedWorkerStateBudget;
-        if (thread_layout_option || tuning_budget_seconds || !is_auto(batch_option) ||
+        if (thread_layout_option || tuning_budget_seconds || batch_size ||
             !is_auto(sharing_option) || !is_auto(group_by_noise_option) ||
             !is_auto(noise_preparation_option) ||
-            (execution->max_worker_state_bytes && !default_state_bytes &&
-             state_bytes != *execution->max_worker_state_bytes)) {
+            (recorded->max_worker_state_bytes && !default_state_bytes &&
+             state_bytes != *recorded->max_worker_state_bytes)) {
             throw std::invalid_argument(
-                "execution replaces thread_layout, batch_size, tuning_budget_seconds, sharing, "
-                "group_by_noise, noise_preparation, and max_worker_state_bytes; leave them at "
-                "their defaults");
+                "a recorded execution replaces thread_layout, batch_size, tuning_budget_seconds, "
+                "sharing, group_by_noise, noise_preparation, and max_worker_state_bytes; leave "
+                "them at their defaults");
         }
         // An execution that kept no shared states records no bound for them.
-        if (!execution->max_worker_state_bytes) {
+        if (!recorded->max_worker_state_bytes) {
             options.max_worker_state_bytes = state_bytes;
         }
         options.threads = threads;
@@ -268,10 +278,20 @@ clifft::SamplingOptions parse_sampling_options(
         options.thread_layout = parse_thread_layout(workers, intra_shot_min_active_width);
         return options;
     }
+    const auto& mode = std::get<std::string>(execution);
+    if (mode != "auto" && mode != "tune") {
+        throw std::invalid_argument("execution must be 'auto', 'tune', or a SamplingExecution");
+    }
+    if (mode == "auto" && tuning_budget_seconds) {
+        throw std::invalid_argument("tuning_budget_seconds requires execution='tune'");
+    }
+    std::optional<double> tuning_budget;
+    if (mode == "tune") {
+        tuning_budget =
+            tuning_budget_seconds.value_or(clifft::sampling::kDefaultBatchTuningBudgetSeconds);
+    }
     const auto thread_layout =
         parse_thread_layout(thread_layout_option, intra_shot_min_active_width);
-    const auto [batch_size, tuning_budget] =
-        parse_batch_option(batch_option, tuning_budget_seconds);
     const auto sharing = parse_bool_or_auto_option(sharing_option, "sharing");
     const auto group_by_noise = parse_bool_or_auto_option(group_by_noise_option, "group_by_noise");
     std::optional<clifft::sampling::BatchNoiseMode> noise_preparation;
@@ -1984,12 +2004,12 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("group_by_noise") = BoolOrAutoOption{std::string{"auto"}},
         nb::arg("noise_preparation").noconvert() = NoisePreparationOption{std::string{"auto"}},
         nb::arg("max_worker_state_bytes") = clifft::sampling::kDefaultSharedWorkerStateBudget,
-        nb::arg("execution") = nb::none(),
+        nb::arg("execution") = "auto",
         nb::sig("def sample(program: Program, shots: int, seed: int | None = None, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
                 "intra_shot_min_active_width: int | None = None, "
-                "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+                "batch_size: int | typing.Literal['auto'] = 'auto', *, "
                 "tuning_budget_seconds: float | None = None, "
                 "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
                 "bit_packed: bool = False, "
@@ -1997,7 +2017,8 @@ NB_MODULE(_clifft_core, m) {
                 "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
                 "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
                 "max_worker_state_bytes: int = 67108864, "
-                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
+                "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+                "clifft.SampleResult"),
         "Run a compiled program and return a SampleResult.\n\n"
         "Use program.sampling_plan(keep_records=keep_records) to inspect the selected "
         "compiled sampling variant and its active width. Output preparation can remove "
@@ -2028,12 +2049,13 @@ NB_MODULE(_clifft_core, m) {
         "state pool (requiring room for at least two states on nonzero-width plans);\n"
         "exceeding it during a split raises RuntimeError. Effective settings are\n"
         "recorded on result.execution.\n\n"
-        "batch_size='tune' times candidate capacities, and each of sharing, "
-        "group_by_noise, and noise_preparation left on 'auto', before running all "
-        "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
-        "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
-        "returned rows and counts. The selected configuration and timings are in "
-        "result.batch_tuning. Timing-based selection need not replay for a fixed seed.\n\n"
+        "execution='tune' times candidate configurations before running all requested "
+        "shots with the fastest. It varies each of batch_size, sharing, group_by_noise, "
+        "and noise_preparation left on 'auto' and keeps the values the call sets. "
+        "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
+        "Trials are extra work and are excluded from returned rows and counts. The selected "
+        "configuration and timings are in result.batch_tuning. Timing-based selection need "
+        "not replay for a fixed seed.\n\n"
         "execution=result.execution runs with the CPU settings an earlier result recorded: "
         "its batch size, sharing, grouping, noise preparation, worker layout, and state "
         "bound. It repeats a calibrated call without calibrating again, and with the same "
@@ -2089,16 +2111,17 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("intra_shot_min_active_width") = nb::none(),
         nb::arg("batch_size") = BatchOption{std::string{"auto"}}, nb::kw_only(),
         nb::arg("tuning_budget_seconds") = nb::none(), nb::arg("keep_records") = RecordOption{true},
-        nb::arg("bit_packed") = false, nb::arg("execution") = nb::none(),
+        nb::arg("bit_packed") = false, nb::arg("execution") = "auto",
         nb::sig("def sample_k(program: Program, shots: int, k: int, seed: int | None = None, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
                 "intra_shot_min_active_width: int | None = None, "
-                "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+                "batch_size: int | typing.Literal['auto'] = 'auto', *, "
                 "tuning_budget_seconds: float | None = None, "
                 "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
                 "bit_packed: bool = False, "
-                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
+                "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+                "clifft.SampleResult"),
         "Sample with exactly k forced faults per shot (importance sampling).\n\n"
         "Sites are drawn from the exact conditional Poisson-Binomial\n"
         "distribution. Results are conditioned on K=k and must be combined\n"
@@ -2119,7 +2142,8 @@ NB_MODULE(_clifft_core, m) {
         "uses the conservative plan policy; 1 forces scalar execution,\n"
         "and a positive integer requests a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
-        "batch_size='tune' calibrates before running all requested shots. "
+        "execution='tune' times candidate batch sizes before running all requested shots "
+        "with the fastest; a batch_size the call sets leaves nothing to time. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
@@ -2170,16 +2194,16 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("thread_layout") = nb::none(), nb::arg("intra_shot_min_active_width") = nb::none(),
         nb::arg("batch_size") = BatchOption{std::string{"auto"}}, nb::kw_only(),
         nb::arg("tuning_budget_seconds") = nb::none(), nb::arg("bit_packed") = false,
-        nb::arg("execution") = nb::none(),
+        nb::arg("execution") = "auto",
         nb::sig("def sample_k_survivors(program: Program, shots: int, k: int, "
                 "seed: int | None = None, keep_records: bool | typing.Literal['all', 'syndromes', "
                 "'measurements'] = False, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
                 "intra_shot_min_active_width: int | None = None, "
-                "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+                "batch_size: int | typing.Literal['auto'] = 'auto', *, "
                 "tuning_budget_seconds: float | None = None, bit_packed: bool = False, "
-                "execution: SamplingExecution | None = None) -> "
+                "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
                 "clifft.SampleResult"),
         "Sample survivors with exactly k forced faults per shot.\n\n"
         "Results are conditioned on K=k. To estimate the overall logical\n"
@@ -2196,7 +2220,8 @@ NB_MODULE(_clifft_core, m) {
         "plan policy; 1 forces scalar execution, and a positive integer requests\n"
         "a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
-        "batch_size='tune' calibrates before running all requested shots. "
+        "execution='tune' times candidate batch sizes before running all requested shots "
+        "with the fastest; a batch_size the call sets leaves nothing to time. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
@@ -2245,19 +2270,20 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("group_by_noise") = BoolOrAutoOption{std::string{"auto"}},
         nb::arg("noise_preparation").noconvert() = NoisePreparationOption{std::string{"auto"}},
         nb::arg("max_worker_state_bytes") = clifft::sampling::kDefaultSharedWorkerStateBudget,
-        nb::arg("execution") = nb::none(),
+        nb::arg("execution") = "auto",
         nb::sig("def sample_survivors(program: Program, shots: int, seed: int | None = None, "
                 "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = False, "
                 "threads: int | typing.Literal['auto'] = 1, "
                 "thread_layout: tuple[int, int] | None = None, "
                 "intra_shot_min_active_width: int | None = None, "
-                "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+                "batch_size: int | typing.Literal['auto'] = 'auto', *, "
                 "tuning_budget_seconds: float | None = None, bit_packed: bool = False, "
                 "sharing: bool | typing.Literal['auto'] = 'auto', "
                 "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
                 "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
                 "max_worker_state_bytes: int = 67108864, "
-                "execution: SamplingExecution | None = None) -> clifft.SampleResult"),
+                "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+                "clifft.SampleResult"),
         "Sample shots and return results only for surviving (non-discarded) shots.\n\n"
         "Use program.sampling_plan(keep_records=keep_records) to inspect the selected "
         "compiled sampling variant and its active width. Output preparation can remove "
@@ -2283,12 +2309,13 @@ NB_MODULE(_clifft_core, m) {
         "shared worker's quantum state pool (requiring room for at least two states on\n"
         "nonzero-width plans); exceeding it during a split raises RuntimeError.\n"
         "Effective settings are recorded on result.execution.\n\n"
-        "batch_size='tune' times candidate capacities, and each of sharing, "
-        "group_by_noise, and noise_preparation left on 'auto', before running all "
-        "requested shots with the fastest. tuning_budget_seconds is a soft calibration "
-        "deadline, defaulting to 0.25 seconds. Trials are extra work and are excluded from "
-        "returned rows and counts. The selected configuration and timings are in "
-        "result.batch_tuning. Timing-based selection need not replay for a fixed seed.\n\n"
+        "execution='tune' times candidate configurations before running all requested "
+        "shots with the fastest. It varies each of batch_size, sharing, group_by_noise, "
+        "and noise_preparation left on 'auto' and keeps the values the call sets. "
+        "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
+        "Trials are extra work and are excluded from returned rows and counts. The selected "
+        "configuration and timings are in result.batch_tuning. Timing-based selection need "
+        "not replay for a fixed seed.\n\n"
         "execution=result.execution runs with the CPU settings an earlier result recorded: "
         "its batch size, sharing, grouping, noise preparation, worker layout, and state "
         "bound. It repeats a calibrated call without calibrating again, and with the same "

@@ -15,16 +15,18 @@
 
 namespace clifft::sampling::batch_detail {
 
+void validate_tuning_budget(std::optional<double> tuning_budget_seconds) {
+    if (tuning_budget_seconds && !is_finite_non_negative(*tuning_budget_seconds)) {
+        throw std::invalid_argument("tuning_budget_seconds must be finite and non-negative");
+    }
+}
+
 void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
                                    std::optional<double> tuning_budget_seconds) {
-    if (tuning_budget_seconds) {
-        if (batch_size) {
-            throw std::invalid_argument("batch tuning requires automatic batch_size selection");
-        }
-        if (!is_finite_non_negative(*tuning_budget_seconds)) {
-            throw std::invalid_argument("tuning_budget_seconds must be finite and non-negative");
-        }
+    if (tuning_budget_seconds && batch_size) {
+        throw std::invalid_argument("batch tuning requires automatic batch_size selection");
     }
+    validate_tuning_budget(tuning_budget_seconds);
 }
 
 std::vector<BatchTuningCandidate> batch_tuning_candidates(

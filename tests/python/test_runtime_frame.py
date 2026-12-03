@@ -250,7 +250,7 @@ def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
 def test_calibration_tunes_the_shared_capacity_of_a_frame_plan() -> None:
     _, frame = _programs(SIGNED_PAIR, postselection_mask=[1])
     result = clifft.sample_survivors(
-        frame, 4096, seed=5, batch_size="tune", tuning_budget_seconds=0.05
+        frame, 4096, seed=5, execution="tune", tuning_budget_seconds=0.05
     )
     report = result.batch_tuning
     assert report.sharing is True
@@ -284,7 +284,7 @@ def test_calibration_drops_noise_groups_that_keep_frame_shots_apart() -> None:
     # so the trial is slow and loses instead of failing.
     for budget in (0.2, 0.8, 3.2):
         tuned = clifft.sample(
-            frame, shots, seed=4, sharing=True, batch_size="tune", tuning_budget_seconds=budget
+            frame, shots, seed=4, sharing=True, execution="tune", tuning_budget_seconds=budget
         )
         if tuned.batch_tuning.stop_reason == "completed":
             break
@@ -552,7 +552,7 @@ def test_runtime_frame_keeps_normalized_syndromes() -> None:
         {"group_by_noise": True},
         {"batch_size": 96},
         *({"noise_preparation": mode} for mode in clifft.NoisePreparation),
-        {"batch_size": "tune", "tuning_budget_seconds": 0.05},
+        {"execution": "tune", "tuning_budget_seconds": 0.05},
     ],
     ids=[
         "default",

@@ -594,7 +594,7 @@ def test_full_noisy_msc_joint_statistics_and_acceptance(distance, postselection)
         shots,
         seed=81,
         keep_records=True,
-        batch_size="tune",
+        execution="tune",
         tuning_budget_seconds=0,
         sharing=False,
     )

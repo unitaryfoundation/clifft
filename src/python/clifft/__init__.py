@@ -92,7 +92,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: Literal[False] = False,
     bit_packed: Literal[False] = False,
@@ -101,7 +101,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> npt.NDArray[np.bool_]: ...
 
 
@@ -113,7 +113,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: Literal[True],
     bit_packed: Literal[False] = False,
@@ -122,7 +122,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]: ...
 
 
@@ -134,7 +134,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: Literal[False] = False,
     bit_packed: Literal[True],
@@ -143,7 +143,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> npt.NDArray[np.uint8]: ...
 
 
@@ -155,7 +155,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: Literal[True],
     bit_packed: Literal[True],
@@ -164,7 +164,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> tuple[npt.NDArray[np.uint8], npt.NDArray[np.uint8]]: ...
 
 
@@ -176,7 +176,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: bool = False,
     bit_packed: bool = False,
@@ -185,7 +185,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> (
     npt.NDArray[np.bool_]
     | npt.NDArray[np.uint8]
@@ -201,7 +201,7 @@ def sample_detectors(
     threads: int | Literal["auto"] = 1,
     thread_layout: tuple[int, int] | None = None,
     intra_shot_min_active_width: int | None = None,
-    batch_size: int | Literal["auto", "tune"] = "auto",
+    batch_size: int | Literal["auto"] = "auto",
     *,
     separate_observables: bool = False,
     bit_packed: bool = False,
@@ -210,7 +210,7 @@ def sample_detectors(
     group_by_noise: bool | Literal["auto"] = "auto",
     noise_preparation: NoisePreparation | Literal["auto"] = "auto",
     max_worker_state_bytes: int = 67108864,
-    execution: SamplingExecution | None = None,
+    execution: SamplingExecution | Literal["auto", "tune"] = "auto",
 ) -> (
     npt.NDArray[np.bool_]
     | npt.NDArray[np.uint8]

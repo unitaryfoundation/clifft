@@ -16,7 +16,7 @@ _SAMPLING_SIGNATURES = {
         "threads: int | typing.Literal['auto'] = 1, "
         "thread_layout: tuple[int, int] | None = None, "
         "intra_shot_min_active_width: int | None = None, "
-        "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+        "batch_size: int | typing.Literal['auto'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
         "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
         "bit_packed: bool = False, "
@@ -24,18 +24,20 @@ _SAMPLING_SIGNATURES = {
         "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
         "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
         "max_worker_state_bytes: int = 67108864, "
-        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
+        "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+        "clifft.SampleResult"
     ),
     "sample_k": (
         "def sample_k(program: Program, shots: int, k: int, seed: int | None = None, "
         "threads: int | typing.Literal['auto'] = 1, "
         "thread_layout: tuple[int, int] | None = None, "
         "intra_shot_min_active_width: int | None = None, "
-        "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+        "batch_size: int | typing.Literal['auto'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
         "keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = True, "
         "bit_packed: bool = False, "
-        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
+        "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+        "clifft.SampleResult"
     ),
     "sample_k_survivors": (
         "def sample_k_survivors(program: Program, shots: int, k: int, seed: int | None = None, "
@@ -43,10 +45,11 @@ _SAMPLING_SIGNATURES = {
         "threads: int | typing.Literal['auto'] = 1, "
         "thread_layout: tuple[int, int] | None = None, "
         "intra_shot_min_active_width: int | None = None, "
-        "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+        "batch_size: int | typing.Literal['auto'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
         "bit_packed: bool = False, "
-        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
+        "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+        "clifft.SampleResult"
     ),
     "sample_survivors": (
         "def sample_survivors(program: Program, shots: int, seed: int | None = None, "
@@ -54,14 +57,15 @@ _SAMPLING_SIGNATURES = {
         "threads: int | typing.Literal['auto'] = 1, "
         "thread_layout: tuple[int, int] | None = None, "
         "intra_shot_min_active_width: int | None = None, "
-        "batch_size: int | typing.Literal['auto', 'tune'] = 'auto', *, "
+        "batch_size: int | typing.Literal['auto'] = 'auto', *, "
         "tuning_budget_seconds: float | None = None, "
         "bit_packed: bool = False, "
         "sharing: bool | typing.Literal['auto'] = 'auto', "
         "group_by_noise: bool | typing.Literal['auto'] = 'auto', "
         "noise_preparation: NoisePreparation | typing.Literal['auto'] = 'auto', "
         "max_worker_state_bytes: int = 67108864, "
-        "execution: SamplingExecution | None = None) -> clifft.SampleResult"
+        "execution: SamplingExecution | typing.Literal['auto', 'tune'] = 'auto') -> "
+        "clifft.SampleResult"
     ),
 }
 

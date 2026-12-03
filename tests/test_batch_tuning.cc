@@ -660,7 +660,12 @@ TEST_CASE("Batch tuning validates budgets even for empty sampling calls") {
         REQUIRE_THROWS_AS(sample(plan, 0, 42, 1, std::nullopt, std::nullopt, budget),
                           std::invalid_argument);
     }
-    REQUIRE_THROWS_AS(sample(plan, 0, 42, 1, std::nullopt, 64, 0.1), std::invalid_argument);
+    // A requested batch size leaves the plan sampler nothing to calibrate.
+    const auto fixed = sample(plan, 65, 42, 1, std::nullopt, 64, 0.1);
+    REQUIRE(fixed.batch_tuning->stop_reason == "single_candidate");
+    REQUIRE(fixed.batch_tuning->trials.empty());
+    REQUIRE(fixed.batch_tuning->batch_size == 64);
+    REQUIRE(fixed.measurements == sample(plan, 65, 42, 1, std::nullopt, 64).measurements);
     const auto empty = sample(plan, 0, 42, 1, std::nullopt, std::nullopt, 0.1);
     REQUIRE(empty.measurements.empty());
     REQUIRE(empty.batch_tuning->stop_reason == "zero_shots");

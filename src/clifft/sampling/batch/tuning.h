@@ -28,10 +28,12 @@ struct OrdinaryTuningPlan {
     std::vector<BatchTuningCandidate> candidates;
 };
 
-[[nodiscard]] OrdinaryTuningPlan ordinary_tuning_plan(const ExecutablePlan& plan, uint32_t shots,
-                                                      uint32_t shot_workers,
-                                                      SamplingOutputs outputs, bool survivors,
-                                                      const PreparedBatchNoise* noise);
+// The ordinary baseline and its capacity candidates. A requested batch size
+// is the baseline and the only candidate.
+[[nodiscard]] OrdinaryTuningPlan ordinary_tuning_plan(
+    const ExecutablePlan& plan, uint32_t shots, uint32_t shot_workers, SamplingOutputs outputs,
+    bool survivors, const PreparedBatchNoise* noise,
+    std::optional<uint32_t> batch_size = std::nullopt);
 
 [[nodiscard]] BatchTuningProbe make_ordinary_tuning_probe(const ExecutablePlan& plan,
                                                           BatchExecutionPolicy policy,
@@ -45,6 +47,10 @@ struct OrdinaryTuningPlan {
         std::min<uint64_t>(shots, kProbeOutputBudget / std::max<uint64_t>(1, row_bytes)));
 }
 
+void validate_tuning_budget(std::optional<double> tuning_budget_seconds);
+
+// For samplers whose batch size is the only calibrated setting, so a requested
+// one leaves nothing to calibrate.
 void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
                                    std::optional<double> tuning_budget_seconds);
 
