@@ -845,6 +845,7 @@ FixedNonComputationalResult FixedNonComputationalProgram::sample(
         tuning->batch_size = policy.lane_capacity;
         tuning->baseline_batch_size = policy.lane_capacity;
         tuning->shot_workers = policy.worker_count;
+        tuning->noise_preparation = policy.noise_mode;
         if (shots == 0) {
             tuning->stop_reason = "zero_shots";
         } else if (*tuning_budget_seconds == 0) {

@@ -478,7 +478,7 @@ Result sample_configured(const ExecutablePlan& plan, uint32_t shots, std::option
                          SamplingOutputs outputs, const PreparedBatchNoise* noise,
                          MakeScalar&& make_scalar, MakePacked&& make_packed, RunShot&& run_shot,
                          RunBatch&& run_batch) {
-    batch_detail::validate_batch_tuning_options(batch_size, tuning_budget_seconds);
+    batch_detail::validate_tuning_budget(tuning_budget_seconds);
     BatchExecutionPolicy policy = resolve_batch_execution_policy(
         plan, shots, layout.shot_workers, layout.intra_shot_workers, output_mode, batch_size,
         sampling_mode, additional_worker_bytes, 0, noise);
@@ -496,14 +496,20 @@ Result sample_configured(const ExecutablePlan& plan, uint32_t shots, std::option
         tuning->baseline_batch_size = policy.lane_capacity;
         tuning->shot_workers = policy.worker_count;
         tuning->intra_shot_workers = layout.intra_shot_workers;
+        tuning->noise_preparation = policy.noise_mode;
         if (shots == 0) {
             tuning->stop_reason = "zero_shots";
         } else if (*tuning_budget_seconds == 0) {
             tuning->stop_reason = "zero_budget";
         } else {
-            const auto candidates = batch_detail::batch_tuning_candidates(
-                plan, shots, layout.shot_workers, layout.intra_shot_workers, output_mode,
-                sampling_mode, additional_worker_bytes, policy, 0, 0, noise);
+            // The batch size is all this sampler calibrates, so a requested
+            // one leaves a single candidate.
+            const auto candidates =
+                batch_size
+                    ? std::vector<batch_detail::BatchTuningCandidate>{}
+                    : batch_detail::batch_tuning_candidates(
+                          plan, shots, layout.shot_workers, layout.intra_shot_workers, output_mode,
+                          sampling_mode, additional_worker_bytes, policy, 0, 0, noise);
             if (candidates.size() < 2) {
                 tuning->stop_reason = "single_candidate";
             } else {
@@ -542,19 +548,23 @@ Result sample_configured(const ExecutablePlan& plan, uint32_t shots, std::option
 
 batch_detail::OrdinaryTuningPlan batch_detail::ordinary_tuning_plan(
     const ExecutablePlan& plan, uint32_t shots, uint32_t shot_workers, SamplingOutputs outputs,
-    bool survivors, const PreparedBatchNoise* noise) {
+    bool survivors, const PreparedBatchNoise* noise, std::optional<uint32_t> batch_size) {
     const BatchOutputMode output_mode =
         survivors && !outputs.rows() ? BatchOutputMode::AggregateSurvivors : BatchOutputMode::Rows;
     const uint64_t additional_worker_bytes = survivors ? survivor_worker_bytes(plan) : 0;
     BatchExecutionPolicy baseline = resolve_batch_execution_policy(
-        plan, shots, shot_workers, 1, output_mode, std::nullopt, BatchSamplingMode::Ordinary,
+        plan, shots, shot_workers, 1, output_mode, batch_size, BatchSamplingMode::Ordinary,
         additional_worker_bytes, 0, noise);
     if (baseline.lane_capacity == 1) {
         baseline.worker_count = shot_workers;
     }
+    // The baseline comes first, followed by the capacity ladder.
     auto candidates = batch_tuning_candidates(plan, shots, shot_workers, 1, output_mode,
                                               BatchSamplingMode::Ordinary, additional_worker_bytes,
                                               baseline, 0, 0, noise);
+    if (batch_size && !candidates.empty()) {
+        candidates.resize(1);
+    }
     return {.baseline = baseline, .candidates = std::move(candidates)};
 }
 

@@ -543,8 +543,9 @@ timings. Trial shots are discarded and use a separate random stream, so they
 never enter your returned results. Because live timings can pick a different
 batch size on another run, pass the numeric `batch_size` explicitly when you
 need exact seeded replay. See
-[Budgeted batch calibration](cpu-execution.md#budgeted-batch-calibration) for
-more on how batch tuning works across Clifft.
+[Budgeted calibration](cpu-execution.md#budgeted-calibration) for more on how
+calibration works across Clifft; the standard samplers request it with
+`execution="tune"`.
 
 ### Inspecting execution
 

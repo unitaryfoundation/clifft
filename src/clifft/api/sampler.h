@@ -22,6 +22,11 @@ struct SamplingOptions {
     uint64_t max_worker_state_bytes = sampling::kDefaultSharedWorkerStateBudget;
 };
 
+// Options that run a call with the CPU settings an earlier result recorded,
+// such as a calibrated one. A seeded call then repeats that result's rows when
+// the program, shots, seed, and outputs are the same.
+[[nodiscard]] SamplingOptions replay_options(const sampling::SamplingExecution& execution);
+
 // Automatic admission uses only the compiled plan and resolved call settings.
 [[nodiscard]] bool should_share_sampling(const sampling::ExecutablePlan& plan, uint32_t shots,
                                          sampling::SamplingOutputs outputs,

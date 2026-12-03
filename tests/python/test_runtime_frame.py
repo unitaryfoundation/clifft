@@ -250,15 +250,50 @@ def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
 def test_calibration_tunes_the_shared_capacity_of_a_frame_plan() -> None:
     _, frame = _programs(SIGNED_PAIR, postselection_mask=[1])
     result = clifft.sample_survivors(
-        frame, 4096, seed=5, batch_size="tune", tuning_budget_seconds=0.05
+        frame, 4096, seed=5, execution="tune", tuning_budget_seconds=0.05
     )
     report = result.batch_tuning
     assert report.sharing is True
     assert result.execution.executor == "shared"
-    repeated = clifft.sample_survivors(
-        frame, 4096, seed=5, sharing=True, batch_size=report.batch_size
-    )
+    repeated = clifft.sample_survivors(frame, 4096, seed=5, execution=result.execution)
     assert result.passed_shots == repeated.passed_shots
+
+
+def test_calibration_drops_noise_groups_that_keep_frame_shots_apart() -> None:
+    # Noise decides the sign of a plain rotation in every round, and a sharing
+    # key keeps groups apart across frame retirements, so after 32 rounds
+    # nearly every shot holds its own state.
+    one_round = (
+        "H 0 4\nCX 0 1\nX_ERROR(0.3) 0\nT 0 4\nT_DAG 1\nCX 0 1\nH 0 4\nMR 0 1 4\n"
+        "H 2\nT 2\nH 2\nX_ERROR(0.3) 2\nT 2\nH 2\nMR 2\n"
+    )
+    _, frame = _programs(one_round * 32)
+    shots = 4096
+    # A grouped batch with more lanes than states runs out of them.
+    with pytest.raises(RuntimeError, match="max_worker_state_bytes"):
+        clifft.sample(
+            frame,
+            shots,
+            seed=3,
+            sharing=True,
+            group_by_noise=True,
+            batch_size=1024,
+            max_worker_state_bytes=64 * 4096,
+        )
+    # Calibration times the grouped batch where every lane can hold a state,
+    # so the trial is slow and loses instead of failing.
+    for budget in (0.2, 0.8, 3.2):
+        tuned = clifft.sample(
+            frame, shots, seed=4, sharing=True, execution="tune", tuning_budget_seconds=budget
+        )
+        if tuned.batch_tuning.stop_reason == "completed":
+            break
+    report = tuned.batch_tuning
+    assert report.stop_reason == "completed"
+    assert sum(trial.group_by_noise for trial in report.trials) == 1
+    assert not tuned.execution.group_by_noise
+    again = clifft.sample(frame, shots, seed=4, execution=tuned.execution)
+    np.testing.assert_array_equal(tuned.measurements, again.measurements)
 
 
 @pytest.mark.parametrize("active_qubits", [0, 1])
@@ -517,7 +552,7 @@ def test_runtime_frame_keeps_normalized_syndromes() -> None:
         {"group_by_noise": True},
         {"batch_size": 96},
         *({"noise_preparation": mode} for mode in clifft.NoisePreparation),
-        {"batch_size": "tune", "tuning_budget_seconds": 0.05},
+        {"execution": "tune", "tuning_budget_seconds": 0.05},
     ],
     ids=[
         "default",
@@ -543,14 +578,13 @@ def test_shared_survivor_sampling_follows_the_ordinary_plan(
     if controls.get("keep_records"):
         assert actual.measurements.shape == (actual.passed_shots, 8 + active_qubits)
         assert not actual.detectors.any()
-    # A seeded call repeats at the capacity it reports.
-    replayed = {
-        name: value
-        for name, value in controls.items()
-        if name not in ("batch_size", "tuning_budget_seconds")
-    }
+    # A seeded call repeats with the settings it reports.
     again = clifft.sample_survivors(
-        frame, shots, seed=52, sharing=True, batch_size=actual.execution.batch_size, **replayed
+        frame,
+        shots,
+        seed=52,
+        keep_records=controls.get("keep_records", False),
+        execution=actual.execution,
     )
     assert again.passed_shots == actual.passed_shots
     assert again.logical_errors == actual.logical_errors

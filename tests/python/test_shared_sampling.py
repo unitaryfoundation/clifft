@@ -473,8 +473,8 @@ def test_execution_summary_is_read_only_and_covers_all_cpu_entrypoints() -> None
         {"noise_preparation": "unknown"},
         {"noise_preparation": "sparse"},
         {"tuning_budget_seconds": 0},
-        {"batch_size": "tune", "tuning_budget_seconds": -1},
-        {"batch_size": "tune", "tuning_budget_seconds": float("nan")},
+        {"execution": "tune", "tuning_budget_seconds": -1},
+        {"execution": "tune", "tuning_budget_seconds": float("nan")},
         {"batch_size": 1, "sharing": True},
         {"batch_size": 1, "group_by_noise": True},
         {"batch_size": 1, "noise_preparation": clifft.NoisePreparation.DENSE},
@@ -659,7 +659,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
         program,
         1301,
         seed=25,
-        batch_size="tune",
+        execution="tune",
         tuning_budget_seconds=0.15,
         threads=2,
         sharing=True,
@@ -673,19 +673,11 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
     assert bounded.execution.batch_size == report.batch_size
     assert bounded.execution.shot_workers == report.shot_workers
 
-    replayed = clifft.sample_survivors(
-        program,
-        1301,
-        seed=25,
-        batch_size=bounded.execution.batch_size,
-        threads=2,
-        sharing=bounded.execution.sharing,
-        max_worker_state_bytes=100 * 4096,
-    )
+    replayed = clifft.sample_survivors(program, 1301, seed=25, execution=bounded.execution)
     assert counts(bounded) == counts(replayed)
 
     zero_shots = clifft.sample_survivors(
-        program, 0, seed=25, batch_size="tune", tuning_budget_seconds=0.15, sharing=True
+        program, 0, seed=25, execution="tune", tuning_budget_seconds=0.15, sharing=True
     )
     assert zero_shots.batch_tuning is not None
     assert zero_shots.batch_tuning.stop_reason == "zero_shots"
@@ -702,7 +694,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
     assert zero_replay.execution == zero_shots.execution
 
     zero_budget = clifft.sample_survivors(
-        program, 1301, seed=25, batch_size="tune", tuning_budget_seconds=0, sharing=True
+        program, 1301, seed=25, execution="tune", tuning_budget_seconds=0, sharing=True
     )
     assert zero_budget.batch_tuning is not None
     assert zero_budget.batch_tuning.stop_reason == "zero_budget"
@@ -712,7 +704,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
 
     with pytest.warns(RuntimeWarning, match="using auto"):
         tiny_budget = clifft.sample_survivors(
-            program, 1301, seed=25, batch_size="tune", tuning_budget_seconds=1e-300, sharing=True
+            program, 1301, seed=25, execution="tune", tuning_budget_seconds=1e-300, sharing=True
         )
     assert tiny_budget.batch_tuning is not None
     assert tiny_budget.batch_tuning.stop_reason == "budget_exhausted"
@@ -721,7 +713,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
         clifft.compile("H 0\nT 0\nH 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]"),
         1_000_000,
         seed=42,
-        batch_size="tune",
+        execution="tune",
         tuning_budget_seconds=0,
         threads=16,
         sharing=True,
@@ -732,7 +724,7 @@ def test_shared_tuning_respects_worker_budget_and_replays_selected_execution() -
     assert high_workers.batch_tuning.stop_reason == "zero_budget"
 
     single = clifft.sample_survivors(
-        program, 1, seed=42, batch_size="tune", tuning_budget_seconds=0.1, sharing=True
+        program, 1, seed=42, execution="tune", tuning_budget_seconds=0.1, sharing=True
     )
     assert single.total_shots == 1
     assert single.batch_tuning.stop_reason == "single_candidate"

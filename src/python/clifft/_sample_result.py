@@ -21,7 +21,7 @@ class SampleResult:
         exp_vals: float64 array of expectation values, shape (shots, num_exp_vals)
         retained_shots: number of retained rows, or zero for count-only sampling
         bit_packed: whether uint8 rows use little-endian b8 packing
-        batch_tuning: calibration report when batch_size="tune", otherwise None
+        batch_tuning: calibration report when execution="tune", otherwise None
         execution: effective CPU execution settings summary, or None on GPU backends
 
     Omitted outputs have zero rows and keep their declared column width. Outputs

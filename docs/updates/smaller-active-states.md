@@ -163,9 +163,9 @@ for the changed defaults and fixed-seed behavior.
 ## Tune batch sizes for longer jobs
 
 A compiled circuit's fastest sampling configuration depends on the machine,
-output mode, and shot count. The default `batch_size="auto"` uses heuristics.
-The new `batch_size="tune"` option measures eligible batch capacities before
-running the requested shots:
+output mode, and shot count. The default settings use heuristics. Calibration,
+requested with `execution="tune"` in current releases, measures eligible
+configurations before running the requested shots:
 
 ```python
 import clifft
@@ -174,7 +174,7 @@ program = clifft.compile("H 0\nT 0\nH 0\nM 0")
 result = clifft.sample(
     program,
     shots=100_000,
-    batch_size="tune",
+    execution="tune",
     tuning_budget_seconds=0.25,
     seed=42,
 )
@@ -183,10 +183,10 @@ chosen_batch_size = result.batch_tuning.batch_size
 ```
 
 Calibration shots are excluded from the result. The budget is a soft limit,
-and tuning adds latency, so it is most useful for longer jobs. Reuse the
-reported numeric batch size on later calls with the same workload and settings
-to avoid recalibrating. See
-[CPU Execution and Tuning](../guide/cpu-execution.md#budgeted-batch-calibration)
+and tuning adds latency, so it is most useful for longer jobs. Pass
+`result.execution` as `execution` on later calls with the same workload to
+avoid recalibrating. See
+[CPU Execution and Tuning](../guide/cpu-execution.md#budgeted-calibration)
 for the report fields and reproducibility details.
 
 ## Release benchmarks
