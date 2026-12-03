@@ -908,6 +908,7 @@ void SamplingPlan::validate() const {
                         invalid_plan("frame rotation angle is not finite");
                     }
                     validate_expression(*this, actual_definitions, typed.sign, action_index);
+                    validate_expression(*this, actual_definitions, typed.condition, action_index);
                 } else if constexpr (std::is_same_v<T, MeasureFramePauli>) {
                     enter_frame(typed.pauli, planned.active_before, action_index);
                     if (planned.active_after != planned.active_before) {

@@ -208,14 +208,15 @@ struct ApplyConditionalClifford {
     AffineBool condition;
 };
 
-// Applies exp(-i * pi * half_turns * P / 2) to a Pauli on frame coordinates.
-// The executor maps P through the frame, then rotates the active state or
-// promotes one dormant frame coordinate.
+// Applies exp(-i * pi * half_turns * P / 2) to a Pauli on frame coordinates on
+// shots where condition is true. The executor maps P through the frame, then
+// rotates the active state or promotes one dormant frame coordinate.
 struct RotateFramePauli {
     FramePauli pauli;
     double half_turns = 0.0;
     // When true for a shot, use -P, equivalently negating half_turns.
     AffineBool sign;
+    AffineBool condition{true};
 };
 
 // Measures a Pauli on frame coordinates. The executor maps it through the

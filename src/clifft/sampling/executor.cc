@@ -912,6 +912,9 @@ void Executor::execute_action(const ExecutablePlan::ExecuteFrameExpectation& act
 
 void Executor::execute_action(const ExecutablePlan::ExecuteFrameRotation& action,
                               std::span<const uint8_t>, ReplayResult&) noexcept {
+    if (action.condition && !evaluate(*action.condition)) {
+        return;
+    }
     const PauliStringView axis = map_frame_pauli(action.pauli);
     const bool sign = evaluate(action.sign) ^ axis.sign();
     const uint32_t width = state_.active_width();

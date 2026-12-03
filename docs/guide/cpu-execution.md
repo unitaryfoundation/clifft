@@ -204,10 +204,13 @@ at any width:
     the thread count, although each shot worker runs its own smaller batch.
 - **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
   with at least 64 requested shots, at any width and with or without
-  postselection. Their shots share frame updates as well as coefficients, and a
-  shared batch keeps pace with the scalar executor—the only other executor that
-  runs a frame—even when every shot ends on a frame of its own. The condition
-  of each conditional Clifford counts as a rotation sign here. When a plan
+  postselection. Their shots share frame updates as well as coefficients. At
+  narrow to moderate active width, a shared batch outpaces or matches the scalar
+  executor—the only other executor that runs a frame—even when every shot ends
+  on a frame of its own; non-postselected plans where random conditions scatter
+  shots across many wide states (`peak_active_width >= 10`) can run slower than
+  scalar (`sharing=False`). The condition of each conditional Clifford or
+  conditioned frame rotation counts as a rotation sign here. When a plan
   without postselection expects more than three sign faults per shot, or more
   than 12 measurements that decide signs by a fair coin, automatic batches hold
   256 shots so the frames walked by a batch fit in cache; postselected plans

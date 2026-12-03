@@ -61,6 +61,7 @@ bool can_increase_active_width(const HirModule& hir) {
     for (const HeisenbergOp& op : hir.ops) {
         const OpType type = op.op_type();
         if (type == OpType::T_GATE || type == OpType::PHASE_ROTATION ||
+            type == OpType::CONDITIONAL_ROTATION ||
             (type == OpType::INSTRUMENT && !detail::instrument_damping_neglected(hir, op))) {
             return true;
         }
@@ -693,7 +694,8 @@ WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
     const uint32_t before = subspace.active_width();
     switch (op.op_type()) {
         case OpType::T_GATE:
-        case OpType::PHASE_ROTATION: {
+        case OpType::PHASE_ROTATION:
+        case OpType::CONDITIONAL_ROTATION: {
             const PauliMaskView axis = hir.mask_view(op);
             if (subspace.apply_rotation(axis, undo)) {
                 return WidthTransition{before, subspace.active_width(),

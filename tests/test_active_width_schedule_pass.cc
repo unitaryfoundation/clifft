@@ -90,6 +90,9 @@ bool ops_equal(const HirModule& a, const HeisenbergOp& op_a, const HirModule& b,
         case OpType::CONDITIONAL_PAULI:
         case OpType::CONDITIONAL_CLIFFORD:
             return op_a.controlling_meas() == op_b.controlling_meas();
+        case OpType::CONDITIONAL_ROTATION:
+            return op_a.controlling_meas() == op_b.controlling_meas() &&
+                   a.conditional_rotation_angle(op_a) == b.conditional_rotation_angle(op_b);
         case OpType::RECORD_PARITY:
             return op_a.meas_record_idx() == op_b.meas_record_idx() &&
                    op_a.parity_target_list_idx() == op_b.parity_target_list_idx();

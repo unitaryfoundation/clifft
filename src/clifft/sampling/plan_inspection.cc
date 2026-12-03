@@ -229,6 +229,10 @@ void write_action_body(std::ostream& out, const SamplingAction& action,
                 out << "ROTATE_FRAME " << format_pauli_product(typed.pauli.x, typed.pauli.z)
                     << " half_turns=" << format_double_roundtrip(typed.half_turns)
                     << " sign=" << format_expression(typed.sign, max_expression_terms);
+                if (typed.condition != AffineBool(true)) {
+                    out << " condition="
+                        << format_expression(typed.condition, max_expression_terms);
+                }
             } else if constexpr (std::is_same_v<T, MeasureFramePauli>) {
                 out << "MEASURE_FRAME " << format_pauli_product(typed.pauli.x, typed.pauli.z)
                     << " branch=s" << index(typed.branch)

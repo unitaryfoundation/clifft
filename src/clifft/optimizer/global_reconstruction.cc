@@ -556,6 +556,7 @@ bool node_is_nonclifford(const AstNode& node) {
         case GateType::LOSS_INTERACTION:
         case GateType::CSPP:
         case GateType::CSPP_DAG:
+        case GateType::CR_PAULI:
         case GateType::MPARITY:
         case GateType::CONTROL_TABLE:
         case GateType::MCONTROL:
@@ -766,6 +767,7 @@ SourceScan scan_source(const Circuit& circuit, const ReconstructionLimits& limit
             case GateType::LOSS_INTERACTION:
             case GateType::CSPP:
             case GateType::CSPP_DAG:
+            case GateType::CR_PAULI:
             case GateType::MPARITY:
             case GateType::CONTROL_TABLE:
             case GateType::MCONTROL:
@@ -1347,6 +1349,7 @@ void dispatch_circuit_slice(const Circuit& circuit, size_t begin, size_t end,
             case GateType::LOSS_INTERACTION:
             case GateType::CSPP:
             case GateType::CSPP_DAG:
+            case GateType::CR_PAULI:
             case GateType::MPARITY:
             case GateType::CONTROL_TABLE:
             case GateType::MCONTROL:

@@ -19,6 +19,7 @@ std::string op_type_to_str(OpType type);
 // caller passes the op's mask via `hir.mask_view(op)`; for non-mask ops
 // (NOISE, READOUT_NOISE, DETECTOR, OBSERVABLE) the caller passes
 // std::nullopt and the mask argument is unused.
-std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> mask);
+std::string format_hir_op(const HeisenbergOp& op, std::optional<PauliMaskView> mask,
+                          const HirModule* hir = nullptr);
 
 }  // namespace clifft

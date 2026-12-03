@@ -77,7 +77,7 @@ inline StateVec apply_pauli_spec(const StateVec& psi, uint32_t num_qubits, const
 // Applies exp(-i * (alpha * pi / 2) * P) |psi> = cos(alpha*pi/2)|psi> - i*sin(alpha*pi/2) P|psi>.
 inline void apply_pauli_rotation(StateVec& psi, uint32_t num_qubits, const PauliSpec& spec,
                                  double alpha) {
-    const double half_theta = alpha * std::numbers::pi * 0.5;
+    const double half_theta = std::remainder(alpha, 4.0) * std::numbers::pi * 0.5;
     const double c = std::cos(half_theta);
     const double s = std::sin(half_theta);
     const StateVec p_psi = apply_pauli_spec(psi, num_qubits, spec);
@@ -427,13 +427,17 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
             // A phase gate under a record control: the first target is the
             // record, the rest the Pauli product.
             case GateType::CSPP:
-            case GateType::CSPP_DAG: {
-                const uint32_t rec_idx = node.targets.at(0).value();
+            case GateType::CSPP_DAG:
+            case GateType::CR_PAULI: {
+                const Target control = node.targets.at(0);
+                const uint32_t rec_idx = control.value();
                 const PauliSpec spec = build_target_pauli_spec(
                     std::vector<Target>(node.targets.begin() + 1, node.targets.end()));
-                const double alpha = node.gate == GateType::CSPP ? 0.5 : -0.5;
+                const double alpha = node.gate == GateType::CR_PAULI ? node.args.at(0)
+                                     : node.gate == GateType::CSPP   ? 0.5
+                                                                     : -0.5;
                 for (TrajectoryBranch& br : active) {
-                    if (br.records[rec_idx] != 0) {
+                    if ((br.records[rec_idx] != 0) != control.is_inverted()) {
                         apply_pauli_rotation(br.psi, circuit.num_qubits, spec, alpha);
                     }
                 }

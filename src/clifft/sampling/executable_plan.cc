@@ -190,6 +190,9 @@ std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) c
                     required[typed.sign.register_id] = 1;
                 } else if constexpr (std::is_same_v<T, ExecuteFrameRotation>) {
                     required[typed.sign.register_id] |= frame_signs;
+                    if (typed.condition) {
+                        required[typed.condition->register_id] |= frame_signs;
+                    }
                 } else if constexpr (std::is_same_v<T, ExecuteFrameClifford>) {
                     required[typed.condition.register_id] |=
                         frame_signs && typed.rotation != CliffordRotation::IDENTITY;

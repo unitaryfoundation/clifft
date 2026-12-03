@@ -272,6 +272,7 @@ inline bool is_expanding(const HirModule& hir, const HeisenbergOp& op,
     switch (op.op_type()) {
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
+        case OpType::CONDITIONAL_ROTATION:
             return !subspace.commutes_with_all(hir.mask_view(op), &anticommuting_row);
         case OpType::INSTRUMENT: {
             if (subspace.commutes_with_all(hir.mask_view(op), &anticommuting_row)) {
@@ -292,7 +293,8 @@ inline WidthTransition apply_non_expanding(const HirModule& hir, const Heisenber
                                            DormantSubspace& subspace,
                                            DormantSubspace::UndoLog* undo = nullptr) {
     assert(subspace.frame_coordinates() == 0);
-    if (op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION) {
+    if (op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
+        op.op_type() == OpType::CONDITIONAL_ROTATION) {
         const uint32_t width = subspace.active_width();
         const bool stabilizer = subspace.contains(hir.mask_view(op));
         return {width, width,

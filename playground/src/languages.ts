@@ -66,7 +66,7 @@ export const hirLanguage: languages.IMonarchLanguage = {
   tokenizer: {
     root: [
       // Op-type keywords at line start
-      [/^(T_DAG|T|S_DAG|S|MEASURE|IF|THEN|NOISE|READOUT_NOISE|DETECTOR|OBSERVABLE|CSPP|RECORD_PARITY|RECORD_TABLE)\b/, "keyword"],
+      [/^(T_DAG|T|S_DAG|S|MEASURE|IF|THEN|NOISE|READOUT_NOISE|DETECTOR|OBSERVABLE|CSPP|CR_PAULI|RECORD_PARITY|RECORD_TABLE)\b/, "keyword"],
       // Pauli terms: +X0, -Z3, +I, -Y12*Z3
       [/[+-]/, "operator"],
       [/[XYZI]\d*/, "type"],
@@ -108,7 +108,7 @@ export const planLanguage: languages.IMonarchLanguage = {
       [/\b[srdov]\d+\b/, "variable"],
       // Attribute keys (key= as one token, matching how they appear in the plan text)
       [
-        /\b(?:half_turns|sign|outcome|value|source|record|records|table|inputs|outputs|detector|observable|exp_val|site|mode|flip|p01|p10|pivot|branch|next_noise_site|symbol_prefix_size|passes)=/,
+        /\b(?:half_turns|sign|condition|rotation|outcome|value|source|record|records|table|inputs|outputs|detector|observable|exp_val|site|mode|flip|p01|p10|pivot|branch|next_noise_site|symbol_prefix_size|passes)=/,
         "attribute",
       ],
       // Truncated affine-expression tail: ...(+10)

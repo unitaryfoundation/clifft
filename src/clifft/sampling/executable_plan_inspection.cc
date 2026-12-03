@@ -279,6 +279,9 @@ std::string ExecutablePlan::inspect_action(size_t action) const {
                     << " cos=" << format_double_roundtrip(typed.rotation.cosine)
                     << " sin=" << format_double_roundtrip(typed.rotation.sine) << " sign=e"
                     << typed.sign.register_id;
+                if (typed.condition) {
+                    out << " condition=e" << typed.condition->register_id;
+                }
             },
             [&](const ExecuteFrameMeasurement& typed) {
                 out << "FRAME_MEASUREMENT "

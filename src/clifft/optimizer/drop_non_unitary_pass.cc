@@ -6,7 +6,7 @@
 
 namespace clifft {
 
-static_assert(static_cast<int>(OpType::NUM_OP_TYPES) == 13,
+static_assert(static_cast<int>(OpType::NUM_OP_TYPES) == 14,
               "Update DropNonUnitaryPass when adding a new HIR OpType");
 
 void DropNonUnitaryPass::run(HirModule& hir) {
@@ -24,6 +24,7 @@ void DropNonUnitaryPass::run(HirModule& hir) {
             case OpType::EXP_VAL:
             case OpType::INSTRUMENT:
             case OpType::CONDITIONAL_CLIFFORD:
+            case OpType::CONDITIONAL_ROTATION:
             case OpType::RECORD_PARITY:
             case OpType::RECORD_TABLE:
                 return true;
@@ -55,6 +56,7 @@ void DropNonUnitaryPass::run(HirModule& hir) {
     hir.parity_targets.clear();
     hir.control_tables.clear();
     hir.table_calls.clear();
+    hir.conditional_rotation_angles.clear();
     hir.postselection.clear();
     hir.noise_channel_masks = PauliMaskArena(hir.num_qubits);
     // Noise positions are irrelevant once all noise has been removed.

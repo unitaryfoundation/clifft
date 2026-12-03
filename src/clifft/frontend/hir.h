@@ -23,6 +23,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -44,8 +45,8 @@ inline MeasRecordIdx& operator++(MeasRecordIdx& idx) {
     return idx;
 }
 
-/// Index of the measurement record that controls a CONDITIONAL_PAULI or a
-/// CONDITIONAL_CLIFFORD
+/// Index of the measurement record that controls a CONDITIONAL_PAULI,
+/// CONDITIONAL_CLIFFORD, or CONDITIONAL_ROTATION
 enum class ControllingMeasIdx : uint32_t {};
 
 /// Index into HirModule::noise_sites side-table
@@ -227,7 +228,8 @@ enum class OpType : uint8_t {
     CONDITIONAL_CLIFFORD,
     RECORD_PARITY,  // Writes the parity of earlier measurement records to a new record
     RECORD_TABLE,   // Looks up an integer entry in a classical table and writes m record bits
-    NUM_OP_TYPES    // Sentinel: must remain last for binding completeness checks
+    CONDITIONAL_ROTATION,  // Classical feedback: apply exp(-i alpha pi/2 P) when control matches
+    NUM_OP_TYPES           // Sentinel: must remain last for binding completeness checks
 };
 
 // A single operation in the Heisenberg IR.
@@ -272,7 +274,7 @@ struct HeisenbergOp {
             flags_ &= ~FLAG_HIDDEN;
     }
 
-    /// A RECORD_PARITY whose value is the complement of its targets' parity.
+    /// Whether a RECORD_PARITY or CONDITIONAL_ROTATION complements its target parity or control.
     [[nodiscard]] bool is_inverted() const { return (flags_ & FLAG_INVERTED) != 0; }
 
     /// The record a MEASURE or a RECORD_PARITY writes.
@@ -284,9 +286,18 @@ struct HeisenbergOp {
     }
 
     [[nodiscard]] ControllingMeasIdx controlling_meas() const {
-        assert((type_ == OpType::CONDITIONAL_PAULI || type_ == OpType::CONDITIONAL_CLIFFORD) &&
+        assert((type_ == OpType::CONDITIONAL_PAULI || type_ == OpType::CONDITIONAL_CLIFFORD ||
+                type_ == OpType::CONDITIONAL_ROTATION) &&
                "controlling_meas called on non-CONDITIONAL op");
-        return static_cast<ControllingMeasIdx>(conditional_.controlling_meas);
+        return static_cast<ControllingMeasIdx>(type_ == OpType::CONDITIONAL_ROTATION
+                                                   ? conditional_rotation_.controlling_meas
+                                                   : conditional_.controlling_meas);
+    }
+
+    [[nodiscard]] uint32_t conditional_rotation_angle_idx() const {
+        assert(type_ == OpType::CONDITIONAL_ROTATION &&
+               "conditional_rotation_angle_idx called on non-CONDITIONAL_ROTATION op");
+        return conditional_rotation_.angle_idx;
     }
 
     [[nodiscard]] uint32_t parity_target_list_idx() const {
@@ -378,6 +389,17 @@ struct HeisenbergOp {
                                                   ControllingMeasIdx controlling_meas) {
         HeisenbergOp op(OpType::CONDITIONAL_CLIFFORD, handle);
         op.conditional_.controlling_meas = static_cast<uint32_t>(controlling_meas);
+        return op;
+    }
+    static HeisenbergOp make_conditional_rotation(PauliMaskHandle handle,
+                                                  ControllingMeasIdx controlling_meas,
+                                                  uint32_t angle_idx, bool inverted) {
+        HeisenbergOp op(OpType::CONDITIONAL_ROTATION, handle);
+        op.conditional_rotation_.controlling_meas = static_cast<uint32_t>(controlling_meas);
+        op.conditional_rotation_.angle_idx = angle_idx;
+        if (inverted) {
+            op.flags_ |= FLAG_INVERTED;
+        }
         return op;
     }
     static HeisenbergOp make_record_parity(MeasRecordIdx meas_idx, uint32_t target_list_idx,
@@ -510,6 +532,10 @@ struct HeisenbergOp {
         uint32_t first_meas_record;
         uint32_t call_idx;
     };
+    struct ConditionalRotationPayload {
+        uint32_t controlling_meas;
+        uint32_t angle_idx;
+    };
 
     union {
         MeasurePayload measure_;
@@ -523,6 +549,7 @@ struct HeisenbergOp {
         InstrumentPayload instrument_;
         ParityPayload parity_;
         TablePayload table_;
+        ConditionalRotationPayload conditional_rotation_;
     };
 };
 
@@ -598,6 +625,7 @@ struct HirModule {
     std::vector<std::vector<uint32_t>> parity_targets;
     std::vector<ControlTable> control_tables;
     std::vector<ControlTableCall> table_calls;
+    std::vector<double> conditional_rotation_angles;
 
     uint32_t num_qubits = 0;
     uint32_t num_measurements = 0;
@@ -641,7 +669,7 @@ struct HirModule {
             const OpType type = op.op_type();
             if (type == OpType::MEASURE || type == OpType::NOISE || type == OpType::READOUT_NOISE ||
                 type == OpType::CONDITIONAL_PAULI || type == OpType::CONDITIONAL_CLIFFORD ||
-                type == OpType::INSTRUMENT) {
+                type == OpType::CONDITIONAL_ROTATION || type == OpType::INSTRUMENT) {
                 return false;
             }
         }
@@ -650,9 +678,10 @@ struct HirModule {
 
     /// True when a conditioned gate other than a Pauli remains, which only a
     /// plan with a runtime Clifford frame can apply.
-    [[nodiscard]] bool has_conditional_clifford() const {
+    [[nodiscard]] bool has_conditioned_gate() const {
         return std::ranges::any_of(ops, [](const HeisenbergOp& op) {
-            return op.op_type() == OpType::CONDITIONAL_CLIFFORD;
+            return op.op_type() == OpType::CONDITIONAL_CLIFFORD ||
+                   op.op_type() == OpType::CONDITIONAL_ROTATION;
         });
     }
 
@@ -718,6 +747,9 @@ struct HirModule {
         assert(op.has_mask());
         return pauli_masks.at(op.mask_handle());
     }
+    [[nodiscard]] double conditional_rotation_angle(const HeisenbergOp& op) const {
+        return conditional_rotation_angles.at(op.conditional_rotation_angle_idx());
+    }
 
     // --- Builders for mask-carrying ops ---
     //
@@ -740,6 +772,17 @@ struct HirModule {
     }
     HeisenbergOp& append_conditional_clifford(ControllingMeasIdx idx, PauliMaskView mask) {
         ops.push_back(HeisenbergOp::make_conditional_clifford(pauli_masks.append(mask), idx));
+        return ops.back();
+    }
+    HeisenbergOp& append_conditional_rotation(ControllingMeasIdx idx, bool inverted, double alpha,
+                                              PauliMaskView mask) {
+        if (conditional_rotation_angles.size() >= std::numeric_limits<uint32_t>::max()) {
+            throw std::overflow_error("Conditional rotation table exceeds uint32 index range");
+        }
+        const auto angle_idx = static_cast<uint32_t>(conditional_rotation_angles.size());
+        conditional_rotation_angles.push_back(alpha);
+        ops.push_back(HeisenbergOp::make_conditional_rotation(pauli_masks.append(mask), idx,
+                                                              angle_idx, inverted));
         return ops.back();
     }
     HeisenbergOp& append_phase_rotation(double alpha, PauliMaskView mask) {

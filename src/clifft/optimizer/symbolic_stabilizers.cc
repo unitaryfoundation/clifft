@@ -397,6 +397,7 @@ void SymbolicStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) 
         // A conditioned gate fires in some shots only, so a stabilizer that
         // anticommutes with its axis no longer holds in all of them.
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             if (!empty_rows()) {
                 dense_.load(hir.mask_view(op));
                 intersect(PauliCommutation(dense_));

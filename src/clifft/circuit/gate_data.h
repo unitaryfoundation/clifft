@@ -9,7 +9,7 @@
 // - Measurements (M, MX, MPP, MR, MRX)
 // - Resets (R, RX) - decomposed by parser into M + feedback
 // - Annotations (TICK)
-// - Classical feedback (CX/CY/CZ and CSPP/CSPP_DAG with a rec control)
+// - Classical feedback (CX/CY/CZ, CSPP/CSPP_DAG, and CR_PAULI with a rec control)
 // - Computed record bits (MPARITY, CONTROL_TABLE, MCONTROL)
 
 #include <cstdint>
@@ -171,6 +171,10 @@ enum class GateType : uint16_t {
     MPARITY,
     CONTROL_TABLE,
     MCONTROL,
+
+    // Pauli-product general-angle rotation under a measurement record;
+    // appended to preserve existing gate values.
+    CR_PAULI,
 
     // Sentinel for unknown/unsupported gates
     UNKNOWN,
@@ -340,6 +344,8 @@ inline constexpr GateTraits kGateTraitsData[] = {
     {.arity = A, .measurement = true, .name = "MPARITY"},
     {.arity = A, .name = "CONTROL_TABLE"},
     {.arity = A, .measurement = true, .name = "MCONTROL"},
+    // Record-conditioned Pauli-product rotation gate
+    {.arity = ML, .name = "CR_PAULI"},
     // Sentinel
     {.arity = S, .name = "UNKNOWN"},
 };
@@ -421,7 +427,7 @@ inline constexpr bool is_exp_val(GateType g) {
     return g == GateType::EXP_VAL;
 }
 inline constexpr bool is_conditioned_phase_gate(GateType g) {
-    return g == GateType::CSPP || g == GateType::CSPP_DAG;
+    return g == GateType::CSPP || g == GateType::CSPP_DAG || g == GateType::CR_PAULI;
 }
 inline constexpr bool is_inline_noncomputational_annotation(GateType g) {
     return g == GateType::LEAKAGE || g == GateType::LOSS;

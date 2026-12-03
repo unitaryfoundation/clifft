@@ -938,9 +938,10 @@ NB_MODULE(_clifft_core, m) {
         .value("CH", clifft::GateType::CH)
         .value("CCX", clifft::GateType::CCX)
         .value("CCZ", clifft::GateType::CCZ)
-        // Record-conditioned Pauli-product phase gates
+        // Record-conditioned Pauli-product phase and rotation gates
         .value("CSPP", clifft::GateType::CSPP)
         .value("CSPP_DAG", clifft::GateType::CSPP_DAG)
+        .value("CR_PAULI", clifft::GateType::CR_PAULI)
         // Computed record bits
         .value("MPARITY", clifft::GateType::MPARITY)
         .value("CONTROL_TABLE", clifft::GateType::CONTROL_TABLE)
@@ -1100,7 +1101,8 @@ NB_MODULE(_clifft_core, m) {
         .value("INSTRUMENT", clifft::OpType::INSTRUMENT)
         .value("CONDITIONAL_CLIFFORD", clifft::OpType::CONDITIONAL_CLIFFORD)
         .value("RECORD_PARITY", clifft::OpType::RECORD_PARITY)
-        .value("RECORD_TABLE", clifft::OpType::RECORD_TABLE);
+        .value("RECORD_TABLE", clifft::OpType::RECORD_TABLE)
+        .value("CONDITIONAL_ROTATION", clifft::OpType::CONDITIONAL_ROTATION);
 
     // Python view of a HeisenbergOp paired with the HirModule that owns its
     // mask data. Holds an nb::object ref to the module so the Python
@@ -1145,6 +1147,14 @@ NB_MODULE(_clifft_core, m) {
                     case clifft::OpType::CONDITIONAL_PAULI:
                     case clifft::OpType::CONDITIONAL_CLIFFORD:
                         d["controlling_meas"] = static_cast<uint32_t>(op.controlling_meas());
+                        break;
+                    case clifft::OpType::CONDITIONAL_ROTATION:
+                        d["controlling_meas"] = static_cast<uint32_t>(op.controlling_meas());
+                        d["is_inverted"] = op.is_inverted();
+                        if (op.conditional_rotation_angle_idx() <
+                            w.hir->conditional_rotation_angles.size()) {
+                            d["alpha"] = w.hir->conditional_rotation_angle(op);
+                        }
                         break;
                     case clifft::OpType::RECORD_PARITY:
                         d["meas_record_idx"] = static_cast<uint32_t>(op.meas_record_idx());
@@ -1193,11 +1203,11 @@ NB_MODULE(_clifft_core, m) {
              [](const PyHeisenbergOp& w) {
                  auto mask =
                      w.op->has_mask() ? std::optional{w.hir->mask_view(*w.op)} : std::nullopt;
-                 return clifft::format_hir_op(*w.op, mask);
+                 return clifft::format_hir_op(*w.op, mask, w.hir);
              })
         .def("__repr__", [](const PyHeisenbergOp& w) {
             auto mask = w.op->has_mask() ? std::optional{w.hir->mask_view(*w.op)} : std::nullopt;
-            return "<HeisenbergOp: " + clifft::format_hir_op(*w.op, mask) + ">";
+            return "<HeisenbergOp: " + clifft::format_hir_op(*w.op, mask, w.hir) + ">";
         });
 
     nb::class_<clifft::HirModule>(m, "HirModule", "Heisenberg Intermediate Representation")
@@ -1286,7 +1296,7 @@ NB_MODULE(_clifft_core, m) {
                  for (size_t i = 0; i < h.ops.size(); ++i) {
                      const auto& op = h.ops[i];
                      auto mask = op.has_mask() ? std::optional{h.mask_view(op)} : std::nullopt;
-                     ss << i << ": " << clifft::format_hir_op(op, mask) << "\n";
+                     ss << i << ": " << clifft::format_hir_op(op, mask, &h) << "\n";
                  }
                  return ss.str();
              })

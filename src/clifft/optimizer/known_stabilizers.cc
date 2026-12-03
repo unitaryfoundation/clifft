@@ -69,7 +69,8 @@ void KnownStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) {
         case OpType::PHASE_ROTATION:
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
-        case OpType::CONDITIONAL_CLIFFORD: {
+        case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION: {
             // Keep relations common to both outcomes; future postselection
             // cannot justify a stabilizer constraint at the current program point.
             const PauliString axis = optimizer_detail::copy_axis(hir.mask_view(op), hir.num_qubits);

@@ -14,8 +14,8 @@
 //    - SPP and non-Clifford rotations: emit PHASE_ROTATION ops for the optimizer
 //    - Canonicalized single-qubit Clifford rotations: absorb into the tableau
 //    - Measurement: extract rewound observable, emit MEASURE
-//    - Classical feedback: extract rewound Pauli, emit CONDITIONAL_PAULI, or
-//      CONDITIONAL_CLIFFORD for a conditioned phase gate
+//    - Classical feedback: extract rewound Pauli, emit CONDITIONAL_PAULI,
+//      CONDITIONAL_CLIFFORD, or CONDITIONAL_ROTATION
 //    - MPARITY: emit RECORD_PARITY
 //    - CONTROL_TABLE / MCONTROL: record table definition, emit RECORD_TABLE
 // 3. Return HirModule with all emitted operations
@@ -60,8 +60,8 @@ struct InstrumentTraceOptions {
 // - Emits PHASE_ROTATION ops for SPP/SPP_DAG and non-Clifford rotations
 // - Absorbs R_X/R_Y/R_Z components within 1e-12 half-turns of a Clifford angle
 // - Emits HeisenbergOps for measurements
-// - Emits HeisenbergOps for classical feedback (CX/CY/CZ and CSPP/CSPP_DAG
-//   with a rec control) and for computed record bits (MPARITY, MCONTROL)
+// - Emits HeisenbergOps for classical feedback (CX/CY/CZ, CSPP/CSPP_DAG, and
+//   CR_PAULI with a rec control) and for computed record bits (MPARITY, MCONTROL)
 // - With `instruments` supplied, materializes LEVEL_TRANSITION, LEAKAGE, and
 //   LOSS annotations into INSTRUMENT ops (one per target, at their circuit
 //   positions, mask = the rewound source projector Z_q); without it,

@@ -104,7 +104,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // where a frame is allowed that plan is the original one at any width.
     // Without one the planner rejects the circuit.
-    const bool frame_required = runtime_frame != false && original_hir.has_conditional_clifford();
+    const bool frame_required = runtime_frame != false && original_hir.has_conditioned_gate();
     std::shared_ptr<Data> data;
     try {
         data = std::make_shared<Data>(

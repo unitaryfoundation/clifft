@@ -1,11 +1,12 @@
-// Conditioned Clifford gates and computed record bits: a gate named C plus a
-// Clifford gate name applies that gate in the shots where a measurement record
+// Conditioned unitary gates and computed record bits: a gate named C plus a
+// unitary gate name applies that gate in the shots where a measurement record
 // is 1, MPARITY appends the parity of earlier records, and CONTROL_TABLE with
 // MCONTROL maps earlier record bits through an integer lookup table into new
-// record bits. The parser lowers a conditioned gate to quarter turns under the
-// record, the planner turns each into conditional Clifford actions on a runtime
-// frame, and each case below compares the complete joint distribution against
-// an independent dense calculation.
+// record bits. The parser lowers conditioned gates to quarter turns or Pauli
+// rotations under the record, the planner turns them into conditional Clifford
+// or conditioned frame-rotation actions on a runtime frame, and each case below
+// compares the complete joint distribution against an independent dense
+// calculation.
 
 #include "clifft/circuit/parser.h"
 #include "clifft/frontend/frontend.h"
@@ -29,10 +30,12 @@
 #include "dense_circuit_oracle.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
 #include <map>
+#include <numbers>
 #include <string>
 #include <variant>
 #include <vector>
@@ -42,6 +45,7 @@ namespace {
 
 using sampling::ApplyConditionalClifford;
 using sampling::PlannedAction;
+using sampling::RotateFramePauli;
 using sampling::SamplingPlan;
 
 // Every Clifford gate the registry gives fixed targets, with its arity.
@@ -171,6 +175,65 @@ TEST_CASE("Parser lowers a conditioned Clifford gate to phase gates under its re
     }
 }
 
+TEST_CASE("Parser lowers conditioned non-Clifford gates to CR_PAULI", "[conditioned][parser]") {
+    const auto cr_pauli_nodes = [](const std::string& source) {
+        const Circuit circuit = clifft::parse(source);
+        std::vector<std::pair<std::string, double>> out;
+        for (const AstNode& node : circuit.nodes) {
+            if (node.source_line > 1) {
+                out.emplace_back(node_text(node), node.args.empty() ? 0.0 : node.args.at(0));
+            }
+        }
+        return out;
+    };
+    using Pairs = std::vector<std::pair<std::string, double>>;
+
+    REQUIRE(cr_pauli_nodes("M 5\nCT rec[-1] 0") == Pairs{{"CR_PAULI rec[0] Z0", 0.25}});
+    REQUIRE(cr_pauli_nodes("M 5\nCT_DAG !rec[-1] 0") == Pairs{{"CR_PAULI !rec[0] Z0", -0.25}});
+    REQUIRE(cr_pauli_nodes("M 5 6\nCT rec[-1] 0 !rec[-2] 1") ==
+            Pairs{{"CR_PAULI rec[1] Z0", 0.25}, {"CR_PAULI !rec[0] Z1", 0.25}});
+    REQUIRE(cr_pauli_nodes("M 5\nCTPP rec[-1] X0*!Y2") == Pairs{{"CR_PAULI rec[0] X0 !Y2", 0.25}});
+    REQUIRE(cr_pauli_nodes("M 5\nCTPP_DAG !rec[-1] Z1*Z2") ==
+            Pairs{{"CR_PAULI !rec[0] Z1 Z2", -0.25}});
+    REQUIRE(cr_pauli_nodes("M 5\nCR_X(0.3) rec[-1] 2") == Pairs{{"CR_PAULI rec[0] X2", 0.3}});
+    REQUIRE(cr_pauli_nodes("M 5\nCR_Y(-0.4) !rec[-1] 2") == Pairs{{"CR_PAULI !rec[0] Y2", -0.4}});
+    REQUIRE(cr_pauli_nodes("M 5\nCR_Z(0.15) rec[-1] 2") == Pairs{{"CR_PAULI rec[0] Z2", 0.15}});
+    REQUIRE(cr_pauli_nodes("M 5\nCR_XX(0.2) rec[-1] 0 1") == Pairs{{"CR_PAULI rec[0] X0 X1", 0.2}});
+    REQUIRE(cr_pauli_nodes("M 5\nCRYY(-0.2) rec[-1] 0 1") ==
+            Pairs{{"CR_PAULI rec[0] Y0 Y1", -0.2}});
+    REQUIRE(cr_pauli_nodes("M 5\nCRZZ(0.35) !rec[-1] 0 1") ==
+            Pairs{{"CR_PAULI !rec[0] Z0 Z1", 0.35}});
+    REQUIRE(cr_pauli_nodes("M 5\nCR_PAULI(0.3) rec[-1] X0*!Z1") ==
+            Pairs{{"CR_PAULI rec[0] X0 !Z1", 0.3}});
+    REQUIRE(cr_pauli_nodes("M 5\nCU3(0.1, 0.2, 0.3) !rec[-1] 0") ==
+            Pairs{{"CR_PAULI !rec[0] Z0", 0.3},
+                  {"CR_PAULI !rec[0] Y0", 0.1},
+                  {"CR_PAULI !rec[0] Z0", 0.2}});
+    REQUIRE(cr_pauli_nodes("M 5\nCU(0.1, 0.2, 0.3) rec[-1] 0") ==
+            Pairs{{"CR_PAULI rec[0] Z0", 0.3},
+                  {"CR_PAULI rec[0] Y0", 0.1},
+                  {"CR_PAULI rec[0] Z0", 0.2}});
+
+    // Rewrite gates with T-type rotations accept a leading record control when
+    // prefixed with C, while their unprefixed names keep qubit controls.
+    const Pairs cch = cr_pauli_nodes("M 5\nCCH rec[-1] 0 1");
+    REQUIRE(cch.size() == 5);
+    REQUIRE(cch[0] == std::pair<std::string, double>{"CR_PAULI rec[0] Y1", 0.25});
+    REQUIRE(cch[1] == std::pair<std::string, double>{"CR_PAULI rec[0] Z0 Y1", -0.25});
+    REQUIRE(cch[2].first.starts_with("CSPP"));
+
+    const Pairs cccz = cr_pauli_nodes("M 5\nCCCZ !rec[-1] 0 1 2");
+    REQUIRE(cccz.size() == 7);
+    for (const auto& [text, angle] : cccz) {
+        REQUIRE(text.starts_with("CR_PAULI !rec[0] Z"));
+        REQUIRE(std::abs(angle) == 0.25);
+    }
+
+    const Pairs cccx = cr_pauli_nodes("M 5\nCCCX rec[-1] 0 1 2");
+    REQUIRE(cccx.size() == 7);
+    REQUIRE(cccx.back() == std::pair<std::string, double>{"CR_PAULI rec[0] Z0 Z1 X2", 0.25});
+}
+
 TEST_CASE("Parser rejects malformed conditioned gates", "[conditioned][parser]") {
     using Catch::Matchers::ContainsSubstring;
     const auto rejects = [](const std::string& source, const std::string& reason) {
@@ -187,9 +250,20 @@ TEST_CASE("Parser rejects malformed conditioned gates", "[conditioned][parser]")
     rejects("M 5\nCX 0 rec[-1]", "takes one measurement record");
     rejects("M 5\nCS rec[-1] !0", "invalid modifiers");
     rejects("M 5\nCS(0.5) rec[-1] 0", "takes no arguments");
+    rejects("M 5\nCT(0.5) rec[-1] 0", "takes no arguments");
+    rejects("CT 0 1", "a qubit control is not supported");
+    rejects("CTPP 0 Z1", "a qubit control is not supported");
+    rejects("CR_Z(0.2) 0 1", "a qubit control is not supported");
+    rejects("M 5\nCCH rec[-1] 0", "requires triples of targets");
+    rejects("M 5\nCCH rec[-1] 0 0", "requires distinct qubit targets");
+    rejects("M 5\nCCCZ rec[-1] 0 1", "requires quadruples of targets");
+    rejects("M 5\nCCCZ rec[-1] 0 1 0", "requires distinct qubit targets");
+    rejects("M 5\nCCCX rec[-1] 0 1", "requires quadruples of targets");
+    rejects("M 5\nCR_PAULI(0.2) rec[-1]", "requires pairs of targets");
+    rejects("M 5\nCR_PAULI(0.2) rec[-1] 0", "Invalid Pauli in CR_PAULI");
+    rejects("M 5\nCR_Z rec[-1] 0", "requires exactly 1 argument");
+    rejects("M 5\nCU3(0.1, 0.2) rec[-1] 0", "requires exactly 3 arguments");
     rejects("M 5\nCS rec[-2] 0", "out of bounds");
-    rejects("M 5\nCT rec[-1] 0", "only Clifford gates can be conditioned");
-    rejects("M 5\nCR_Z(0.25) rec[-1] 0", "only Clifford gates can be conditioned");
     rejects("M 5\nCM rec[-1] 0", "Unknown gate");
     rejects("M 5\nS rec[-1] 0", "does not accept rec targets");
     rejects("M 5 6\nCZ rec[-1] rec[-1]", "distinct record targets");
@@ -322,7 +396,7 @@ TEST_CASE("Frontend emits a conditional quarter turn about the rewound Pauli",
     )"));
     REQUIRE(hir.num_measurements == 2);
     REQUIRE(hir.ops.size() == 5);
-    REQUIRE(hir.has_conditional_clifford());
+    REQUIRE(hir.has_conditioned_gate());
     REQUIRE_FALSE(hir.is_deterministic());
 
     // H rewinds Z0 to X0. A dagger or an inverted product negates the axis.
@@ -341,6 +415,61 @@ TEST_CASE("Frontend emits a conditional quarter turn about the rewound Pauli",
     REQUIRE(static_cast<uint32_t>(parity.meas_record_idx()) == 1);
     REQUIRE(parity.is_inverted());
     REQUIRE(hir.parity_targets.at(parity.parity_target_list_idx()) == std::vector<uint32_t>{0, 0});
+}
+
+TEST_CASE("Frontend emits conditional rotations and folds Clifford angles",
+          "[conditioned][frontend]") {
+    const HirModule hir = clifft::trace(clifft::parse(R"(
+        H 0
+        M 1
+        CT rec[-1] 0
+        CR_Z(0.3) !rec[-1] 0
+        CTPP rec[-1] !Z0*Z1
+        CR_Z(0.0) !rec[-1] 0
+        CR_Z(0.5) rec[-1] 0
+        CR_Z(1.0) rec[-1] 0
+    )"));
+    REQUIRE(hir.has_conditioned_gate());
+    REQUIRE_FALSE(hir.is_deterministic());
+    // M 1, CT, CR_Z(0.3), CTPP, CR_Z(0.5)->CONDITIONAL_CLIFFORD, CR_Z(1.0)->CONDITIONAL_PAULI.
+    REQUIRE(hir.ops.size() == 6);
+
+    REQUIRE(hir.ops[1].op_type() == OpType::CONDITIONAL_ROTATION);
+    REQUIRE_FALSE(hir.ops[1].is_inverted());
+    REQUIRE(hir.conditional_rotation_angle(hir.ops[1]) == 0.25);
+    REQUIRE(format_pauli_mask(hir.mask_view(hir.ops[1])) == "+X0");
+    REQUIRE(format_hir_op(hir.ops[1], hir.mask_view(hir.ops[1]), &hir) ==
+            "CR_PAULI rec[0] +X0 alpha=0.25");
+
+    REQUIRE(hir.ops[2].op_type() == OpType::CONDITIONAL_ROTATION);
+    REQUIRE(hir.ops[2].is_inverted());
+    REQUIRE(hir.conditional_rotation_angle(hir.ops[2]) == 0.3);
+    REQUIRE(format_hir_op(hir.ops[2], hir.mask_view(hir.ops[2]), &hir) ==
+            "CR_PAULI !rec[0] +X0 alpha=0.3");
+
+    REQUIRE(hir.ops[3].op_type() == OpType::CONDITIONAL_ROTATION);
+    REQUIRE(hir.conditional_rotation_angle(hir.ops[3]) == 0.25);
+    REQUIRE(format_pauli_mask(hir.mask_view(hir.ops[3])) == "-X0*Z1");
+
+    REQUIRE(hir.ops[4].op_type() == OpType::CONDITIONAL_CLIFFORD);
+    REQUIRE(hir.ops[5].op_type() == OpType::CONDITIONAL_PAULI);
+
+    // Inverted Clifford angles fold to static Cliffords plus inverted turns.
+    for (const char* source : {
+             "H 0 1\nM 0\nCR_Z(0.0) !rec[-1] 1\nH 1\nM 1",
+             "H 0 1\nM 0\nCR_Z(0.5) !rec[-1] 1\nH 1\nM 1",
+             "H 0 1\nM 0\nCR_Z(-0.5) !rec[-1] 1\nH 1\nM 1",
+             "H 0 1\nM 0\nCR_Z(1.0) !rec[-1] 1\nH 1\nM 1",
+             "H 0 1\nM 0\nCU3(0.5, 1.0, -0.5) !rec[-1] 1\nH 1\nM 1",
+         }) {
+        CAPTURE(source);
+        const Circuit circuit = clifft::parse(source);
+        const HirModule folded = clifft::trace(circuit);
+        REQUIRE(folded.conditional_rotation_angles.empty());
+        require_distributions_equal(
+            compute_dense_circuit_distribution(circuit),
+            compute_exact_hir_distribution(folded, {.runtime_frame = true}));
+    }
 }
 
 TEST_CASE("A conditioned gate becomes conditional Cliffords on a runtime frame",
@@ -384,6 +513,179 @@ TEST_CASE("A conditioned gate becomes conditional Cliffords on a runtime frame",
         check("H 0 1 2\nM 0 1\nMPARITY rec[-1] rec[-2]\nCS rec[-1] 2\nH 2\nM 2", 1, 1);
         check("H 0 1 2\nM 0 1\nMPARITY !rec[-1] rec[-2]\nCS rec[-1] 2\nH 2\nM 2", 1, 1);
         check("H 0 1\nM 0\nMPARITY rec[-1] rec[-1]\nCS rec[-1] 1\nH 1\nM 1", 0, 0);
+    }
+}
+
+TEST_CASE("Conditioned non-Clifford gates match the dense oracle across conditions",
+          "[conditioned][sampling]") {
+    const auto check_exact = [](const std::string& source) {
+        CAPTURE(source);
+        const Circuit circuit = clifft::parse(source);
+        const ExactPlanDistribution expected = compute_dense_circuit_distribution(circuit);
+        HirModule hir = clifft::trace(circuit);
+        const SamplingPlan plan = sampling::plan_sampling(hir, {.runtime_frame = true});
+        require_distributions_equal(expected, compute_exact_plan_distribution(plan));
+        default_hir_pass_manager().run(hir);
+        require_distributions_equal(expected,
+                                    compute_exact_hir_distribution(hir, {.runtime_frame = true}));
+        return plan;
+    };
+
+    SECTION("single record and inverted record") {
+        for (const char* gate : {
+                 "CT rec[-1] 1",
+                 "CT !rec[-1] 1",
+                 "CT_DAG rec[-1] 1",
+                 "CTPP rec[-1] X1*!Y2",
+                 "CTPP_DAG !rec[-1] Z1*X2",
+                 "CR_X(0.37) rec[-1] 1",
+                 "CR_Y(-0.41) !rec[-1] 2",
+                 "CR_Z(0.29) rec[-1] 1",
+                 "CU3(0.31, -0.23, 0.47) !rec[-1] 1",
+                 "CR_XX(0.33) rec[-1] 1 2",
+                 "CR_YY(-0.27) !rec[-1] 1 2",
+                 "CR_ZZ(0.43) rec[-1] 1 2",
+                 "CR_PAULI(0.21) rec[-1] Y1*!Z2",
+                 "CCH rec[-1] 1 2",
+                 "CCH !rec[-1] 1 2",
+             }) {
+            check_exact(std::string("H 0 1\nCX 0 2\nT 1\nH 2\nM 0\n") + gate +
+                        "\nH 1\nS 2\nH 2\nM 1 2");
+        }
+        check_exact("H 0 1 2 3\nT 2\nM 0\nCCCZ rec[-1] 1 2 3\nH 1 2 3\nM 1 2 3");
+        check_exact("H 0 1 2\nS 3\nM 0\nCCCX !rec[-1] 1 2 3\nH 1 2 3\nM 1 2 3");
+    }
+
+    SECTION("parity condition") {
+        for (const char* gate : {
+                 "CT rec[-1] 2",
+                 "CTPP rec[-1] X2*!Y3",
+                 "CR_Z(0.37) rec[-1] 2",
+                 "CR_PAULI(-0.29) !rec[-1] Z2*X3",
+                 "CCH rec[-1] 2 3",
+             }) {
+            check_exact(std::string("H 0 1 2 3\nT 2\nM 0 1\nMPARITY rec[-2] !rec[-1]\n") + gate +
+                        "\nH 2 3\nM 2 3");
+        }
+        check_exact(
+            "H 0 1 2 3 4\nM 0 1\nMPARITY rec[-2] rec[-1]\nCCCZ rec[-1] 2 3 4\nH 2 3 4\nM 2 3 4");
+    }
+
+    SECTION("control table condition") {
+        for (const char* gate : {
+                 "CT rec[-2] 2",
+                 "CTPP_DAG rec[-1] Y2*Z3",
+                 "CR_Z(0.37) rec[-2] 2",
+                 "CR_XX(-0.31) !rec[-1] 2 3",
+                 "CU3(0.19, 0.43, -0.17) rec[-2] 2",
+                 "CCH rec[-1] 2 3",
+             }) {
+            check_exact(std::string("CONTROL_TABLE[decode](0, 2, 3, 1)\n"
+                                    "H 0 1 2 3\nT 3\nM 0 1\n"
+                                    "MCONTROL[decode](2) rec[-2] !rec[-1]\n") +
+                        gate + "\nCT !rec[-1] 3\nH 2 3\nM 2 3");
+        }
+        check_exact(
+            "CONTROL_TABLE[lut](1, 0, 1, 0)\n"
+            "H 0 1 2 3 4\nM 0 1\nMCONTROL[lut] rec[-2] rec[-1]\n"
+            "CCCX rec[-1] 2 3 4\nH 2 3 4\nM 2 3 4");
+    }
+
+    SECTION("fixed conditions and dormant Z phases elide frame work") {
+        // Fixed-false condition emits nothing.
+        const SamplingPlan never = check_exact("M 0\nH 1\nCT rec[-1] 1\nCR_Z(0.3) rec[-1] 1\nM 1");
+        REQUIRE(never.frame_width == 0);
+        REQUIRE(never.peak_active_width == 0);
+        REQUIRE(count_actions<RotateFramePauli>(never) == 0);
+
+        const SamplingPlan inv_never =
+            check_exact("X 0\nM 0\nH 1\nCT !rec[-1] 1\nCR_Z(0.3) !rec[-1] 1\nM 1");
+        REQUIRE(inv_never.frame_width == 0);
+        REQUIRE(inv_never.peak_active_width == 0);
+
+        // Fixed-true condition becomes an ordinary static rotation without a frame.
+        const SamplingPlan always =
+            check_exact("X 0\nM 0\nH 1\nCT rec[-1] 1\nCR_Z(0.3) rec[-1] 1\nH 1\nM 1");
+        REQUIRE(always.frame_width == 0);
+        REQUIRE(always.peak_active_width == 1);
+
+        // Fixed-false conditions do not flush an open commuting T region, and
+        // fixed-true quarter-turn rotations join it, even across 60 simultaneous
+        // qubits that would otherwise overflow the dense-state width limit.
+        std::string wide_cancel = "MPAD 0\n";
+        std::string wide_merge = "MPAD 1\n";
+        std::string all_qubits;
+        for (uint32_t q = 0; q < 60; ++q) {
+            const std::string qs = std::to_string(q);
+            all_qubits += " " + qs;
+            wide_cancel += "H " + qs + "\nT " + qs + "\nCT rec[-1] " + qs + "\nCS rec[-1] " + qs +
+                           "\nT_DAG " + qs + "\nH " + qs + "\n";
+            wide_merge += "H " + qs + "\nT " + qs + "\nCT rec[-1] " + qs + "\nS_DAG " + qs +
+                          "\nH " + qs + "\n";
+        }
+        wide_cancel += "M" + all_qubits + "\n";
+        wide_merge += "M" + all_qubits + "\n";
+        const SamplingPlan cancel_plan = frame_plan(clifft::parse(wide_cancel));
+        REQUIRE(cancel_plan.frame_width == 0);
+        REQUIRE(cancel_plan.peak_active_width == 0);
+        const SamplingPlan merge_plan = frame_plan(clifft::parse(wide_merge));
+        REQUIRE(merge_plan.frame_width == 0);
+        REQUIRE(merge_plan.peak_active_width == 0);
+
+        // Fixed-true folding only joins a T region for exact +/-0.25 half-turns
+        // modulo 2, so near-T angles agree between fixed and random controls.
+        const auto replay_one = [](const std::string& source) {
+            const sampling::ExecutablePlan exec(frame_plan(clifft::parse(source)));
+            sampling::Executor executor(exec, 1);
+            const std::array<uint8_t, 2> records{1, 1};
+            const auto replay = exec.uses_runtime_frame() ? executor.replay_frame_shot(records)
+                                                          : executor.replay_shot(records);
+            REQUIRE(replay.reachable);
+            return std::exp(replay.log_probability);
+        };
+        const double fixed_prob =
+            replay_one("MPAD 1\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
+        const double random_prob =
+            2.0 * replay_one("MX 0\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
+        REQUIRE(std::abs(fixed_prob - random_prob) <= 1e-12);
+        REQUIRE(std::abs(fixed_prob - 0.5) > 1e-9);
+
+        // Large exact binary64 half-turn angles reduce modulo 4 half-turns
+        // without losing precision in both prepare_promotion and prepare_rotation.
+        const SamplingPlan large_angle =
+            check_exact("MX 0\nCR_X(1125899906842624.25) rec[-1] 1\nM 1");
+        const SamplingPlan small_angle = check_exact("MX 0\nCR_X(0.25) rec[-1] 1\nM 1");
+        require_distributions_equal(compute_exact_plan_distribution(small_angle),
+                                    compute_exact_plan_distribution(large_angle));
+        const SamplingPlan large_active = sampling::plan_sampling(
+            clifft::trace(clifft::parse("H 0\nT 0\nR_X(1125899906842624.25) 0\nM 0")));
+        const SamplingPlan small_active =
+            sampling::plan_sampling(clifft::trace(clifft::parse("H 0\nT 0\nR_X(0.25) 0\nM 0")));
+        require_distributions_equal(compute_exact_plan_distribution(small_active),
+                                    compute_exact_plan_distribution(large_active));
+
+        // Dormant |0> Z-phase rotations are global phases regardless of the record.
+        const SamplingPlan phase_only = check_exact(
+            "H 0\nM 0\nCT rec[-1] 1\nCR_ZZ(0.37) rec[-1] 1 2\nCCCZ rec[-1] 1 2 3\n"
+            "M 1 2 3");
+        REQUIRE(phase_only.frame_width == 0);
+        REQUIRE(phase_only.peak_active_width == 0);
+    }
+
+    SECTION("coordinate release and retirement across conditioned rotations") {
+        const SamplingPlan released = check_exact(
+            "H 1\nMX 0\nCT rec[-1] 1\n"
+            "H 2\nCR_Z(0.31) rec[-1] 2\nH 2\nMR 2\n"
+            "H 2\nCT_DAG !rec[-2] 2\nH 2\nMR 2\n"
+            "H 1\nM 1\n");
+        REQUIRE(released.frame_width == 2);
+        REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(released) >= 1);
+
+        const SamplingPlan retired = check_exact(
+            "H 0 1\nM 0\nCT rec[-1] 1\nH 1\nMR 0 1\n"
+            "H 0 1\nM 0\nCR_Z(0.27) rec[-1] 1\nH 1\nM 0 1\n");
+        REQUIRE(retired.peak_active_width == 1);
+        REQUIRE(count_actions<sampling::RetireFrame>(retired) == 1);
     }
 }
 
@@ -474,6 +776,17 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
         peephole.run(hir);
         REQUIRE(peephole.fusions() == 0);
         REQUIRE(hir.num_t_gates() == 2);
+
+        HirModule rot_hir = clifft::trace(clifft::parse("H 0\nM 0\nT 1\nCR_X(0.3) rec[-1] 2\nT 1"));
+        REQUIRE(rot_hir.ops[2].op_type() == OpType::CONDITIONAL_ROTATION);
+        for (size_t other : {size_t{1}, size_t{3}}) {
+            REQUIRE_FALSE(can_swap(rot_hir.ops[other], rot_hir.ops[2], rot_hir));
+            REQUIRE_FALSE(can_swap(rot_hir.ops[2], rot_hir.ops[other], rot_hir));
+        }
+        PeepholeFusionPass rot_peephole;
+        rot_peephole.run(rot_hir);
+        REQUIRE(rot_peephole.fusions() == 0);
+        REQUIRE(rot_hir.num_t_gates() == 2);
     }
     SECTION("a fused S turns the axis of a later conditioned gate") {
         HirPassManager passes;
@@ -481,6 +794,12 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
         const HirModule hir =
             check_after_passes("H 0 1\nM 1\nT 0\nT 0\nCSQRT_X rec[-1] 0\nM 0", std::move(passes));
         REQUIRE(hir.num_t_gates() == 0);
+
+        HirPassManager rot_passes;
+        rot_passes.add_pass(std::make_unique<PeepholeFusionPass>());
+        const HirModule rot_hir = check_after_passes(
+            "H 0 1\nM 1\nT 0\nT 0\nCR_X(0.31) rec[-1] 0\nH 0\nM 0", std::move(rot_passes));
+        REQUIRE(rot_hir.num_t_gates() == 0);
     }
     SECTION("a fused Pauli flips the axis of a later conditioned gate") {
         HirPassManager passes;
@@ -550,6 +869,12 @@ TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords acros
         z2.set_pauli(2, false, true);
         REQUIRE_FALSE(known.eigenvalue(z1).has_value());
         REQUIRE(known.eigenvalue(z2) == false);
+
+        const ActiveWidthTrace cond_rot_trace =
+            analyze_active_width(clifft::trace(clifft::parse("MX 0\nCR_X(0.3) rec[-1] 1\nM 1")));
+        REQUIRE(cond_rot_trace.transitions.at(1).effect == WidthEffect::RotationPromote);
+        REQUIRE(cond_rot_trace.peak_width == 1);
+        REQUIRE(cond_rot_trace.final_width == 0);
     }
 }
 
@@ -1014,7 +1339,39 @@ std::string random_feed_forward_source(Xoshiro256PlusPlus& rng, uint32_t num_qub
                                              "CS_DAG",  "CH",         "CSQRT_X", "CSQRT_X_DAG",
                                              "CSQRT_Y", "CSQRT_Y_DAG"};
         constexpr const char* kTwoQubit[] = {"CCX", "CCY", "CCZ", "CSWAP"};
+        constexpr const char* kNonCliffordOne[] = {"CT", "CT_DAG", "CR_Z(0.31)", "CR_X(-0.19)"};
         constexpr char kPaulis[] = {'X', 'Y', 'Z'};
+        if (t_gates && rotations < 4 && below(3) == 0) {
+            ++rotations;
+            switch (below(4)) {
+                case 0:
+                case 1:
+                    source += std::string(kNonCliffordOne[below(4)]) + " " + record() + " " +
+                              qubit() + "\n";
+                    return;
+                case 2:
+                    if (num_qubits >= 3 && below(2) == 0) {
+                        const uint32_t a = below(num_qubits);
+                        const uint32_t b = (a + 1) % num_qubits;
+                        const uint32_t c = (a + 2) % num_qubits;
+                        source += std::string(below(2) == 0 ? "CCCZ " : "CCCX ") + record() + " " +
+                                  std::to_string(a) + " " + std::to_string(b) + " " +
+                                  std::to_string(c) + "\n";
+                    } else {
+                        source += "CCH " + record() + " " + distinct() + "\n";
+                    }
+                    return;
+                default: {
+                    const uint32_t a = below(num_qubits);
+                    const uint32_t b = (a + 1 + below(num_qubits - 1)) % num_qubits;
+                    const char* gate = below(2) == 0 ? "CTPP " : "CR_PAULI(0.23) ";
+                    source += std::string(gate) + record() + " " + (below(3) == 0 ? "!" : "") +
+                              kPaulis[below(3)] + std::to_string(a) + "*" + kPaulis[below(3)] +
+                              std::to_string(b) + "\n";
+                    return;
+                }
+            }
+        }
         switch (below(4)) {
             case 0:
             case 1:
@@ -1069,8 +1426,9 @@ std::string random_feed_forward_source(Xoshiro256PlusPlus& rng, uint32_t num_qub
                 }
                 break;
             case 5:
-                if (records > 0 && faults < kMaxFaults) {
+                if (records > 0 && faults < kMaxFaults && total_records < kMaxTotalRecords) {
                     ++faults;
+                    ++total_records;
                     source +=
                         "READOUT_NOISE(0.25) rec[-" + std::to_string(1 + below(records)) + "]\n";
                 }
@@ -1151,7 +1509,8 @@ SamplingPlan check_feed_forward(const std::string& source, FeedForwardCoverage& 
     require_distributions_equal(expected,
                                 compute_exact_hir_distribution(hir, {.runtime_frame = true}));
 
-    const bool framed = count_actions<ApplyConditionalClifford>(plan) != 0;
+    const bool framed = count_actions<ApplyConditionalClifford>(plan) != 0 ||
+                        count_actions<RotateFramePauli>(plan) != 0;
     coverage.framed += framed;
     coverage.active += framed && plan.peak_active_width > 0;
     coverage.retired += count_actions<sampling::RetireFrame>(plan) != 0;
@@ -1301,7 +1660,8 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
         const std::string source = random_feed_forward_source(rng, 2 + trial % 3, trial % 2 == 1);
         CAPTURE(trial, source);
         const SamplingPlan plan = frame_plan(clifft::parse(source));
-        if (count_actions<ApplyConditionalClifford>(plan) == 0) {
+        if (count_actions<ApplyConditionalClifford>(plan) == 0 &&
+            count_actions<RotateFramePauli>(plan) == 0) {
             continue;
         }
         ++sampled;
@@ -1336,6 +1696,301 @@ TEST_CASE("Sampled feed-forward circuits follow their exact distribution",
     const SamplingPlan reused_plan = frame_plan(clifft::parse(reused));
     REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(reused_plan) >= 2);
     REQUIRE(require_sampling_follows(reused_plan, 7300));
+}
+
+TEST_CASE(
+    "Shared conditioned frame rotations preserve skipped tableaus and match independent shots",
+    "[conditioned][sampling]") {
+    const auto record_patterns = [](const sampling::SharingExecutor& executor,
+                                    uint32_t num_records) {
+        std::vector<uint64_t> patterns(executor.surviving_shots());
+        for (uint32_t lane = 0; lane < patterns.size(); ++lane) {
+            for (uint32_t record = 0; record < num_records; ++record) {
+                patterns[lane] |= uint64_t{executor.measurement(lane, record)} << record;
+            }
+        }
+        return patterns;
+    };
+
+    const auto check_against_independent = [&](const SamplingPlan& plan, uint64_t seed_base,
+                                               uint32_t capacity = 193, uint32_t batches = 12) {
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(executable, executable.has_postselection());
+        const sampling::SharingKey key(executable);
+        const auto make = [&](uint32_t initial_states, bool share,
+                              const sampling::SharingKey* grouping = nullptr) {
+            return sampling::SharingExecutor(
+                executable, noise, checks, capacity, initial_states, share, grouping,
+                sampling::kDefaultSharedWorkerStateBudget, sampling::BatchOutputMode::Rows);
+        };
+        sampling::SharingExecutor growing = make(1, true);
+        sampling::SharingExecutor reserved = make(capacity, true);
+        sampling::SharingExecutor keyed = make(1, true, &key);
+        sampling::SharingExecutor independent = make(capacity, false);
+        std::map<uint64_t, uint32_t> counts;
+        uint64_t total_boundaries = 0;
+        uint64_t total_splits = 0;
+        for (uint32_t batch = 0; batch < batches; ++batch) {
+            const SeedRoot root = seed_root_from_seed(seed_base + batch);
+            growing.run_batch(root, 0, capacity);
+            reserved.run_batch(root, 0, capacity);
+            keyed.run_batch(root, 0, capacity);
+            independent.run_batch(root, 0, capacity);
+            total_boundaries += growing.storage_boundaries();
+            total_splits += growing.num_splits();
+            const auto expected = record_patterns(independent, plan.num_visible_records);
+            REQUIRE(record_patterns(growing, plan.num_visible_records) == expected);
+            REQUIRE(record_patterns(reserved, plan.num_visible_records) == expected);
+            REQUIRE(record_patterns(keyed, plan.num_visible_records) == expected);
+            if (!executable.has_postselection()) {
+                for (uint64_t bits : expected) {
+                    ++counts[bits];
+                }
+            }
+        }
+        if (!executable.has_postselection()) {
+            require_counts_follow(plan, counts, capacity * batches);
+        }
+        return std::pair{total_boundaries, total_splits};
+    };
+
+    SECTION(
+        "three-way split on a dormant promotion separates quiet and both signed firing groups") {
+        // X_ERROR(0.4) 1 anticommutes with Z1 on dormant |0>, giving CR_Y(0.37)
+        // a shot-dependent sign while rec[0] selects whether it fires; EXP_VAL X1
+        // then takes three distinct values: 0 (quiet) and +/-sin(0.37 * pi).
+        // On qubit 3, quiet lanes stay in |0> so M 3 is deterministically 0.
+        const Circuit circuit = clifft::parse(
+            "H 0\nM 0\nX_ERROR(0.4) 1\nCR_Y(0.37) rec[-1] 1\nEXP_VAL X1\nM 1\n"
+            "H 2\nM 2\nCR_X(0.43) rec[-1] 3\nM 3\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        REQUIRE(plan.peak_active_width == 1);
+        REQUIRE(count_actions<sampling::RetireFrame>(plan) == 1);
+        require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                    compute_exact_plan_distribution(plan));
+        const auto [boundaries, splits] = check_against_independent(plan, 8100);
+        REQUIRE(boundaries > 0);
+        REQUIRE(splits > 0);
+
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(executable);
+        sampling::SharingExecutor shared(executable, noise, checks, 256, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        shared.run_batch(seed_root_from_seed(8150), 0, 256);
+        const double mag = std::sin(0.37 * std::numbers::pi);
+        uint32_t exp_zero = 0;
+        uint32_t exp_pos = 0;
+        uint32_t exp_neg = 0;
+        uint32_t quiet_q3 = 0;
+        uint32_t fired_q3_ones = 0;
+        for (uint32_t lane = 0; lane < 256; ++lane) {
+            const double val = shared.exp_val(lane, 0);
+            if (shared.measurement(lane, 0) == 0) {
+                ++exp_zero;
+                REQUIRE(std::abs(val) <= 1e-12);
+            } else if (val > 0.0) {
+                ++exp_pos;
+                REQUIRE(std::abs(val - mag) <= 1e-12);
+            } else {
+                ++exp_neg;
+                REQUIRE(std::abs(val + mag) <= 1e-12);
+            }
+            if (shared.measurement(lane, 2) == 0) {
+                ++quiet_q3;
+                REQUIRE(shared.measurement(lane, 3) == 0);
+            } else {
+                fired_q3_ones += shared.measurement(lane, 3);
+            }
+        }
+        REQUIRE(exp_zero > 50);
+        REQUIRE(exp_pos > 20);
+        REQUIRE(exp_neg > 20);
+        REQUIRE(quiet_q3 > 50);
+        REQUIRE(fired_q3_ones > 10);
+    }
+
+    SECTION("prior conditioned Cliffords propagate tableau axis signs and shot row signs") {
+        // CS_DAG before CR_X maps X1 to -Y1 in the tableau (axis_sign = true),
+        // and two CS gates before CR_Y leave Z1 as a shot-dependent Pauli row
+        // sign (shot_flips = true) without changing the unsigned tableau.
+        for (const char* source : {
+                 "H 0 1\nM 0\nCS_DAG rec[-1] 1\nCR_X(0.3) rec[-1] 1\nM 1\n",
+                 "H 0 1\nM 0\nCS rec[-1] 1\nCS rec[-1] 1\nCR_Y(0.3) rec[-1] 1\nM 1\n",
+             }) {
+            CAPTURE(source);
+            const Circuit circuit = clifft::parse(source);
+            const SamplingPlan plan = frame_plan(circuit);
+            require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                        compute_exact_plan_distribution(plan));
+            const auto [boundaries, splits] = check_against_independent(plan, 8180);
+            REQUIRE(splits > 0);
+        }
+    }
+
+    SECTION("multiple groups sharing one tableau promote without disturbing quiet lanes") {
+        // Unconditional R_X(0.29) 1 with Z_ERROR(0.5) 1 splits the batch into two
+        // coefficient groups that still share one tableau. A conditioned promotion
+        // on qubit 2 then forks that shared tableau once for both firing tails
+        // (both when quiet lanes remain and when the condition always fires).
+        for (const auto& [coin, capacity] :
+             {std::pair{"H 0\nM 0\n", 193U}, std::pair{"X 0\nX_ERROR(0.02) 0\nM 0\n", 16U}}) {
+            CAPTURE(coin);
+            const Circuit circuit = clifft::parse(std::string(coin) +
+                                                  "Z_ERROR(0.5) 1\nR_X(0.29) 1\n"
+                                                  "Z_ERROR(0.45) 2\nCR_X(0.33) rec[-1] 2\n"
+                                                  "CX 1 2\nMY 1\nM 2\n");
+            const SamplingPlan plan = frame_plan(circuit);
+            require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                        compute_exact_plan_distribution(plan));
+            const auto [boundaries, splits] = check_against_independent(plan, 8200, capacity, 24);
+            REQUIRE(splits > 0);
+        }
+    }
+
+    SECTION("conditioned rotation on an already-active coordinate splits states without forking") {
+        // Qubit 1 is promoted unconditionally; CR_Z(0.41) rec[-1] 1 acts on that
+        // active coordinate without promoting, followed by frame expectation probes.
+        const Circuit circuit = clifft::parse(
+            "H 0 1\nT 1\nX_ERROR(0.35) 1\nM 0\n"
+            "CR_Z(0.41) rec[-1] 1\n"
+            "EXP_VAL X1 Y1 Z1\n"
+            "H 1\nM 1\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        REQUIRE(plan.peak_active_width == 1);
+        require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                    compute_exact_plan_distribution(plan));
+
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(executable);
+        sampling::SharingExecutor shared(executable, noise, checks, 128, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        sampling::SharingExecutor independent(executable, noise, checks, 128, 128, false, nullptr,
+                                              sampling::kDefaultSharedWorkerStateBudget,
+                                              sampling::BatchOutputMode::Rows);
+        shared.run_batch(seed_root_from_seed(8300), 0, 128);
+        independent.run_batch(seed_root_from_seed(8300), 0, 128);
+        REQUIRE(shared.peak_groups() <= 4);
+        REQUIRE(record_patterns(shared, plan.num_visible_records) ==
+                record_patterns(independent, plan.num_visible_records));
+        for (uint32_t lane = 0; lane < 128; ++lane) {
+            for (uint32_t col = 0; col < 3; ++col) {
+                REQUIRE(std::abs(shared.exp_val(lane, col) - independent.exp_val(lane, col)) <=
+                        1e-12);
+            }
+        }
+    }
+
+    SECTION("quiet batches keep narrow state layout until a conditioned promotion fires") {
+        const Circuit circuit = clifft::parse(
+            "X_ERROR(0.05) 0\nM 0\n"
+            "H 1 2 3 4\n"
+            "CT rec[-1] 1\nCT rec[-1] 2\nCR_Z(0.31) rec[-1] 3\nCR_Z(-0.23) rec[-1] 4\n"
+            "H 1 2 3 4\nM 1 2 3 4\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        const sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.initial_capacity_width() == 0);
+        REQUIRE(executable.peak_active_width() == 4);
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(executable);
+        constexpr uint32_t kLanes = 8;
+        sampling::SharingExecutor reused(executable, noise, checks, kLanes, kLanes, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        sampling::SharingExecutor independent(executable, noise, checks, kLanes, kLanes, false,
+                                              nullptr, sampling::kDefaultSharedWorkerStateBudget,
+                                              sampling::BatchOutputMode::Rows);
+        const SeedRoot root = seed_root_from_seed(8400);
+        uint32_t quiet_batches = 0;
+        uint32_t fired_batches = 0;
+        for (uint32_t batch = 0; batch < 120; ++batch) {
+            reused.run_batch(root, batch * kLanes, kLanes);
+            independent.run_batch(root, batch * kLanes, kLanes);
+            const auto rows = record_patterns(reused, plan.num_visible_records);
+            REQUIRE(rows == record_patterns(independent, plan.num_visible_records));
+            const bool any_fired =
+                std::ranges::any_of(rows, [](uint64_t bits) { return (bits & 1U) != 0; });
+            quiet_batches += !any_fired;
+            fired_batches += any_fired;
+            REQUIRE(reused.state_layout_width() == (any_fired ? 4U : 0U));
+        }
+        REQUIRE(quiet_batches > 20);
+        REQUIRE(fired_batches > 5);
+    }
+
+    SECTION("postselection and coordinate release with conditioned rotations") {
+        Circuit circuit = clifft::parse(
+            "H 0 1 2\nX_ERROR(0.25) 0\nM 0\n"
+            "CT rec[-1] 1\nCR_Z(0.35) !rec[-1] 2\n"
+            "H 2\nMR 2\n"
+            "DETECTOR rec[-1]\n"
+            "H 2\nCR_X(0.27) rec[-2] 2\nM 2\n"
+            "H 1\nM 1\n");
+        HirModule hir = clifft::trace(circuit);
+        hir.postselection.mask = {1};
+        const SamplingPlan plan = sampling::plan_sampling(
+            hir, {.postselection_mask = hir.postselection.mask, .runtime_frame = true});
+        REQUIRE(count_actions<sampling::ReleaseFrameCoordinate>(plan) >= 1);
+        require_distributions_equal(
+            compute_dense_circuit_distribution(
+                circuit,
+                sampling::SamplingPlanOptions{.postselection_mask = hir.postselection.mask}),
+            compute_exact_plan_distribution(plan));
+        check_against_independent(plan, 8500, 129, 10);
+    }
+
+    SECTION("compacting to syndrome outputs re-prepares frame rotation conditions") {
+        // Dropping visible measurement records renumbers expression registers;
+        // ExecuteFrameRotation::condition must be re-prepared onto the compact table.
+        const Circuit circuit = clifft::parse(
+            "MR 0\nMRX 0\nMRX 1\n"
+            "CT rec[-1] 0\nCCH rec[-1] 0 1\n"
+            "MX 0\nM 1\n"
+            "DETECTOR rec[-4]\n"
+            "OBSERVABLE_INCLUDE(0) rec[-1] rec[-5]\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        const ExactPlanDistribution exact = compute_exact_plan_distribution(plan);
+        require_distributions_equal(compute_dense_circuit_distribution(circuit), exact);
+        std::array<double, 4> expected{};
+        for (const ExactOutcomeEntry& entry : exact.kept_outcomes) {
+            const size_t key =
+                (entry.outcome.detectors & 1U) | ((entry.outcome.observables & 1U) << 1);
+            expected[key] += entry.probability;
+        }
+
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::ExecutablePlan compact = executable.compact_outputs(
+            sampling::SamplingOutputs{sampling::RecordOutputs::Syndromes},
+            /*early_postselection=*/false, /*survivor_counts=*/false);
+        constexpr uint32_t kCapacity = 500;
+        constexpr uint32_t kBatches = 20;
+        constexpr uint32_t kShots = kCapacity * kBatches;
+
+        const sampling::PreparedBatchNoise noise(compact, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(compact);
+        sampling::SharingExecutor shared(compact, noise, checks, kCapacity, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        std::array<uint32_t, 4> counts{};
+        const SeedRoot root = seed_root_from_seed(8600);
+        for (uint32_t batch = 0; batch < kBatches; ++batch) {
+            shared.run_batch(root, batch * kCapacity, kCapacity);
+            for (uint32_t lane = 0; lane < kCapacity; ++lane) {
+                const size_t key = uint32_t{shared.detector(lane, 0)} |
+                                   (uint32_t{shared.observable(lane, 0)} << 1);
+                ++counts[key];
+            }
+        }
+        for (size_t key = 0; key < 4; ++key) {
+            CAPTURE(key, expected[key], counts[key]);
+            const double sigma = std::sqrt(expected[key] * (1.0 - expected[key]) / kShots);
+            REQUIRE(std::abs(double(counts[key]) / kShots - expected[key]) <= 6.0 * sigma + 1e-9);
+        }
+    }
 }
 
 }  // namespace

@@ -15,6 +15,7 @@ namespace clifft {
         case OpType::EXP_VAL:
         case OpType::INSTRUMENT:
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             return true;
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
@@ -41,6 +42,7 @@ void for_each_classical_record(const HeisenbergOp& op, const HirModule& hir, Cal
             return;
         case OpType::CONDITIONAL_PAULI:
         case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             callback(static_cast<uint32_t>(op.controlling_meas()));
             return;
         case OpType::RECORD_PARITY:
