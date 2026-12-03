@@ -99,9 +99,7 @@ class PackedParity {
     // time.
     void assign(const PackedParity& other);
 
-    // The symmetric difference, built without copying either operand.
-    [[nodiscard]] friend PackedParity operator^(const PackedParity& left,
-                                                const PackedParity& right);
+    friend PackedParity operator^(const PackedParity& left, const PackedParity& right);
 
     // Appends the blocks of a canonical term list, which is sorted by symbol.
     static void pack(std::span<const SymbolId> terms, std::vector<Block>& blocks);
@@ -112,6 +110,9 @@ class PackedParity {
     bool constant_ = false;
     std::vector<Block> blocks_;
 };
+
+// The symmetric difference, built without copying either operand.
+[[nodiscard]] PackedParity operator^(const PackedParity& left, const PackedParity& right);
 
 // Tracks how sampled Boolean symbols contribute Pauli corrections in the
 // initial physical coordinates using sparse sorted 256-symbol (4 x uint64_t)
