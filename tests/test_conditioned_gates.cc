@@ -632,13 +632,37 @@ TEST_CASE("Conditioned non-Clifford gates match the dense oracle across conditio
         REQUIRE(merge_plan.frame_width == 0);
         REQUIRE(merge_plan.peak_active_width == 0);
 
+        // Fixed-true folding only joins a T region for exact +/-0.25 half-turns
+        // modulo 2, so near-T angles agree between fixed and random controls.
+        const auto replay_one = [](const std::string& source) {
+            const sampling::ExecutablePlan exec(frame_plan(clifft::parse(source)));
+            sampling::Executor executor(exec, 1);
+            const std::array<uint8_t, 2> records{1, 1};
+            const auto replay = exec.uses_runtime_frame() ? executor.replay_frame_shot(records)
+                                                          : executor.replay_shot(records);
+            REQUIRE(replay.reachable);
+            return std::exp(replay.log_probability);
+        };
+        const double fixed_prob =
+            replay_one("MPAD 1\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
+        const double random_prob =
+            2.0 * replay_one("MX 0\nREPEAT 4096 {\nCR_X(0.2500000000009) rec[-1] 1\n}\nMY 1\n");
+        REQUIRE(std::abs(fixed_prob - random_prob) <= 1e-12);
+        REQUIRE(std::abs(fixed_prob - 0.5) > 1e-9);
+
         // Large exact binary64 half-turn angles reduce modulo 4 half-turns
-        // without losing precision before multiplying by pi.
+        // without losing precision in both prepare_promotion and prepare_rotation.
         const SamplingPlan large_angle =
             check_exact("MX 0\nCR_X(1125899906842624.25) rec[-1] 1\nM 1");
         const SamplingPlan small_angle = check_exact("MX 0\nCR_X(0.25) rec[-1] 1\nM 1");
         require_distributions_equal(compute_exact_plan_distribution(small_angle),
                                     compute_exact_plan_distribution(large_angle));
+        const SamplingPlan large_active = sampling::plan_sampling(
+            clifft::trace(clifft::parse("H 0\nT 0\nR_X(1125899906842624.25) 0\nM 0")));
+        const SamplingPlan small_active =
+            sampling::plan_sampling(clifft::trace(clifft::parse("H 0\nT 0\nR_X(0.25) 0\nM 0")));
+        require_distributions_equal(compute_exact_plan_distribution(small_active),
+                                    compute_exact_plan_distribution(large_active));
 
         // Dormant |0> Z-phase rotations are global phases regardless of the record.
         const SamplingPlan phase_only = check_exact(

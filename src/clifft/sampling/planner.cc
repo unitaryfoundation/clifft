@@ -1884,8 +1884,9 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 }
                 const double alpha = hir.conditional_rotation_angle(op);
                 if (condition == AffineBool(true)) {
-                    if (const auto quarter = quarter_turn(alpha)) {
-                        regions->add_t_gate(i, *quarter, noise_signs.sign_for(i, next_noise_site));
+                    const double rem = std::remainder(alpha, 2.0);
+                    if (rem == 0.25 || rem == -0.25) {
+                        regions->add_t_gate(i, rem, noise_signs.sign_for(i, next_noise_site));
                         break;
                     }
                 }
