@@ -769,6 +769,19 @@ TEST_CASE("Weighted lifecycle diagnostics locate herald phase and reset corrupti
     REQUIRE(difference.starts_with(std::string(lifecycle_boundaries[boundary]) + ":"));
 }
 
+TEST_CASE("Online execution rounds near-T rotations before measurement",
+          "[noncomp][weighted_replay]") {
+    // Eight exact rotations return |0> up to global phase, so MX has equal branch weights.
+    const auto circuit = parse("REPEAT 8 {\nR_Y(0.2500000000009) 0\n}\nMX 0");
+    const auto replay = replay_physical_histories(
+        PreparedNonComputationalRequest(circuit, replay_model()), /*online=*/true);
+    REQUIRE(replay.states.size() == 2);
+    for (const auto& [history, state] : replay.states) {
+        CAPTURE(history.records);
+        CHECK(std::abs(state.weight - 0.5) < 1e-12);
+    }
+}
+
 TEST_CASE("Weighted repeated activation distinguishes zero dust and tiny joint support",
           "[noncomp][weighted_replay]") {
     const bool online = GENERATE(false, true);

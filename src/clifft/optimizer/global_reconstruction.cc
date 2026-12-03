@@ -1405,7 +1405,7 @@ class Dilation {
         const uint32_t a = fresh();
         auto sign = noise_sign(term);
         sign.constant ^= inverted;
-        rotations_.push_back({a, alpha, std::move(sign)});
+        rotations_.push_back({a, canonicalize_t_angle(alpha), std::move(sign)});
         gate(GateType::H, {a});
         controlled(a, term);
         gate(GateType::H, {a});
@@ -2709,7 +2709,6 @@ void fuse_reconstruction_rotations(std::vector<ReconstructionOperation>& operati
     const auto signed_half_turns = [](const ReconstructionOperation& op) {
         return op.sign.constant ? -op.half_turns : op.half_turns;
     };
-    const auto normalize_mod2 = [](double alpha) { return alpha - 2.0 * std::floor(alpha / 2.0); };
 
     SparseWords scratch;
     bool changed = true;
@@ -2732,15 +2731,15 @@ void fuse_reconstruction_rotations(std::vector<ReconstructionOperation>& operati
                 }
                 if (same_unsigned_axis(operations[i].axis, operations[j].axis) &&
                     operations[i].sign.words == operations[j].sign.words) {
-                    const double a_mod2 = normalize_mod2(signed_half_turns(operations[i]) +
-                                                         signed_half_turns(operations[j]));
+                    const double fused = std::remainder(
+                        signed_half_turns(operations[i]) + signed_half_turns(operations[j]), 2.0);
                     deleted[j] = 1;
                     changed = true;
-                    if (classify_clifford_rotation(a_mod2) == CliffordRotation::IDENTITY) {
+                    if (classify_clifford_rotation(fused) == CliffordRotation::IDENTITY) {
                         deleted[i] = 1;
                         break;
                     }
-                    operations[i].half_turns = a_mod2 > 1.0 ? a_mod2 - 2.0 : a_mod2;
+                    operations[i].half_turns = canonicalize_t_angle(fused);
                     operations[i].sign.constant = false;
                     operations[i].axis.set_sign(false);
                     continue;
@@ -2761,8 +2760,7 @@ void fuse_reconstruction_rotations(std::vector<ReconstructionOperation>& operati
                 changed = true;
                 continue;
             }
-            const double a_mod2 = normalize_mod2(signed_half_turns(operations[i]));
-            const auto clifford = classify_clifford_rotation(a_mod2);
+            const auto clifford = classify_clifford_rotation(signed_half_turns(operations[i]));
             if (!clifford) {
                 continue;
             }

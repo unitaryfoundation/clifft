@@ -56,8 +56,8 @@ struct InstrumentTraceOptions {
 //
 // This is the main entry point for the Front-End. It:
 // - Absorbs Clifford gates into the tableau
-// - Emits T_GATE ops for T/T_DAG and TPP/TPP_DAG
-// - Emits PHASE_ROTATION ops for SPP/SPP_DAG and non-Clifford rotations
+// - Emits T_GATE ops for T/T_DAG, TPP/TPP_DAG, and equivalent Pauli rotations
+// - Emits PHASE_ROTATION ops for other continuous rotations
 // - Absorbs R_X/R_Y/R_Z components within 1e-12 half-turns of a Clifford angle
 // - Emits HeisenbergOps for measurements
 // - Emits HeisenbergOps for classical feedback (CX/CY/CZ, CSPP/CSPP_DAG, and

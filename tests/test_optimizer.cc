@@ -534,16 +534,14 @@ TEST_CASE("Peephole: PHASE_ROTATION demotes to absorbed S and T gates", "[optimi
     REQUIRE(hir_sdag.ops.empty());
     REQUIRE(pass_sdag.fusions() == 1);
 
-    // 0.25 half-turns = T gate -> demoted to T_GATE
-    auto hir_t = hir_from("R_Z(0.25) 0");
+    auto hir_t = hir_from("R_Z(0.125) 0\nR_Z(0.125) 0");
     PeepholeFusionPass pass_t;
     pass_t.run(hir_t);
     REQUIRE(hir_t.ops.size() == 1);
     REQUIRE(hir_t.ops[0].op_type() == OpType::T_GATE);
     REQUIRE(hir_t.ops[0].is_dagger() == false);
 
-    // 1.75 half-turns = T_dag gate -> demoted to T_GATE
-    auto hir_tdag = hir_from("R_Z(1.75) 0");
+    auto hir_tdag = hir_from("R_Z(0.875) 0\nR_Z(0.875) 0");
     PeepholeFusionPass pass_tdag;
     pass_tdag.run(hir_tdag);
     REQUIRE(hir_tdag.ops.size() == 1);
@@ -570,6 +568,20 @@ TEST_CASE("Peephole: rotation canonicalization uses the shared tolerance", "[opt
     CHECK(hir_outside.ops[0].alpha() == outside);
     CHECK(outside_pass.fusions() == 0);
     CHECK(outside_pass.cancellations() == 0);
+
+    auto mixed = hir_from("R_X(0.2500000000009) 0\nR_X(0.125) 0");
+    PeepholeFusionPass{}.run(mixed);
+    REQUIRE(mixed.ops.size() == 1);
+    REQUIRE(mixed.ops[0].op_type() == OpType::PHASE_ROTATION);
+    CHECK(mixed.ops[0].alpha() == 0.375);
+
+    // The binary64 sum is just inside the T_DAG tolerance. Adding two to
+    // express it as a positive residue would round it outside the tolerance.
+    auto fused = hir_from("R_X(-0.125) 0\nR_X(-0.125000000001) 0");
+    PeepholeFusionPass{}.run(fused);
+    REQUIRE(fused.ops.size() == 1);
+    REQUIRE(fused.ops[0].op_type() == OpType::T_GATE);
+    CHECK(fused.ops[0].is_dagger());
 }
 
 TEST_CASE("Peephole: Pauli-valued rotation updates downstream signs and frame", "[optimizer]") {
