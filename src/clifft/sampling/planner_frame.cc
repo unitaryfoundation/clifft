@@ -335,6 +335,140 @@ void CoordinateFrame::localize_active(const PlannerPauli& measured, uint32_t act
     set_z_generator(active_width - 1, mapped_measured.view());
 }
 
+namespace {
+
+// Writes the symmetric difference of two block lists sorted by block: a merge
+// that drops blocks whose words cancel. Two long parities read a few rounds
+// apart share most of their blocks, so the result is usually far shorter than
+// either input and is not reserved up front.
+void xor_blocks(std::span<const PackedParity::Block> left,
+                std::span<const PackedParity::Block> right,
+                std::vector<PackedParity::Block>& merged) {
+    merged.clear();
+    size_t i = 0;
+    size_t j = 0;
+    while (i < left.size() || j < right.size()) {
+        if (j == right.size() || (i < left.size() && left[i].block < right[j].block)) {
+            merged.push_back(left[i++]);
+        } else if (i == left.size() || right[j].block < left[i].block) {
+            merged.push_back(right[j++]);
+        } else {
+            PackedParity::Block entry = left[i++];
+            uint64_t any = 0;
+            for (uint32_t lane = 0; lane < PackedParity::kBlockWords; ++lane) {
+                entry.words[lane] ^= right[j].words[lane];
+                any |= entry.words[lane];
+            }
+            ++j;
+            if (any != 0) {
+                merged.push_back(entry);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+PackedParity::PackedParity(const AffineBool& expression) : constant_(expression.constant()) {
+    assert(expression.is_canonical());
+    pack(expression.terms(), blocks_);
+}
+
+void PackedParity::pack(std::span<const SymbolId> terms, std::vector<Block>& blocks) {
+    for (size_t i = 0; i < terms.size();) {
+        const uint32_t block = index(terms[i]) / (64 * kBlockWords);
+        Block entry{block, {}};
+        while (i < terms.size() && index(terms[i]) / (64 * kBlockWords) == block) {
+            const uint32_t symbol = index(terms[i]);
+            entry.words[(symbol / 64) & (kBlockWords - 1)] |= uint64_t{1} << (symbol % 64);
+            ++i;
+        }
+        blocks.push_back(entry);
+    }
+}
+
+size_t PackedParity::num_terms() const noexcept {
+    size_t count = 0;
+    for (const Block& entry : blocks_) {
+        for (uint64_t word : entry.words) {
+            count += static_cast<size_t>(std::popcount(word));
+        }
+    }
+    return count;
+}
+
+AffineBool PackedParity::to_affine() const {
+    std::vector<SymbolId> terms;
+    terms.reserve(num_terms());
+    for (const Block& entry : blocks_) {
+        const size_t base_word = static_cast<size_t>(entry.block) * kBlockWords;
+        for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
+            uint64_t word = entry.words[lane];
+            while (word != 0) {
+                const auto bit = static_cast<uint32_t>(std::countr_zero(word));
+                terms.push_back(SymbolId{static_cast<uint32_t>((base_word + lane) * 64 + bit)});
+                word &= word - 1;
+            }
+        }
+    }
+    return AffineBool::from_canonical_terms(constant_, std::move(terms));
+}
+
+PackedParity& PackedParity::operator^=(const PackedParity& other) {
+    constant_ ^= other.constant_;
+    if (other.blocks_.empty()) {
+        return *this;
+    }
+    std::vector<Block> merged;
+    xor_blocks(blocks_, other.blocks_, merged);
+    blocks_ = std::move(merged);
+    return *this;
+}
+
+void PackedParity::assign(const PackedParity& other) {
+    constant_ = other.constant_;
+    if (blocks_.capacity() < other.blocks_.size()) {
+        blocks_.clear();
+        blocks_.reserve(std::max(other.blocks_.size(), 2 * blocks_.capacity()));
+    }
+    blocks_.assign(other.blocks_.begin(), other.blocks_.end());
+}
+
+PackedParity operator^(const PackedParity& left, const PackedParity& right) {
+    PackedParity result;
+    result.constant_ = left.constant_ != right.constant_;
+    xor_blocks(left.blocks_, right.blocks_, result.blocks_);
+    return result;
+}
+
+PackedParity& PackedParity::operator^=(const AffineBool& other) {
+    // A few terms, such as an operation's own noise sign or a branch symbol,
+    // toggle in place instead of rebuilding a long block list.
+    constexpr size_t kMaxInPlaceTerms = 8;
+    if (other.terms().size() > kMaxInPlaceTerms) {
+        return *this ^= PackedParity(other);
+    }
+    constant_ ^= other.constant();
+    for (SymbolId term : other.terms()) {
+        const uint32_t symbol = index(term);
+        const uint32_t block = symbol / (64 * kBlockWords);
+        const uint32_t lane = (symbol / 64) & (kBlockWords - 1);
+        const uint64_t mask = uint64_t{1} << (symbol % 64);
+        const auto it = std::ranges::lower_bound(blocks_, block, {}, &Block::block);
+        if (it == blocks_.end() || it->block != block) {
+            Block entry{block, {}};
+            entry.words[lane] = mask;
+            blocks_.insert(it, entry);
+            continue;
+        }
+        it->words[lane] ^= mask;
+        if ((it->words[0] | it->words[1] | it->words[2] | it->words[3]) == 0) {
+            blocks_.erase(it);
+        }
+    }
+    return *this;
+}
+
 SymbolicPauliFrame::SymbolicPauliFrame(uint32_t num_qubits, uint32_t num_symbols)
     : num_qubits_(num_qubits),
       num_symbols_(num_symbols),
@@ -354,15 +488,7 @@ void SymbolicPauliFrame::apply(const PlannerPauli& correction, const AffineBool&
 
 void SymbolicPauliFrame::apply(MaskView correction_x, MaskView correction_z,
                                const AffineBool& condition) {
-    const size_t num_words = (static_cast<size_t>(num_qubits_) + 63) / 64;
-    assert(correction_x.num_words() == num_words && correction_z.num_words() == num_words &&
-           "symbolic Pauli correction width must match the planner frame");
-
     const auto& terms = condition.terms();
-    const bool cond_constant = condition.constant();
-    if (terms.empty() && !cond_constant) {
-        return;
-    }
     cond_blocks_.clear();
     if (!terms.empty()) {
         assert(condition.is_canonical());
@@ -370,16 +496,27 @@ void SymbolicPauliFrame::apply(MaskView correction_x, MaskView correction_z,
             throw std::logic_error(
                 "sampling symbolic Pauli condition contains an out-of-range symbol");
         }
-        for (size_t i = 0; i < terms.size();) {
-            const uint32_t blk_idx = index(terms[i]) / (64 * kBlockWords);
-            BlockEntry entry{blk_idx, {}};
-            while (i < terms.size() && index(terms[i]) / (64 * kBlockWords) == blk_idx) {
-                const uint32_t sym = index(terms[i]);
-                entry.words[(sym / 64) & (kBlockWords - 1)] |= uint64_t{1} << (sym % 64);
-                ++i;
-            }
-            cond_blocks_.push_back(entry);
-        }
+        PackedParity::pack(terms, cond_blocks_);
+    }
+    apply_blocks(correction_x, correction_z, cond_blocks_, condition.constant());
+}
+
+void SymbolicPauliFrame::apply(MaskView correction_x, MaskView correction_z,
+                               const PackedParity& condition) {
+    assert(
+        (!condition.has_terms() ||
+         static_cast<size_t>(condition.blocks_.back().block) * 64 * kBlockWords < num_symbols_) &&
+        "symbolic Pauli condition must range over the frame's symbols");
+    apply_blocks(correction_x, correction_z, condition.blocks_, condition.constant());
+}
+
+void SymbolicPauliFrame::apply_blocks(MaskView correction_x, MaskView correction_z,
+                                      std::span<const BlockEntry> condition, bool cond_constant) {
+    const size_t num_words = (static_cast<size_t>(num_qubits_) + 63) / 64;
+    assert(correction_x.num_words() == num_words && correction_z.num_words() == num_words &&
+           "symbolic Pauli correction width must match the planner frame");
+    if (condition.empty() && !cond_constant) {
+        return;
     }
 
     // Noise corrections are usually one- or two-qubit Paulis. Iterating their
@@ -398,10 +535,12 @@ void SymbolicPauliFrame::apply(MaskView correction_x, MaskView correction_z,
             const uint32_t qubit = static_cast<uint32_t>(64 * word + bit);
             const uint64_t mask = uint64_t{1} << bit;
             if ((x_bits & mask) != 0) {
-                xor_packed_condition(x_rows_[qubit], x_constants_[qubit], cond_constant);
+                x_constants_[qubit] ^= static_cast<uint8_t>(cond_constant);
+                xor_packed_condition(x_rows_[qubit], condition);
             }
             if ((z_bits & mask) != 0) {
-                xor_packed_condition(z_rows_[qubit], z_constants_[qubit], cond_constant);
+                z_constants_[qubit] ^= static_cast<uint8_t>(cond_constant);
+                xor_packed_condition(z_rows_[qubit], condition);
             }
             support &= support - 1;
         }
@@ -415,6 +554,12 @@ AffineBool SymbolicPauliFrame::sign_for(const PlannerPauli& observable) {
 }
 
 AffineBool SymbolicPauliFrame::sign_for(MaskView observable_x, MaskView observable_z) {
+    read_sign(observable_x, observable_z, sign_scratch_);
+    return sign_scratch_.to_affine();
+}
+
+void SymbolicPauliFrame::read_sign(MaskView observable_x, MaskView observable_z,
+                                   PackedParity& sign) {
     const size_t num_words = (static_cast<size_t>(num_qubits_) + 63) / 64;
     assert(observable_x.num_words() == num_words && observable_z.num_words() == num_words &&
            "symbolic Pauli observable width must match the planner frame");
@@ -450,35 +595,14 @@ AffineBool SymbolicPauliFrame::sign_for(MaskView observable_x, MaskView observab
         }
     }
 
+    sign.constant_ = constant;
+    sign.blocks_.clear();
     if (hit_rows_.empty()) {
-        return AffineBool(constant);
+        return;
     }
-
     if (hit_rows_.size() == 1) {
-        const auto& single = *hit_rows_[0];
-        size_t term_count = 0;
-        for (const BlockEntry& entry : single) {
-            for (uint64_t w : entry.words) {
-                term_count += std::popcount(w);
-            }
-        }
-        std::vector<SymbolId> terms;
-        terms.reserve(term_count);
-        for (const BlockEntry& entry : single) {
-            const size_t base_word = static_cast<size_t>(entry.block) * kBlockWords;
-            for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
-                uint64_t word = entry.words[lane];
-                while (word != 0) {
-                    const uint32_t bit = std::countr_zero(word);
-                    const size_t symbol = (base_word + lane) * 64 + bit;
-                    assert(symbol < num_symbols_ &&
-                           "symbolic Pauli frame contains an out-of-range term");
-                    terms.push_back(SymbolId{static_cast<uint32_t>(symbol)});
-                    word &= word - 1;
-                }
-            }
-        }
-        return AffineBool::from_canonical_terms(constant, std::move(terms));
+        sign.blocks_ = *hit_rows_[0];
+        return;
     }
 
     uint32_t min_group = std::numeric_limits<uint32_t>::max();
@@ -496,49 +620,32 @@ AffineBool SymbolicPauliFrame::sign_for(MaskView observable_x, MaskView observab
         }
     }
 
-    size_t term_count = 0;
-    for (uint32_t group = min_group; group <= max_group; ++group) {
-        uint64_t dirty = dirty_groups_[group];
-        while (dirty != 0) {
-            const uint32_t b = (group << 6U) + static_cast<uint32_t>(std::countr_zero(dirty));
-            for (uint64_t w : scratch_blocks_[b]) {
-                term_count += std::popcount(w);
-            }
-            dirty &= dirty - 1;
-        }
-    }
-    std::vector<SymbolId> terms;
-    terms.reserve(term_count);
+    // Groups and the blocks within them are visited in ascending order, so
+    // the result is sorted by block.
     for (uint32_t group = min_group; group <= max_group; ++group) {
         uint64_t dirty = std::exchange(dirty_groups_[group], uint64_t{0});
         while (dirty != 0) {
             const uint32_t b = (group << 6U) + static_cast<uint32_t>(std::countr_zero(dirty));
-            const size_t base_word = static_cast<size_t>(b) * kBlockWords;
-            WordBlock& blk = scratch_blocks_[b];
-            for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
-                uint64_t word = std::exchange(blk[lane], uint64_t{0});
-                while (word != 0) {
-                    const uint32_t bit = std::countr_zero(word);
-                    const size_t symbol = (base_word + lane) * 64 + bit;
-                    assert(symbol < num_symbols_ &&
-                           "symbolic Pauli frame contains an out-of-range term");
-                    terms.push_back(SymbolId{static_cast<uint32_t>(symbol)});
-                    word &= word - 1;
-                }
+            const WordBlock words = std::exchange(scratch_blocks_[b], WordBlock{});
+            if ((words[0] | words[1] | words[2] | words[3]) != 0) {
+                sign.blocks_.push_back({b, words});
             }
             dirty &= dirty - 1;
         }
     }
-    return AffineBool::from_canonical_terms(constant, std::move(terms));
 }
 
-void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row, uint8_t& constant,
-                                              bool cond_constant) {
-    constant ^= static_cast<uint8_t>(cond_constant);
-    if (cond_blocks_.empty()) {
+void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row,
+                                              std::span<const BlockEntry> condition) {
+    // A long condition, such as a record fed back after many rounds, merges
+    // in one pass. Short ones, such as a noise symbol, update in place.
+    constexpr size_t kMaxInPlaceBlocks = 8;
+    if (condition.size() > kMaxInPlaceBlocks) {
+        // Swapping keeps both buffers, so repeated long writes do not allocate.
+        xor_blocks(row, condition, merge_scratch_);
+        row.swap(merge_scratch_);
         return;
     }
-
     auto xor_into_block = [](WordBlock& dst, const WordBlock& src) noexcept {
         uint64_t any = 0;
         for (uint32_t lane = 0; lane < kBlockWords; ++lane) {
@@ -549,7 +656,7 @@ void SymbolicPauliFrame::xor_packed_condition(std::vector<BlockEntry>& row, uint
     };
 
     size_t search_from = 0;
-    for (const BlockEntry& cb : cond_blocks_) {
+    for (const BlockEntry& cb : condition) {
         if (row.empty() || cb.block > row.back().block) {
             row.push_back(cb);
             search_from = row.size();

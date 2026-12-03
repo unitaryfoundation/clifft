@@ -98,9 +98,24 @@ class ExecutablePlanBuilder {
         [[nodiscard]] uint32_t prepare_constant(bool constant);
         [[nodiscard]] uint32_t prepare(const AffineBool& expression, uint32_t action_index,
                                        std::span<uint32_t> symbol_first_actions);
+        [[nodiscard]] uint32_t prepare_terms(bool constant,
+                                             std::span<const uint32_t> expression_terms,
+                                             uint32_t action_index,
+                                             std::span<uint32_t> symbol_first_actions);
         [[nodiscard]] uint32_t prepare_measurement_correction(
             const AffineBool& outcome, uint32_t branch, uint32_t action_index,
             std::span<uint32_t> symbol_first_actions);
+        [[nodiscard]] bool register_constant(uint32_t register_id) const noexcept {
+            return constants_[register_id] != 0;
+        }
+        [[nodiscard]] std::span<const uint32_t> register_terms(
+            uint32_t register_id) const noexcept {
+            const uint32_t begin = term_begins_[register_id];
+            const uint32_t end = register_id + 1 < term_begins_.size()
+                                     ? term_begins_[register_id + 1]
+                                     : static_cast<uint32_t>(terms_.size());
+            return std::span<const uint32_t>(terms_).subspan(begin, end - begin);
+        }
         [[nodiscard]] std::span<const uint32_t> terms() const noexcept { return terms_; }
         [[nodiscard]] std::span<const uint32_t> term_begins() const noexcept {
             return term_begins_;

@@ -165,6 +165,12 @@ ExecutablePlan ExecutablePlan::compact_outputs(SamplingOutputs outputs, bool ear
                                                   survivor_counts);
 }
 
+bool ExecutablePlan::has_symbol_definitions() const noexcept {
+    return std::ranges::any_of(actions_, [](const Action& action) {
+        return std::holds_alternative<ExecuteSymbolDefinition>(action);
+    });
+}
+
 std::vector<AffineBool> ExecutablePlan::affine_registers() const {
     std::vector<AffineBool> expressions;
     expressions.reserve(num_expression_registers());
@@ -177,6 +183,88 @@ std::vector<AffineBool> ExecutablePlan::affine_registers() const {
         }
     }
     return expressions;
+}
+
+ExecutablePlan::DerivedSymbolExpander::DerivedSymbolExpander(
+    uint32_t num_symbols, std::span<const AffineBool> expressions)
+    : expressions_(expressions), def_order_(num_symbols, kNotDerived) {}
+
+void ExecutablePlan::DerivedSymbolExpander::record_definition(uint32_t symbol,
+                                                              uint32_t register_id) {
+    assert(symbol < def_order_.size() && def_order_[symbol] == kNotDerived &&
+           register_id < expressions_.size() &&
+           "each derived symbol must be defined once by a valid register");
+    def_order_[symbol] = static_cast<uint32_t>(defs_.size());
+    defs_.push_back({symbol, register_id});
+}
+
+std::optional<AffineBool> ExecutablePlan::DerivedSymbolExpander::expand(
+    std::span<const AffineBool* const> seeds, bool initial_constant,
+    std::optional<size_t> max_terms, std::optional<size_t> search_budget) {
+    const bool any_derived =
+        !defs_.empty() && std::ranges::any_of(seeds, [&](const AffineBool* seed) {
+            return std::ranges::any_of(seed->terms(),
+                                       [&](SymbolId s) { return is_derived(index(s)); });
+        });
+    if (!any_derived) {
+        AffineBool combined = AffineBool::xor_all(seeds, initial_constant);
+        if (max_terms.has_value() && combined.terms().size() > *max_terms) {
+            return std::nullopt;
+        }
+        return combined;
+    }
+
+    bool constant = initial_constant;
+    heap_.clear();
+    base_terms_.clear();
+    size_t visited = 0;
+    const auto push_terms = [&](const AffineBool& expr) -> bool {
+        if (search_budget.has_value()) {
+            if (expr.terms().size() > *search_budget - visited) {
+                return false;
+            }
+            visited += expr.terms().size();
+        }
+        constant ^= expr.constant();
+        for (SymbolId term : expr.terms()) {
+            const uint32_t ord = def_order_[index(term)];
+            if (ord == kNotDerived) {
+                base_terms_.push_back(term);
+            } else {
+                heap_.push_back(ord);
+                std::ranges::push_heap(heap_);
+            }
+        }
+        return true;
+    };
+
+    for (const AffineBool* seed : seeds) {
+        if (!push_terms(*seed)) {
+            return std::nullopt;
+        }
+    }
+
+    while (!heap_.empty()) {
+        const uint32_t top_order = heap_.front();
+        bool odd = false;
+        while (!heap_.empty() && heap_.front() == top_order) {
+            std::ranges::pop_heap(heap_);
+            heap_.pop_back();
+            odd = !odd;
+        }
+        if (!odd) {
+            continue;
+        }
+        if (!push_terms(expressions_[defs_[top_order].register_id])) {
+            return std::nullopt;
+        }
+    }
+
+    AffineBool result(constant, std::move(base_terms_));
+    if (max_terms.has_value() && result.terms().size() > *max_terms) {
+        return std::nullopt;
+    }
+    return result;
 }
 
 std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) const {

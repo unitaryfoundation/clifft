@@ -19,8 +19,16 @@ namespace {
 template <typename>
 [[maybe_unused]] inline constexpr bool kAlwaysFalse = false;
 
-std::vector<SymbolId> xor_terms(const std::vector<SymbolId>& left,
-                                const std::vector<SymbolId>& right) {
+template <typename Id>
+void release_excess_capacity(std::vector<Id>& terms) {
+    // Heavy cancellation leaves a tiny parity inside a large input buffer.
+    // Reallocating once bounds retained memory across long record histories.
+    if (terms.capacity() > 16 && terms.size() * 4 < terms.capacity()) {
+        std::vector<Id>(terms.begin(), terms.end()).swap(terms);
+    }
+}
+
+std::vector<SymbolId> xor_terms(std::span<const SymbolId> left, std::span<const SymbolId> right) {
     // Canonical inputs are sorted and unique, so XOR is their symmetric
     // difference: a term present in both inputs cancels.
     std::vector<SymbolId> result;
@@ -37,6 +45,7 @@ std::vector<SymbolId> xor_terms(const std::vector<SymbolId>& left,
             ++j;
         }
     }
+    release_excess_capacity(result);
     return result;
 }
 
@@ -46,18 +55,20 @@ std::vector<Id> canonicalize_terms(std::vector<Id> terms) {
     // expressions one deterministic representation.
     std::sort(terms.begin(), terms.end(),
               [](Id left, Id right) { return index(left) < index(right); });
-    std::vector<Id> result;
+    size_t out = 0;
     for (size_t begin = 0; begin < terms.size();) {
         size_t end = begin + 1;
         while (end < terms.size() && terms[end] == terms[begin]) {
             ++end;
         }
-        if ((end - begin) % 2 != 0) {
-            result.push_back(terms[begin]);
+        if (((end - begin) & 1U) != 0) {
+            terms[out++] = terms[begin];
         }
         begin = end;
     }
-    return result;
+    terms.resize(out);
+    release_excess_capacity(terms);
+    return terms;
 }
 
 constexpr bool is_recognized_symbol_kind(SymbolKind kind) {
@@ -297,6 +308,59 @@ AffineBool::AffineBool(bool constant, std::vector<SymbolId> terms, CanonicalTerm
 
 AffineBool AffineBool::symbol(SymbolId id) {
     return AffineBool(false, {id}, CanonicalTermsTag{});
+}
+
+AffineBool AffineBool::xor_all(std::span<const AffineBool* const> values, bool constant) {
+    if (values.empty()) {
+        return AffineBool(constant);
+    }
+    if (values.size() == 1) {
+        return constant ? (*values[0] ^ true) : *values[0];
+    }
+    if (values.size() == 2) {
+        return (*values[0] ^ *values[1]) ^ constant;
+    }
+    std::vector<std::span<const SymbolId>> non_empty;
+    non_empty.reserve(values.size());
+    for (const AffineBool* value : values) {
+        constant ^= value->constant_;
+        if (!value->terms_.empty()) {
+            non_empty.emplace_back(value->terms_);
+        }
+    }
+    if (non_empty.empty()) {
+        return AffineBool(constant);
+    }
+    if (non_empty.size() == 1) {
+        return AffineBool::from_canonical_terms(
+            constant, std::vector<SymbolId>(non_empty[0].begin(), non_empty[0].end()));
+    }
+    if (non_empty.size() == 2) {
+        return AffineBool::from_canonical_terms(constant, xor_terms(non_empty[0], non_empty[1]));
+    }
+    // Pairwise sorted-merge reduction runs in O(T log k) total term work
+    // without re-sorting already canonical inputs.
+    std::vector<std::vector<SymbolId>> layer;
+    layer.reserve((non_empty.size() + 1) / 2);
+    for (size_t i = 0; i + 1 < non_empty.size(); i += 2) {
+        layer.push_back(xor_terms(non_empty[i], non_empty[i + 1]));
+    }
+    if ((non_empty.size() & 1U) != 0) {
+        const auto last = non_empty.back();
+        layer.emplace_back(last.begin(), last.end());
+    }
+    while (layer.size() > 1) {
+        std::vector<std::vector<SymbolId>> next;
+        next.reserve((layer.size() + 1) / 2);
+        for (size_t i = 0; i + 1 < layer.size(); i += 2) {
+            next.push_back(xor_terms(layer[i], layer[i + 1]));
+        }
+        if ((layer.size() & 1U) != 0) {
+            next.push_back(std::move(layer.back()));
+        }
+        layer = std::move(next);
+    }
+    return AffineBool::from_canonical_terms(constant, std::move(layer.front()));
 }
 
 AffineBool AffineBool::from_canonical_terms(bool constant, std::vector<SymbolId> terms) {
