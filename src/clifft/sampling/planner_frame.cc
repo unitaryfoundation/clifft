@@ -470,59 +470,90 @@ void SymbolicPauliFrame::pack_symbols_into_blocks(std::span<const SymbolId> term
 std::optional<SymbolicPauliFrame::CheckpointPlan> SymbolicPauliFrame::prepare_checkpoint(
     size_t max_row_terms) {
     const size_t threshold = std::max<size_t>(max_row_terms, 2 * size_t{num_qubits_} + 64);
-    if (max_term_bound_ <= threshold) {
+    if (max_term_bound_ <= threshold ||
+        emitted_terms_since_checkpoint_ < next_checkpoint_emitted_) {
         return std::nullopt;
     }
 
+    struct RowRef {
+        uint32_t row_id = 0;
+        uint32_t terms = 0;
+        const std::vector<BlockEntry>* row = nullptr;
+    };
+
     max_term_bound_ = 0;
     uint64_t total_frame_terms = 0;
-    std::vector<const std::vector<BlockEntry>*> non_empty_rows;
+    std::vector<RowRef> non_empty_rows;
     non_empty_rows.reserve(2 * size_t{num_qubits_});
     for (uint32_t q = 0; q < num_qubits_; ++q) {
         x_term_bounds_[q] = count_row_terms(x_rows_[q]);
         total_frame_terms += x_term_bounds_[q];
         max_term_bound_ = std::max(max_term_bound_, x_term_bounds_[q]);
         if (!x_rows_[q].empty()) {
-            non_empty_rows.push_back(&x_rows_[q]);
+            non_empty_rows.push_back({2 * q, x_term_bounds_[q], &x_rows_[q]});
         }
         z_term_bounds_[q] = count_row_terms(z_rows_[q]);
         total_frame_terms += z_term_bounds_[q];
         max_term_bound_ = std::max(max_term_bound_, z_term_bounds_[q]);
         if (!z_rows_[q].empty()) {
-            non_empty_rows.push_back(&z_rows_[q]);
+            non_empty_rows.push_back({2 * q + 1, z_term_bounds_[q], &z_rows_[q]});
         }
     }
-    // Amortize the O(total_frame_terms) basis definitions against consumer
-    // reads so wide short-depth circuits stay unfactored.
-    if (max_term_bound_ <= threshold || emitted_terms_since_checkpoint_ < 4 * total_frame_terms) {
+    if (max_term_bound_ <= threshold) {
+        next_checkpoint_emitted_ = 0;
+        return std::nullopt;
+    }
+    // Amortize the <= total_frame_terms basis definitions against consumer
+    // reads and remember the target so subsequent reads skip recounting.
+    const uint64_t required_emitted = 4 * total_frame_terms;
+    if (emitted_terms_since_checkpoint_ < required_emitted) {
+        next_checkpoint_emitted_ = required_emitted;
         return std::nullopt;
     }
 
+    // Prefer sparser rows as basis definitions when rows are linearly dependent.
+    std::ranges::sort(non_empty_rows, [](const RowRef& left, const RowRef& right) {
+        if (left.terms != right.terms) {
+            return left.terms < right.terms;
+        }
+        return left.row_id < right.row_id;
+    });
+
     std::vector<uint32_t> active_blocks;
-    for (const auto* row : non_empty_rows) {
-        for (const BlockEntry& entry : *row) {
+    for (const RowRef& ref : non_empty_rows) {
+        for (const BlockEntry& entry : *ref.row) {
             active_blocks.push_back(entry.block);
         }
     }
     std::ranges::sort(active_blocks);
     active_blocks.erase(std::ranges::unique(active_blocks).begin(), active_blocks.end());
     const size_t num_words = active_blocks.size() * kBlockWords;
+    const size_t mask_words = (non_empty_rows.size() + 63) / 64;
 
-    // Build the reduced row echelon basis D of the non-empty rows over F2.
-    // Because D[j][pivot(k)] == (j == k), each original row's coordinates in D
-    // are read directly from its unmodified bits at the pivot positions.
-    struct BasisRow {
+    // Select a linearly independent subset of the unmodified original rows via
+    // forward F2 elimination. Each echelon row tracks the subset of selected
+    // original rows whose XOR equals it, so dependent rows obtain their exact
+    // coordinates without emitting filled-in combinations.
+    struct EchelonRow {
         size_t pivot_word = 0;
         uint32_t pivot_bit = 0;
         std::vector<uint64_t> words;
+        std::vector<uint64_t> origin_mask;
     };
-    std::vector<BasisRow> basis;
-    basis.reserve(non_empty_rows.size());
+    std::vector<EchelonRow> echelon;
+    echelon.reserve(non_empty_rows.size());
     std::vector<uint64_t> candidate(num_words, 0);
-    for (const auto* row : non_empty_rows) {
+    std::vector<uint64_t> combo(mask_words, 0);
+
+    CheckpointPlan plan;
+    plan.basis_parities.reserve(non_empty_rows.size());
+    plan.row_basis_indices.resize(2 * size_t{num_qubits_});
+
+    for (const RowRef& ref : non_empty_rows) {
         std::ranges::fill(candidate, uint64_t{0});
+        std::ranges::fill(combo, uint64_t{0});
         size_t blk_idx = 0;
-        for (const BlockEntry& entry : *row) {
+        for (const BlockEntry& entry : *ref.row) {
             while (active_blocks[blk_idx] < entry.block) {
                 ++blk_idx;
             }
@@ -532,10 +563,13 @@ std::optional<SymbolicPauliFrame::CheckpointPlan> SymbolicPauliFrame::prepare_ch
                 candidate[base + lane] = entry.words[lane];
             }
         }
-        for (const BasisRow& existing : basis) {
+        for (const EchelonRow& existing : echelon) {
             if (((candidate[existing.pivot_word] >> existing.pivot_bit) & 1U) != 0) {
                 for (size_t w = existing.pivot_word; w < num_words; ++w) {
                     candidate[w] ^= existing.words[w];
+                }
+                for (size_t mw = 0; mw < mask_words; ++mw) {
+                    combo[mw] ^= existing.origin_mask[mw];
                 }
             }
         }
@@ -544,77 +578,49 @@ std::optional<SymbolicPauliFrame::CheckpointPlan> SymbolicPauliFrame::prepare_ch
             ++pw;
         }
         if (pw == num_words) {
+            auto& coords = plan.row_basis_indices[ref.row_id];
+            for (size_t mw = 0; mw < mask_words; ++mw) {
+                uint64_t bits = combo[mw];
+                while (bits != 0) {
+                    const uint32_t bit = static_cast<uint32_t>(std::countr_zero(bits));
+                    coords.push_back(static_cast<uint32_t>(64 * mw + bit));
+                    bits &= bits - 1;
+                }
+            }
             continue;
         }
         const uint32_t pb = static_cast<uint32_t>(std::countr_zero(candidate[pw]));
-        for (BasisRow& existing : basis) {
-            if (((existing.words[pw] >> pb) & 1U) != 0) {
-                for (size_t w = pw; w < num_words; ++w) {
-                    existing.words[w] ^= candidate[w];
-                }
-            }
-        }
+        const auto basis_index = static_cast<uint32_t>(plan.basis_parities.size());
+        plan.basis_parities.push_back(extract_row_parity(*ref.row, ref.terms));
+        plan.row_basis_indices[ref.row_id].push_back(basis_index);
+        combo[basis_index / 64] |= uint64_t{1} << (basis_index % 64);
         const auto insert_pos = std::ranges::lower_bound(
-            basis, std::pair{pw, pb}, {},
-            [](const BasisRow& item) { return std::pair{item.pivot_word, item.pivot_bit}; });
-        basis.insert(insert_pos, BasisRow{pw, pb, candidate});
-    }
-
-    CheckpointPlan plan;
-    plan.pivots.reserve(basis.size());
-    plan.basis_parities.reserve(basis.size());
-    for (const BasisRow& item : basis) {
-        const uint32_t pivot_block = active_blocks[item.pivot_word / kBlockWords];
-        const auto pivot_lane = static_cast<uint8_t>(item.pivot_word % kBlockWords);
-        plan.pivots.push_back({pivot_block, pivot_lane, uint64_t{1} << item.pivot_bit});
-        std::vector<SymbolId> terms;
-        for (size_t w = item.pivot_word; w < num_words; ++w) {
-            uint64_t word = item.words[w];
-            if (word == 0) {
-                continue;
-            }
-            const size_t base_symbol =
-                (static_cast<size_t>(active_blocks[w / kBlockWords]) * kBlockWords +
-                 (w % kBlockWords)) *
-                64;
-            while (word != 0) {
-                const uint32_t bit = static_cast<uint32_t>(std::countr_zero(word));
-                assert(base_symbol + bit < num_symbols_ &&
-                       "symbolic Pauli frame contains an out-of-range term");
-                terms.push_back(SymbolId{static_cast<uint32_t>(base_symbol + bit)});
-                word &= word - 1;
-            }
-        }
-        plan.basis_parities.push_back(AffineBool::from_canonical_terms(false, std::move(terms)));
+            echelon, std::pair{pw, pb}, {},
+            [](const EchelonRow& item) { return std::pair{item.pivot_word, item.pivot_bit}; });
+        echelon.insert(insert_pos, EchelonRow{pw, pb, candidate, combo});
     }
     return plan;
 }
 
 void SymbolicPauliFrame::finish_checkpoint(const CheckpointPlan& plan,
                                            std::span<const SymbolId> basis_symbols) {
-    assert(plan.pivots.size() == basis_symbols.size());
+    assert(plan.basis_parities.size() == basis_symbols.size());
+    assert(plan.row_basis_indices.size() == 2 * size_t{num_qubits_});
     max_term_bound_ = 0;
     emitted_terms_since_checkpoint_ = 0;
+    next_checkpoint_emitted_ = 0;
     std::vector<SymbolId> selected;
     selected.reserve(basis_symbols.size());
-    auto rewrite_row = [&](std::vector<BlockEntry>& row, uint32_t& term_bound) {
-        if (row.empty()) {
+    auto rewrite_row = [&](std::vector<BlockEntry>& row, uint32_t& term_bound,
+                           const std::vector<uint32_t>& basis_indices) {
+        if (basis_indices.empty()) {
+            assert(row.empty());
             term_bound = 0;
             return;
         }
         selected.clear();
-        size_t e = 0;
-        for (size_t k = 0; k < plan.pivots.size(); ++k) {
-            const PivotLocation& pivot = plan.pivots[k];
-            while (e < row.size() && row[e].block < pivot.block) {
-                ++e;
-            }
-            if (e == row.size()) {
-                break;
-            }
-            if (row[e].block == pivot.block && (row[e].words[pivot.lane] & pivot.mask) != 0) {
-                selected.push_back(basis_symbols[k]);
-            }
+        for (uint32_t idx : basis_indices) {
+            selected.push_back(basis_symbols[idx]);
         }
         std::ranges::sort(selected, [](SymbolId a, SymbolId b) { return index(a) < index(b); });
         pack_symbols_into_blocks(selected, row);
@@ -622,8 +628,8 @@ void SymbolicPauliFrame::finish_checkpoint(const CheckpointPlan& plan,
         max_term_bound_ = std::max(max_term_bound_, term_bound);
     };
     for (uint32_t q = 0; q < num_qubits_; ++q) {
-        rewrite_row(x_rows_[q], x_term_bounds_[q]);
-        rewrite_row(z_rows_[q], z_term_bounds_[q]);
+        rewrite_row(x_rows_[q], x_term_bounds_[q], plan.row_basis_indices[2 * size_t{q}]);
+        rewrite_row(z_rows_[q], z_term_bounds_[q], plan.row_basis_indices[2 * size_t{q} + 1]);
     }
 }
 

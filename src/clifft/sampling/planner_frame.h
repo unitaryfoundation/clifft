@@ -85,10 +85,12 @@ class SymbolicPauliFrame {
     [[nodiscard]] AffineBool sign_for(MaskView observable_x, MaskView observable_z);
     [[nodiscard]] AffineBool sign_for(const PlannerPauli& observable);
 
-    // Factors the whole frame across all non-empty rows via an F2 reduced row
-    // echelon basis once any row exceeds max_row_terms (and 2 * num_qubits + 64
-    // so a checkpoint always drops the maximum row size). Linearly independent
-    // basis symbols preserve every single- and multi-row cancellation.
+    // Factors the whole frame across all non-empty rows using a basis of
+    // linearly independent original rows once any row exceeds max_row_terms
+    // (and 2 * num_qubits + 64 so a checkpoint always drops the maximum row
+    // size) and consumer reads amortize the basis definitions. Emitting the
+    // unmodified independent rows avoids Gaussian-elimination fill-in while
+    // preserving every single- and multi-row cancellation.
     template <typename DefineSymbolFn>
     void checkpoint(size_t max_row_terms, DefineSymbolFn&& define_symbol) {
         std::optional<CheckpointPlan> plan = prepare_checkpoint(max_row_terms);
@@ -116,15 +118,9 @@ class SymbolicPauliFrame {
         WordBlock words{};
     };
 
-    struct PivotLocation {
-        uint32_t block = 0;
-        uint8_t lane = 0;
-        uint64_t mask = 0;
-    };
-
     struct CheckpointPlan {
-        std::vector<PivotLocation> pivots;
         std::vector<AffineBool> basis_parities;
+        std::vector<std::vector<uint32_t>> row_basis_indices;
     };
 
     [[nodiscard]] static uint32_t count_row_terms(const std::vector<BlockEntry>& row) noexcept;
@@ -141,6 +137,7 @@ class SymbolicPauliFrame {
     uint32_t num_symbols_;
     uint32_t max_term_bound_ = 0;
     uint64_t emitted_terms_since_checkpoint_ = 0;
+    uint64_t next_checkpoint_emitted_ = 0;
     std::vector<std::vector<BlockEntry>> x_rows_;
     std::vector<std::vector<BlockEntry>> z_rows_;
     std::vector<uint32_t> x_term_bounds_;

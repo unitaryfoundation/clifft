@@ -6,6 +6,7 @@
 #include "clifft/sampling/executable_plan.h"
 #include "clifft/sampling/executor.h"
 #include "clifft/sampling/planner.h"
+#include "clifft/sampling/sampler.h"
 #include "clifft/sampling/state_queries.h"
 
 #include "dense_circuit_oracle.h"
@@ -1053,7 +1054,56 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
         REQUIRE(saw_one);
     }
 
-    SECTION("repeated detectors and postselected MPARITY chains stay bounded") {
+    SECTION("sparse independent rows avoid checkpoint fill-in") {
+        const auto build_correlated_star = [](uint32_t width) {
+            std::string others;
+            std::string common = "X0";
+            for (uint32_t q = 1; q <= width; ++q) {
+                others += (q == 1 ? "" : " ") + std::to_string(q);
+                common += " X" + std::to_string(q);
+            }
+            return "E(0.001) " + common + "\nX_ERROR(0.001) " + others + "\nREPEAT " +
+                   std::to_string(4 * width + 1) +
+                   " {\nX_ERROR(0.001) 0\n}\n"
+                   "REPEAT 16 {\nM 0\n}\nM " +
+                   others + "\n";
+        };
+        const auto compile_star = [&](uint32_t width) {
+            HirModule hir = clifft::trace(clifft::parse(build_correlated_star(width)));
+            clifft::default_hir_pass_manager().run(hir);
+            SamplingPlan plan = plan_sampling(hir);
+            clifft::sampling::ExecutablePlan exec(plan);
+            return std::pair{std::move(plan), std::move(exec)};
+        };
+
+        const auto [plan_512, exec_512] = compile_star(512);
+        const auto [plan_1024, exec_1024] = compile_star(1024);
+        REQUIRE(count_defined_symbols(plan_512) > 0);
+        const double plan_ratio = static_cast<double>(count_plan_stored_terms(plan_1024)) /
+                                  static_cast<double>(count_plan_stored_terms(plan_512));
+        const double exec_ratio = static_cast<double>(exec_1024.num_expression_terms()) /
+                                  static_cast<double>(exec_512.num_expression_terms());
+        CAPTURE(plan_ratio, exec_ratio);
+        REQUIRE(plan_ratio <= 2.25);
+        REQUIRE(exec_ratio <= 2.25);
+    }
+
+    SECTION("cancelled multi-input XOR releases slack capacity") {
+        std::vector<SymbolId> base_terms;
+        base_terms.reserve(4096);
+        for (uint32_t s = 0; s < 4096; ++s) {
+            base_terms.push_back(SymbolId{s});
+        }
+        const AffineBool left = AffineBool::from_canonical_terms(false, base_terms);
+        const AffineBool right = left;
+        const AffineBool tail = AffineBool::symbol(SymbolId{4096});
+        const std::array<const AffineBool*, 3> inputs{&left, &right, &tail};
+        const AffineBool cancelled = AffineBool::xor_all(inputs, true);
+        REQUIRE(cancelled == (tail ^ true));
+        REQUIRE(cancelled.terms().capacity() <= 16);
+    }
+
+    SECTION("entrance-check cutoff and repeated detector deduplication") {
         const auto build_repeated_detectors = [](uint32_t count) {
             return "REPEAT " + std::to_string(count) +
                    " {\n"
@@ -1083,22 +1133,28 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
         CAPTURE(det_ratio);
         REQUIRE(det_ratio <= 2.25);
 
-        const auto build_postselected_chain = [](uint32_t links) {
-            std::string source = "H 0\nM 0\nR 0\n";
-            for (uint32_t i = 0; i < links; ++i) {
-                source += "H 0\nM 0\nR 0\nMPARITY rec[-1] rec[-2]\nDETECTOR rec[-1]\n";
+        // Odd parities of 4,095 vs. 4,097 forced noise bits straddle the
+        // entrance-check expansion bound on a derived-symbol MPARITY chain.
+        const auto build_forced_noise_chain = [](uint32_t flips) {
+            std::string source = "X_ERROR(1.0) 0\nMR 0\n";
+            for (uint32_t i = 1; i < flips; ++i) {
+                source += "X_ERROR(1.0) 0\nMR 0\nMPARITY rec[-1] rec[-2]\n";
             }
+            source += "DETECTOR rec[-1]\n";
             HirModule hir = clifft::trace(clifft::parse(source));
-            std::vector<uint8_t> mask(links, 1);
+            const std::array<uint8_t, 1> mask{1};
+            const std::array<uint8_t, 1> expected{0};
             return clifft::sampling::ExecutablePlan(
-                plan_sampling(hir, {.postselection_mask = mask}));
+                plan_sampling(hir, {.postselection_mask = mask, .expected_detectors = expected}));
         };
-        const auto ps_400 = build_postselected_chain(400);
-        const auto ps_800 = build_postselected_chain(800);
-        const clifft::sampling::EarlyPostselection checks_400(ps_400, true);
-        const clifft::sampling::EarlyPostselection checks_800(ps_800, true);
-        REQUIRE(checks_400.num_checks() == 0);
-        REQUIRE(checks_800.num_checks() == 0);
+        const auto ps_4095 = build_forced_noise_chain(4095);
+        const auto ps_4097 = build_forced_noise_chain(4097);
+        const clifft::sampling::EarlyPostselection checks_4095(ps_4095, true);
+        const clifft::sampling::EarlyPostselection checks_4097(ps_4097, true);
+        REQUIRE(checks_4095.num_checks() == 1);
+        REQUIRE(checks_4097.num_checks() == 0);
+        REQUIRE(clifft::sampling::sample_survivors(ps_4095, 64, 17, false).passed_shots == 0);
+        REQUIRE(clifft::sampling::sample_survivors(ps_4097, 64, 17, false).passed_shots == 0);
     }
 
     SECTION("unreset feedback loop with live runtime frame") {
