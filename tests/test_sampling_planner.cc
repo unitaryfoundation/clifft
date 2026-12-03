@@ -1152,7 +1152,7 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
         REQUIRE(longest_late_record == 1);
     }
 
-    SECTION("a parity read once after a feedback fan-out stays as on the full expansion") {
+    SECTION("repeated reads of an unchanged long parity store one reference each") {
         // A long parity on qubit 0 is copied to many qubits by feedback and
         // cleared again. Later measurements of qubit 0 repeat one unchanged
         // parity, so each stores a single reference.
