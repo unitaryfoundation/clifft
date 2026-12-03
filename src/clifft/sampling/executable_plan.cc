@@ -165,6 +165,12 @@ ExecutablePlan ExecutablePlan::compact_outputs(SamplingOutputs outputs, bool ear
                                                   survivor_counts);
 }
 
+bool ExecutablePlan::has_symbol_definitions() const noexcept {
+    return std::ranges::any_of(actions_, [](const Action& action) {
+        return std::holds_alternative<ExecuteSymbolDefinition>(action);
+    });
+}
+
 std::vector<AffineBool> ExecutablePlan::affine_registers() const {
     std::vector<AffineBool> expressions;
     expressions.reserve(num_expression_registers());
@@ -178,26 +184,6 @@ std::vector<AffineBool> ExecutablePlan::affine_registers() const {
     }
     return expressions;
 }
-
-namespace {
-
-void canonicalize_mod2_terms(std::vector<SymbolId>& terms) {
-    std::ranges::sort(terms);
-    size_t out = 0;
-    for (size_t i = 0; i < terms.size();) {
-        size_t j = i + 1;
-        while (j < terms.size() && terms[j] == terms[i]) {
-            ++j;
-        }
-        if (((j - i) & 1U) != 0) {
-            terms[out++] = terms[i];
-        }
-        i = j;
-    }
-    terms.resize(out);
-}
-
-}  // namespace
 
 ExecutablePlan::DerivedSymbolExpander::DerivedSymbolExpander(
     uint32_t num_symbols, std::span<const AffineBool> expressions)
@@ -215,13 +201,17 @@ void ExecutablePlan::DerivedSymbolExpander::record_definition(uint32_t symbol,
 std::optional<AffineBool> ExecutablePlan::DerivedSymbolExpander::expand(
     std::span<const AffineBool* const> seeds, bool initial_constant,
     std::optional<size_t> max_terms, std::optional<size_t> search_budget) {
-    if (seeds.size() == 1 &&
-        (defs_.empty() || std::ranges::none_of(seeds[0]->terms(),
-                                               [&](SymbolId s) { return is_derived(index(s)); }))) {
-        if (max_terms.has_value() && seeds[0]->terms().size() > *max_terms) {
+    const bool any_derived =
+        !defs_.empty() && std::ranges::any_of(seeds, [&](const AffineBool* seed) {
+            return std::ranges::any_of(seed->terms(),
+                                       [&](SymbolId s) { return is_derived(index(s)); });
+        });
+    if (!any_derived) {
+        AffineBool combined = AffineBool::xor_all(seeds, initial_constant);
+        if (max_terms.has_value() && combined.terms().size() > *max_terms) {
             return std::nullopt;
         }
-        return initial_constant ? (*seeds[0] ^ true) : *seeds[0];
+        return combined;
     }
 
     bool constant = initial_constant;
@@ -270,37 +260,11 @@ std::optional<AffineBool> ExecutablePlan::DerivedSymbolExpander::expand(
         }
     }
 
-    canonicalize_mod2_terms(base_terms_);
-    if (max_terms.has_value() && base_terms_.size() > *max_terms) {
+    AffineBool result(constant, std::move(base_terms_));
+    if (max_terms.has_value() && result.terms().size() > *max_terms) {
         return std::nullopt;
     }
-    return AffineBool::from_canonical_terms(constant, base_terms_);
-}
-
-AffineBool ExecutablePlan::DerivedSymbolExpander::combine_unexpanded(
-    std::span<const AffineBool* const> seeds, bool initial_constant) {
-    if (seeds.empty()) {
-        return AffineBool(initial_constant);
-    }
-    if (seeds.size() == 1) {
-        return initial_constant ? (*seeds[0] ^ true) : *seeds[0];
-    }
-    if (seeds.size() == 2) {
-        return (*seeds[0] ^ *seeds[1]) ^ initial_constant;
-    }
-    bool constant = initial_constant;
-    size_t total_terms = 0;
-    for (const AffineBool* seed : seeds) {
-        constant ^= seed->constant();
-        total_terms += seed->terms().size();
-    }
-    base_terms_.clear();
-    base_terms_.reserve(total_terms);
-    for (const AffineBool* seed : seeds) {
-        base_terms_.insert(base_terms_.end(), seed->terms().begin(), seed->terms().end());
-    }
-    canonicalize_mod2_terms(base_terms_);
-    return AffineBool::from_canonical_terms(constant, base_terms_);
+    return result;
 }
 
 std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) const {

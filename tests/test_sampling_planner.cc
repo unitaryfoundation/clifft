@@ -2,7 +2,9 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/hir_pass_manager.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/sampling/early_postselection.h"
 #include "clifft/sampling/executable_plan.h"
+#include "clifft/sampling/executor.h"
 #include "clifft/sampling/planner.h"
 #include "clifft/sampling/state_queries.h"
 
@@ -929,11 +931,8 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
         CAPTURE(plan_ratio, exec_ratio, syn_ratio);
         // Unfactored storage scales by ~4x when round count doubles; linear
         // storage stays near 2x across the plan, executable, and syndrome view.
-        REQUIRE(plan_ratio >= 1.7);
         REQUIRE(plan_ratio <= 2.35);
-        REQUIRE(exec_ratio >= 1.7);
         REQUIRE(exec_ratio <= 2.35);
-        REQUIRE(syn_ratio >= 1.7);
         REQUIRE(syn_ratio <= 2.35);
     }
 
@@ -977,11 +976,8 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
         const double syn_ratio = static_cast<double>(syn_400.num_expression_terms()) /
                                  static_cast<double>(syn_200.num_expression_terms());
         CAPTURE(plan_ratio, exec_ratio, syn_ratio);
-        REQUIRE(plan_ratio >= 1.85);
         REQUIRE(plan_ratio <= 2.15);
-        REQUIRE(exec_ratio >= 1.85);
         REQUIRE(exec_ratio <= 2.15);
-        REQUIRE(syn_ratio >= 1.85);
         REQUIRE(syn_ratio <= 2.15);
 
         // Cross-check MPARITY factoring with Pauli feedback against the exact
@@ -1000,8 +996,113 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
             clifft::test::compute_exact_hir_distribution(oracle_hir));
     }
 
-    SECTION("unreset feedback loop with runtime frame") {
-        const auto build_loop = [](uint32_t rounds) {
+    SECTION("correlated multi-row histories cancel across checkpoints") {
+        const auto build_three_row = [](uint32_t rounds) {
+            const std::string updates =
+                "H 3\nMR 3\nCX rec[-1] 0 rec[-1] 2\n"
+                "H 3\nMR 3\nCX rec[-1] 1 rec[-1] 2\n";
+            return "REPEAT " + std::to_string(rounds) + " {\n" + updates +
+                   "}\n"
+                   "REPEAT 20 {\n" +
+                   updates +
+                   "M 0\n"
+                   "}\n"
+                   "H 3\nMR 3\nCX rec[-1] 1\n"
+                   "X 1\nH 0\nH 2\nS 2\n"
+                   "REPEAT " +
+                   std::to_string(rounds) +
+                   " {\n"
+                   "MPP X0*Z1*Y2\n"
+                   "}\n";
+        };
+        const auto compile_three_row = [&](uint32_t rounds) {
+            HirModule hir = clifft::trace(clifft::parse(build_three_row(rounds)));
+            clifft::default_hir_pass_manager().run(hir);
+            SamplingPlan plan = plan_sampling(hir);
+            clifft::sampling::ExecutablePlan exec(plan);
+            return std::pair{std::move(plan), std::move(exec)};
+        };
+
+        const auto [plan_600, exec_600] = compile_three_row(600);
+        const auto [plan_1200, exec_1200] = compile_three_row(1200);
+        REQUIRE(count_defined_symbols(plan_600) > 0);
+        const double plan_ratio = static_cast<double>(count_plan_stored_terms(plan_1200)) /
+                                  static_cast<double>(count_plan_stored_terms(plan_600));
+        const double exec_ratio = static_cast<double>(exec_1200.num_expression_terms()) /
+                                  static_cast<double>(exec_600.num_expression_terms());
+        CAPTURE(plan_ratio, exec_ratio);
+        REQUIRE(plan_ratio <= 2.25);
+        REQUIRE(exec_ratio <= 2.25);
+
+        clifft::sampling::Executor executor(exec_600, /*seed=*/97);
+        const size_t total_records = exec_600.num_visible_records();
+        const size_t r_index = total_records - 601;
+        bool saw_zero = false;
+        bool saw_one = false;
+        for (int shot = 0; shot < 64; ++shot) {
+            executor.run_shot();
+            const auto records = executor.visible_records();
+            const uint8_t r = records[r_index];
+            saw_zero |= (r == 0);
+            saw_one |= (r == 1);
+            for (size_t k = total_records - 600; k < total_records; ++k) {
+                REQUIRE(records[k] == static_cast<uint8_t>(r ^ 1U));
+            }
+        }
+        REQUIRE(saw_zero);
+        REQUIRE(saw_one);
+    }
+
+    SECTION("repeated detectors and postselected MPARITY chains stay bounded") {
+        const auto build_repeated_detectors = [](uint32_t count) {
+            return "REPEAT " + std::to_string(count) +
+                   " {\n"
+                   "H 1\nMR 1\nCX rec[-1] 0\n"
+                   "}\n"
+                   "M 0\n"
+                   "REPEAT " +
+                   std::to_string(count) +
+                   " {\n"
+                   "DETECTOR rec[-1]\n"
+                   "}\n";
+        };
+        const auto compile_detectors = [&](uint32_t count) {
+            HirModule hir = clifft::trace(clifft::parse(build_repeated_detectors(count)));
+            clifft::default_hir_pass_manager().run(hir);
+            clifft::sampling::ExecutablePlan exec(plan_sampling(hir));
+            return exec.compact_outputs(
+                clifft::sampling::SamplingOutputs{clifft::sampling::RecordOutputs::Syndromes});
+        };
+        const auto syn_600 = compile_detectors(600);
+        const auto syn_1200 = compile_detectors(1200);
+        // Duplicate detector parities share one interned register.
+        REQUIRE(syn_600.num_expression_registers() <= 8);
+        REQUIRE(syn_1200.num_expression_registers() <= 8);
+        const double det_ratio = static_cast<double>(syn_1200.num_expression_terms()) /
+                                 static_cast<double>(syn_600.num_expression_terms());
+        CAPTURE(det_ratio);
+        REQUIRE(det_ratio <= 2.25);
+
+        const auto build_postselected_chain = [](uint32_t links) {
+            std::string source = "H 0\nM 0\nR 0\n";
+            for (uint32_t i = 0; i < links; ++i) {
+                source += "H 0\nM 0\nR 0\nMPARITY rec[-1] rec[-2]\nDETECTOR rec[-1]\n";
+            }
+            HirModule hir = clifft::trace(clifft::parse(source));
+            std::vector<uint8_t> mask(links, 1);
+            return clifft::sampling::ExecutablePlan(
+                plan_sampling(hir, {.postselection_mask = mask}));
+        };
+        const auto ps_400 = build_postselected_chain(400);
+        const auto ps_800 = build_postselected_chain(800);
+        const clifft::sampling::EarlyPostselection checks_400(ps_400, true);
+        const clifft::sampling::EarlyPostselection checks_800(ps_800, true);
+        REQUIRE(checks_400.num_checks() == 0);
+        REQUIRE(checks_800.num_checks() == 0);
+    }
+
+    SECTION("unreset feedback loop with live runtime frame") {
+        const auto build_static_loop = [](uint32_t rounds) {
             return "REPEAT " + std::to_string(rounds) +
                    " {\n"
                    "    DEPOLARIZE1(0.02) 0\n"
@@ -1010,19 +1111,48 @@ TEST_CASE("Sampling planner stores linear expression terms across repeated round
                    "}\n"
                    "H 0\nT 0\nH 0\nM 0\n";
         };
+        const SamplingPlan static_700 =
+            plan_sampling(clifft::trace(clifft::parse(build_static_loop(700))));
+        const SamplingPlan static_1400 =
+            plan_sampling(clifft::trace(clifft::parse(build_static_loop(1400))));
+        REQUIRE(count_defined_symbols(static_700) > 0);
+        const double static_ratio = static_cast<double>(count_plan_stored_terms(static_1400)) /
+                                    static_cast<double>(count_plan_stored_terms(static_700));
+        CAPTURE(static_ratio);
+        REQUIRE(static_ratio <= 2.4);
 
-        for (bool runtime_frame : {false, true}) {
-            CAPTURE(runtime_frame);
-            const SamplingPlan plan_600 = plan_sampling(
-                clifft::trace(clifft::parse(build_loop(600))), {.runtime_frame = runtime_frame});
-            const SamplingPlan plan_1200 = plan_sampling(
-                clifft::trace(clifft::parse(build_loop(1200))), {.runtime_frame = runtime_frame});
-            REQUIRE(count_defined_symbols(plan_600) > 0);
-            const double ratio = static_cast<double>(count_plan_stored_terms(plan_1200)) /
-                                 static_cast<double>(count_plan_stored_terms(plan_600));
-            CAPTURE(ratio);
-            REQUIRE(ratio >= 1.75);
-            REQUIRE(ratio <= 2.35);
+        const auto build_live_frame_loop = [](uint32_t rounds) {
+            return "H 1\nMX 0\nCS rec[-1] 1\nREPEAT " + std::to_string(rounds) +
+                   " {\n"
+                   "    DEPOLARIZE1(0.02) 0\n"
+                   "    MX 0\n"
+                   "    M 0\n"
+                   "}\n"
+                   "H 0\nCS rec[-2] 0\nS_DAG 0\nH 0\nM 0\nH 1\nM 1\n";
+        };
+        const SamplingPlan live_700 = plan_sampling(
+            clifft::trace(clifft::parse(build_live_frame_loop(700))), {.runtime_frame = true});
+        const SamplingPlan live_1400 = plan_sampling(
+            clifft::trace(clifft::parse(build_live_frame_loop(1400))), {.runtime_frame = true});
+        REQUIRE(count_defined_symbols(live_700) > 0);
+        const clifft::sampling::ExecutablePlan exec_live_700(live_700);
+        REQUIRE(exec_live_700.uses_runtime_frame());
+        const double live_ratio = static_cast<double>(count_plan_stored_terms(live_1400)) /
+                                  static_cast<double>(count_plan_stored_terms(live_700));
+        CAPTURE(live_ratio);
+        REQUIRE(live_ratio <= 2.4);
+
+        clifft::sampling::Executor executor(exec_live_700, /*seed=*/211);
+        for (int shot = 0; shot < 256; ++shot) {
+            executor.run_frame_shot();
+            const auto records = executor.visible_records();
+            const size_t n = records.size();
+            if (records[n - 4] == 1) {
+                REQUIRE(records[n - 2] == records[n - 3]);
+            }
+            if (records[0] == 0) {
+                REQUIRE(records[n - 1] == 0);
+            }
         }
     }
 }

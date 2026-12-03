@@ -3,11 +3,24 @@
 #include <algorithm>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 namespace clifft::sampling {
+
+namespace {
+
+// Entrance checks are an optional pre-action filter; scheduled detectors still
+// enforce every postselected parity during execution. Bound per-detector
+// expansion and retained branch-elimination storage so non-cancelling chains
+// cannot rebuild quadratic history.
+constexpr size_t kMaxEntranceExpandedTerms = 4096;
+constexpr size_t kEntranceExpandSearchBudget = 16384;
+constexpr size_t kMaxBranchBasisTerms = 4U << 20;
+
+}  // namespace
 
 std::vector<size_t> EarlyPostselection::schedule(const ExecutablePlan& plan, bool enabled) {
     std::vector<size_t> order(plan.actions_.size());
@@ -104,10 +117,14 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
         }
     }
 
-    ExecutablePlan::DerivedSymbolExpander expander(plan.num_symbols_, expressions);
+    std::optional<ExecutablePlan::DerivedSymbolExpander> expander;
+    if (plan.has_symbol_definitions()) {
+        expander.emplace(plan.num_symbols_, expressions);
+    }
     std::vector<AffineBool> records(size_t{plan.num_visible_records_} + plan.num_hidden_records_);
     std::vector<const AffineBool*> parity_seeds;
     std::map<uint32_t, AffineBool> branch_basis;
+    size_t branch_basis_terms = 0;
     std::map<uint32_t, AffineBool> noise_basis;
     const auto append_check = [&](AffineBool noise) {
         AffineBool registers(noise.constant());
@@ -142,7 +159,7 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteClassicalRecord>) {
                     records[typed.record] = expressions[typed.outcome.register_id];
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteSymbolDefinition>) {
-                    expander.record_definition(typed.symbol, typed.value.register_id);
+                    expander->record_definition(typed.symbol, typed.value.register_id);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
                     if (typed.write_records) {
                         for (uint32_t j = 0; j < typed.num_outputs; ++j) {
@@ -165,7 +182,18 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                         const auto record = plan.record_parity_terms_[typed.outcome.begin + term];
                         parity_seeds.push_back(&records[record]);
                     }
-                    AffineBool equation = *expander.expand(parity_seeds, typed.outcome.constant);
+                    AffineBool equation;
+                    if (expander.has_value()) {
+                        std::optional<AffineBool> expanded = expander->expand(
+                            parity_seeds, typed.outcome.constant, kMaxEntranceExpandedTerms,
+                            kEntranceExpandSearchBudget);
+                        if (!expanded.has_value()) {
+                            return;
+                        }
+                        equation = std::move(*expanded);
+                    } else {
+                        equation = AffineBool::xor_all(parity_seeds, typed.outcome.constant);
+                    }
                     while (true) {
                         const auto pivot = std::find_if(
                             equation.terms().rbegin(), equation.terms().rend(),
@@ -173,20 +201,32 @@ EarlyPostselection::EarlyPostselection(const ExecutablePlan& plan, bool enabled)
                         if (pivot == equation.terms().rend()) {
                             break;
                         }
-                        const auto [row, inserted] = branch_basis.emplace(index(*pivot), equation);
-                        if (inserted) {
+                        const auto found = branch_basis.find(index(*pivot));
+                        if (found == branch_basis.end()) {
+                            if (expander.has_value() &&
+                                equation.terms().size() >
+                                    kMaxBranchBasisTerms - branch_basis_terms) {
+                                return;
+                            }
+                            branch_basis_terms += equation.terms().size();
+                            branch_basis.emplace(index(*pivot), std::move(equation));
                             return;
                         }
-                        equation ^= row->second;
+                        equation ^= found->second;
+                        if (expander.has_value() &&
+                            equation.terms().size() > kMaxEntranceExpandedTerms) {
+                            return;
+                        }
                     }
                     while (!equation.terms().empty()) {
-                        const auto [row, inserted] =
-                            noise_basis.emplace(index(equation.terms().back()), equation);
-                        if (inserted) {
+                        const uint32_t pivot = index(equation.terms().back());
+                        const auto found = noise_basis.find(pivot);
+                        if (found == noise_basis.end()) {
+                            noise_basis.emplace(pivot, equation);
                             append_check(std::move(equation));
                             return;
                         }
-                        equation ^= row->second;
+                        equation ^= found->second;
                     }
                     if (equation.constant()) {
                         append_check(std::move(equation));

@@ -95,6 +95,9 @@ class AffineBool {
     AffineBool(bool constant, std::vector<SymbolId> terms);
 
     [[nodiscard]] static AffineBool symbol(SymbolId id);
+    // XORs multiple canonical expressions in O(T log T) total term work.
+    [[nodiscard]] static AffineBool xor_all(std::span<const AffineBool* const> values,
+                                            bool constant = false);
     // Planner internals can preserve storage when they already produced the
     // canonical ordering. Debug builds validate this precondition.
     [[nodiscard]] static AffineBool from_canonical_terms(bool constant,

@@ -199,6 +199,7 @@ class ExecutablePlan {
     friend class BatchPresampledProgram;
     friend class ExecutablePlanBuilder;
 
+    [[nodiscard]] bool has_symbol_definitions() const noexcept;
     [[nodiscard]] std::vector<AffineBool> affine_registers() const;
 
     // Expands affine expressions over ordered ExecuteSymbolDefinition nodes in
@@ -227,9 +228,6 @@ class ExecutablePlan {
             std::span<const AffineBool* const> seeds, bool initial_constant = false,
             std::optional<size_t> max_terms = std::nullopt,
             std::optional<size_t> search_budget = std::nullopt);
-
-        [[nodiscard]] AffineBool combine_unexpanded(std::span<const AffineBool* const> seeds,
-                                                    bool initial_constant = false);
 
       private:
         static constexpr uint32_t kNotDerived = std::numeric_limits<uint32_t>::max();

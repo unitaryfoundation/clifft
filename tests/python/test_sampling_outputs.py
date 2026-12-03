@@ -560,3 +560,14 @@ def test_long_surface_memory_and_mparity_chains_match_reference() -> None:
     corrupted = chain_res.measurements[:4].copy()
     corrupted[:, -1] ^= 1
     assert np.all(np.isneginf(clifft.record_probabilities(pure_prog, corrupted, return_log=True)))
+
+    # Postselecting a long running MPARITY chain bounds optional entrance-check
+    # expansion while scheduled detectors enforce every parity step.
+    ps_lines = ["H 0", "MR 0"]
+    for _ in range(36):
+        ps_lines.extend(["X_ERROR(0.02) 0", "MR 0", "MPARITY rec[-1] rec[-2]", "DETECTOR rec[-1]"])
+    ps_chain = clifft.compile("\n".join(ps_lines), postselection_mask=[1] * 36)
+    ps_survivors = clifft.sample_survivors(ps_chain, 4096, seed=113, keep_records="all")
+    assert ps_survivors.passed_shots > 0
+    assert not ps_survivors.detectors.any()
+    assert not ps_survivors.measurements[:, 2::2].any()

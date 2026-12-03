@@ -46,18 +46,19 @@ std::vector<Id> canonicalize_terms(std::vector<Id> terms) {
     // expressions one deterministic representation.
     std::sort(terms.begin(), terms.end(),
               [](Id left, Id right) { return index(left) < index(right); });
-    std::vector<Id> result;
+    size_t out = 0;
     for (size_t begin = 0; begin < terms.size();) {
         size_t end = begin + 1;
         while (end < terms.size() && terms[end] == terms[begin]) {
             ++end;
         }
-        if ((end - begin) % 2 != 0) {
-            result.push_back(terms[begin]);
+        if (((end - begin) & 1U) != 0) {
+            terms[out++] = terms[begin];
         }
         begin = end;
     }
-    return result;
+    terms.resize(out);
+    return terms;
 }
 
 constexpr bool is_recognized_symbol_kind(SymbolKind kind) {
@@ -297,6 +298,29 @@ AffineBool::AffineBool(bool constant, std::vector<SymbolId> terms, CanonicalTerm
 
 AffineBool AffineBool::symbol(SymbolId id) {
     return AffineBool(false, {id}, CanonicalTermsTag{});
+}
+
+AffineBool AffineBool::xor_all(std::span<const AffineBool* const> values, bool constant) {
+    if (values.empty()) {
+        return AffineBool(constant);
+    }
+    if (values.size() == 1) {
+        return constant ? (*values[0] ^ true) : *values[0];
+    }
+    if (values.size() == 2) {
+        return (*values[0] ^ *values[1]) ^ constant;
+    }
+    size_t total_terms = 0;
+    for (const AffineBool* value : values) {
+        constant ^= value->constant_;
+        total_terms += value->terms_.size();
+    }
+    std::vector<SymbolId> terms;
+    terms.reserve(total_terms);
+    for (const AffineBool* value : values) {
+        terms.insert(terms.end(), value->terms_.begin(), value->terms_.end());
+    }
+    return AffineBool::from_canonical_terms(constant, canonicalize_terms(std::move(terms)));
 }
 
 AffineBool AffineBool::from_canonical_terms(bool constant, std::vector<SymbolId> terms) {

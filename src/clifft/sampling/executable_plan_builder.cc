@@ -40,7 +40,7 @@ bool activates_new_x(const ApplyInstrument& instrument, uint32_t active_after) {
 
 inline constexpr double kMaxSparseBatchReadoutProbability = 0.05;
 inline constexpr size_t kCompactFrameInlineTerms = 16;
-inline constexpr size_t kCompactMaxExpandedTerms = 256;
+inline constexpr size_t kCompactMaxExpandedTerms = 1024;
 inline constexpr size_t kCompactExpandSearchBudget = 16384;
 
 // 64-bit FNV-1a seeds and multiplier for affine-expression register interning.
@@ -222,6 +222,26 @@ CLIFFT_BUILDER_FORCE_INLINE uint32_t ExecutablePlanBuilder::ExpressionInterner::
     return intern_appended(expression.constant(), tentative_begin, hash);
 }
 
+CLIFFT_BUILDER_FORCE_INLINE uint32_t ExecutablePlanBuilder::ExpressionInterner::prepare_terms(
+    bool constant, std::span<const uint32_t> expression_terms, uint32_t action_index,
+    std::span<uint32_t> symbol_first_actions) {
+    if (expression_terms.empty()) {
+        return prepare_constant(constant);
+    }
+    ensure_term_capacity(expression_terms.size());
+    const uint32_t tentative_begin = static_cast<uint32_t>(terms_.size());
+    uint64_t hash = constant ? kExpressionHashSeedTrue : kExpressionHashSeedFalse;
+    for (uint32_t sym : expression_terms) {
+        terms_.push_back(sym);
+        hash ^= sym;
+        hash *= kExpressionHashPrime;
+        if (!symbol_first_actions.empty()) {
+            symbol_first_actions[sym] = std::min(symbol_first_actions[sym], action_index);
+        }
+    }
+    return intern_appended(constant, tentative_begin, hash);
+}
+
 CLIFFT_BUILDER_FORCE_INLINE uint32_t
 ExecutablePlanBuilder::ExpressionInterner::prepare_measurement_correction(
     const AffineBool& outcome, uint32_t branch, uint32_t action_index,
@@ -323,138 +343,151 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
         }
     } else {
         const auto expressions = input.affine_registers();
-        ExecutablePlan::DerivedSymbolExpander expander(input.num_symbols_, expressions);
-        const size_t max_expanded_terms =
-            input.uses_runtime_frame() ? kCompactFrameInlineTerms : kCompactMaxExpandedTerms;
+        const bool has_derived = input.has_symbol_definitions();
         std::vector<AffineBool> records(size_t{input.num_visible_records_} +
                                         input.num_hidden_records_);
         std::vector<const AffineBool*> parity_seeds;
-        std::vector<uint8_t> live_derived(input.num_symbols_, 0);
-        const auto mark_live = [&](const AffineBool& expr) {
-            for (SymbolId sym : expr.terms()) {
-                if (expander.is_derived(index(sym))) {
-                    live_derived[index(sym)] = 1;
-                }
-            }
-        };
-        const auto simplify_expression = [&](ExecutablePlan::PreparedExpression expression) {
-            const AffineBool& original = expressions[expression.register_id];
-            const AffineBool* seed = &original;
-            std::optional<AffineBool> expanded =
-                expander.expand({&seed, 1}, false, max_expanded_terms, kCompactExpandSearchBudget);
-            AffineBool result = expanded ? std::move(*expanded) : original;
-            mark_live(result);
-            return result;
-        };
-        const auto simplify_parity = [&](ExecutablePlan::PreparedRecordParity value) {
+        const auto load_parity_seeds = [&](ExecutablePlan::PreparedRecordParity value) {
             parity_seeds.clear();
             parity_seeds.reserve(value.count);
             for (uint32_t term = 0; term < value.count; ++term) {
                 parity_seeds.push_back(&records[input.record_parity_terms_[value.begin + term]]);
             }
-            std::optional<AffineBool> expanded = expander.expand(
-                parity_seeds, value.constant, max_expanded_terms, kCompactExpandSearchBudget);
-            AffineBool result = expanded
-                                    ? std::move(*expanded)
-                                    : expander.combine_unexpanded(parity_seeds, value.constant);
-            mark_live(result);
-            return result;
         };
 
-        // Keep record snapshots factored while simplifying the expressions kept
-        // by the compact program. Cancelling detectors inline to base symbols,
-        // while non-cancelling chains keep only their live symbol definitions.
-        std::vector<AffineBool> simplified_expressions;
-        simplified_expressions.reserve(order.size());
-        for (size_t source_index : order) {
-            std::visit(
-                [&](const auto& typed) {
-                    using T = std::decay_t<decltype(typed)>;
-                    if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation> ||
-                                  std::is_same_v<T, ExecutablePlan::ExecutePromotion> ||
-                                  std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
-                        simplified_expressions.push_back(simplify_expression(typed.sign));
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
-                        simplified_expressions.push_back(simplify_expression(typed.condition));
-                    } else if constexpr (std::is_same_v<
-                                             T, ExecutablePlan::ExecuteDynamicFusedRotation>) {
-                        const auto& rotation = input.dynamic_fused_rotations_[typed.rotation_index];
-                        for (const auto& sign : rotation.sign_basis) {
-                            simplified_expressions.push_back(simplify_expression(sign));
+        std::vector<uint8_t> live_derived;
+        std::vector<uint8_t> staged_constants;
+        ExpressionInterner staged_interner(staged_constants);
+        std::vector<uint32_t> staged_registers;
+        if (has_derived) {
+            ExecutablePlan::DerivedSymbolExpander expander(input.num_symbols_, expressions);
+            const size_t max_expanded_terms =
+                input.uses_runtime_frame() ? kCompactFrameInlineTerms : kCompactMaxExpandedTerms;
+            live_derived.assign(input.num_symbols_, 0);
+            staged_interner.reserve(input.num_expression_registers(),
+                                    input.expression_dependencies_.targets_.size());
+            staged_registers.reserve(order.size());
+            uint32_t marked_registers = 0;
+            const auto stage = [&](const AffineBool& expr) {
+                const uint32_t reg_id = staged_interner.prepare(expr, 0, {});
+                if (reg_id >= marked_registers) {
+                    for (SymbolId sym : expr.terms()) {
+                        if (expander.is_derived(index(sym))) {
+                            live_derived[index(sym)] = 1;
                         }
-                    } else if constexpr (std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteActiveMeasurement> ||
-                                         std::is_same_v<
-                                             T, ExecutablePlan::ExecuteDormantMeasurement> ||
-                                         std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteFrameMeasurement>) {
-                        records[typed.record] = expressions[typed.correction.register_id] ^
-                                                AffineBool::symbol(SymbolId{typed.branch});
-                    } else if constexpr (std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteClassicalRecord>) {
-                        records[typed.record] = expressions[typed.outcome.register_id];
-                    } else if constexpr (std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteSymbolDefinition>) {
-                        expander.record_definition(typed.symbol, typed.value.register_id);
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteControlTable>) {
-                        for (uint32_t i = 0; i < typed.num_inputs; ++i) {
-                            simplified_expressions.push_back(simplify_expression(
-                                input.control_table_inputs_[typed.input_begin + i]));
-                        }
-                        if (typed.write_records) {
-                            for (uint32_t j = 0; j < typed.num_outputs; ++j) {
-                                const uint32_t sym =
-                                    input.control_table_outputs_[typed.output_begin + j];
-                                const uint32_t rec =
-                                    input.control_table_records_[typed.output_begin + j];
-                                records[rec] = AffineBool::symbol(SymbolId{sym});
-                            }
-                        }
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
-                        records[typed.record] ^= AffineBool::symbol(SymbolId{typed.flip});
-                        simplified_expressions.push_back(simplify_expression(typed.source));
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {
-                        if (!outputs.syndromes() && !typed.postselected) {
-                            return;
-                        }
-                        simplified_expressions.push_back(simplify_parity(typed.outcome));
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteObservable>) {
-                        if (!keep_observables) {
-                            return;
-                        }
-                        const auto* expression =
-                            std::get_if<ExecutablePlan::PreparedExpression>(&typed.outcome);
-                        simplified_expressions.push_back(
-                            expression
-                                ? simplify_expression(*expression)
-                                : simplify_parity(std::get<ExecutablePlan::PreparedRecordParity>(
-                                      typed.outcome)));
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation> ||
-                                         std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteFrameExpectation> ||
-                                         std::is_same_v<T, ExecutablePlan::ExecuteFusedRotation> ||
-                                         std::is_same_v<T,
-                                                        ExecutablePlan::ExecuteFrameRetirement> ||
-                                         std::is_same_v<T, ExecutablePlan::ExecuteFrameRelease>) {
-                    } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteInstrument> ||
-                                         std::is_same_v<T, ExecutablePlan::ExecuteBoundary>) {
-                        throw std::logic_error("fixed compact program contains a continuation");
-                    } else {
-                        static_assert(kAlwaysFalse<T>, "Unhandled compact action alternative");
                     }
-                },
-                input.actions_[source_index]);
-        }
-        records.clear();
-        records.shrink_to_fit();
+                    marked_registers = reg_id + 1;
+                }
+                staged_registers.push_back(reg_id);
+            };
+            const auto stage_expression = [&](ExecutablePlan::PreparedExpression expression) {
+                const AffineBool& original = expressions[expression.register_id];
+                const AffineBool* seed = &original;
+                std::optional<AffineBool> expanded = expander.expand(
+                    {&seed, 1}, false, max_expanded_terms, kCompactExpandSearchBudget);
+                stage(expanded ? *expanded : original);
+            };
+            const auto stage_parity = [&](ExecutablePlan::PreparedRecordParity value) {
+                load_parity_seeds(value);
+                std::optional<AffineBool> expanded = expander.expand(
+                    parity_seeds, value.constant, max_expanded_terms, kCompactExpandSearchBudget);
+                stage(expanded ? *expanded : AffineBool::xor_all(parity_seeds, value.constant));
+            };
 
-        for (size_t def = expander.num_definitions(); def-- > 0;) {
-            if (live_derived[expander.definition_symbol(def)] == 0) {
-                continue;
+            // Intern simplified expressions on the first pass so duplicate
+            // detector parities share one register before liveness pruning.
+            for (size_t source_index : order) {
+                std::visit(
+                    [&](const auto& typed) {
+                        using T = std::decay_t<decltype(typed)>;
+                        if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation> ||
+                                      std::is_same_v<T, ExecutablePlan::ExecutePromotion> ||
+                                      std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
+                            stage_expression(typed.sign);
+                        } else if constexpr (std::is_same_v<T,
+                                                            ExecutablePlan::ExecuteFrameClifford>) {
+                            stage_expression(typed.condition);
+                        } else if constexpr (std::is_same_v<
+                                                 T, ExecutablePlan::ExecuteDynamicFusedRotation>) {
+                            const auto& rotation =
+                                input.dynamic_fused_rotations_[typed.rotation_index];
+                            for (const auto& sign : rotation.sign_basis) {
+                                stage_expression(sign);
+                            }
+                        } else if constexpr (
+                            std::is_same_v<T, ExecutablePlan::ExecuteActiveMeasurement> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteDormantMeasurement> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement>) {
+                            records[typed.record] = expressions[typed.correction.register_id] ^
+                                                    AffineBool::symbol(SymbolId{typed.branch});
+                        } else if constexpr (std::is_same_v<
+                                                 T, ExecutablePlan::ExecuteClassicalRecord>) {
+                            records[typed.record] = expressions[typed.outcome.register_id];
+                        } else if constexpr (std::is_same_v<
+                                                 T, ExecutablePlan::ExecuteSymbolDefinition>) {
+                            expander.record_definition(typed.symbol, typed.value.register_id);
+                        } else if constexpr (std::is_same_v<T,
+                                                            ExecutablePlan::ExecuteControlTable>) {
+                            for (uint32_t i = 0; i < typed.num_inputs; ++i) {
+                                stage_expression(
+                                    input.control_table_inputs_[typed.input_begin + i]);
+                            }
+                            if (typed.write_records) {
+                                for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                                    const uint32_t sym =
+                                        input.control_table_outputs_[typed.output_begin + j];
+                                    const uint32_t rec =
+                                        input.control_table_records_[typed.output_begin + j];
+                                    records[rec] = AffineBool::symbol(SymbolId{sym});
+                                }
+                            }
+                        } else if constexpr (std::is_same_v<T,
+                                                            ExecutablePlan::ExecuteReadoutNoise>) {
+                            records[typed.record] ^= AffineBool::symbol(SymbolId{typed.flip});
+                            stage_expression(typed.source);
+                        } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {
+                            if (!outputs.syndromes() && !typed.postselected) {
+                                return;
+                            }
+                            stage_parity(typed.outcome);
+                        } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteObservable>) {
+                            if (!keep_observables) {
+                                return;
+                            }
+                            const auto* expression =
+                                std::get_if<ExecutablePlan::PreparedExpression>(&typed.outcome);
+                            if (expression != nullptr) {
+                                stage_expression(*expression);
+                            } else {
+                                stage_parity(
+                                    std::get<ExecutablePlan::PreparedRecordParity>(typed.outcome));
+                            }
+                        } else if constexpr (
+                            std::is_same_v<T, ExecutablePlan::ExecuteExpectation> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteFrameExpectation> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteFusedRotation> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteFrameRetirement> ||
+                            std::is_same_v<T, ExecutablePlan::ExecuteFrameRelease>) {
+                        } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteInstrument> ||
+                                             std::is_same_v<T, ExecutablePlan::ExecuteBoundary>) {
+                            throw std::logic_error("fixed compact program contains a continuation");
+                        } else {
+                            static_assert(kAlwaysFalse<T>, "Unhandled compact action alternative");
+                        }
+                    },
+                    input.actions_[source_index]);
             }
-            for (SymbolId sym : expressions[expander.definition_register(def)].terms()) {
-                if (expander.is_derived(index(sym))) {
-                    live_derived[index(sym)] = 1;
+            records.clear();
+            records.shrink_to_fit();
+
+            for (size_t def = expander.num_definitions(); def-- > 0;) {
+                if (live_derived[expander.definition_symbol(def)] == 0) {
+                    continue;
+                }
+                for (SymbolId sym : expressions[expander.definition_register(def)].terms()) {
+                    if (expander.is_derived(index(sym))) {
+                        live_derived[index(sym)] = 1;
+                    }
                 }
             }
         }
@@ -477,7 +510,26 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
         };
         const auto zero =
             ExecutablePlan::PreparedExpression{expressions_out.prepare_constant(false)};
-        size_t next_simplified = 0;
+        size_t next_staged = 0;
+        const auto prepare_staged = [&]() -> ExecutablePlan::PreparedExpression {
+            const uint32_t staged_id = staged_registers[next_staged++];
+            return {expressions_out.prepare_terms(staged_interner.register_constant(staged_id),
+                                                  staged_interner.register_terms(staged_id),
+                                                  static_cast<uint32_t>(output.actions_.size()),
+                                                  first_actions)};
+        };
+        const auto next_expr = [&](ExecutablePlan::PreparedExpression expression)
+            -> ExecutablePlan::PreparedExpression {
+            return has_derived ? prepare_staged() : prepare(expressions[expression.register_id]);
+        };
+        const auto next_parity =
+            [&](ExecutablePlan::PreparedRecordParity value) -> ExecutablePlan::PreparedExpression {
+            if (has_derived) {
+                return prepare_staged();
+            }
+            load_parity_seeds(value);
+            return prepare(AffineBool::xor_all(parity_seeds, value.constant));
+        };
         for (size_t source_index : order) {
             action_positions[source_index] = static_cast<uint32_t>(output.actions_.size());
             const auto append = [&](ExecutablePlan::Action action) {
@@ -495,16 +547,16 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                     if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation> ||
                                   std::is_same_v<T, ExecutablePlan::ExecutePromotion> ||
                                   std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
-                        typed.sign = prepare(simplified_expressions[next_simplified++]);
+                        typed.sign = next_expr(typed.sign);
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
-                        typed.condition = prepare(simplified_expressions[next_simplified++]);
+                        typed.condition = next_expr(typed.condition);
                         append(typed);
                     } else if constexpr (std::is_same_v<
                                              T, ExecutablePlan::ExecuteDynamicFusedRotation>) {
                         auto rotation = input.dynamic_fused_rotations_[typed.rotation_index];
                         for (auto& sign : rotation.sign_basis) {
-                            sign = prepare(simplified_expressions[next_simplified++]);
+                            sign = next_expr(sign);
                         }
                         typed.rotation_index =
                             static_cast<uint32_t>(output.dynamic_fused_rotations_.size());
@@ -516,6 +568,10 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                                              T, ExecutablePlan::ExecuteDormantMeasurement> ||
                                          std::is_same_v<T,
                                                         ExecutablePlan::ExecuteFrameMeasurement>) {
+                        if (!has_derived) {
+                            records[typed.record] = expressions[typed.correction.register_id] ^
+                                                    AffineBool::symbol(SymbolId{typed.branch});
+                        }
                         // Measurement records are internal scratch; requested outputs
                         // retain the original correction through their simplified parity.
                         typed.correction = zero;
@@ -523,9 +579,12 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                         append(typed);
                     } else if constexpr (std::is_same_v<T,
                                                         ExecutablePlan::ExecuteClassicalRecord>) {
+                        if (!has_derived) {
+                            records[typed.record] = expressions[typed.outcome.register_id];
+                        }
                     } else if constexpr (std::is_same_v<T,
                                                         ExecutablePlan::ExecuteSymbolDefinition>) {
-                        if (live_derived[typed.symbol] != 0) {
+                        if (has_derived && live_derived[typed.symbol] != 0) {
                             typed.value = prepare(expressions[typed.value.register_id]);
                             append(typed);
                         }
@@ -534,20 +593,32 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                             static_cast<uint32_t>(output.control_table_inputs_.size());
                         for (uint32_t i = 0; i < typed.num_inputs; ++i) {
                             output.control_table_inputs_.push_back(
-                                prepare(simplified_expressions[next_simplified++]));
+                                next_expr(input.control_table_inputs_[typed.input_begin + i]));
+                        }
+                        if (!has_derived && typed.write_records) {
+                            for (uint32_t j = 0; j < typed.num_outputs; ++j) {
+                                const uint32_t sym =
+                                    input.control_table_outputs_[typed.output_begin + j];
+                                const uint32_t rec =
+                                    input.control_table_records_[typed.output_begin + j];
+                                records[rec] = AffineBool::symbol(SymbolId{sym});
+                            }
                         }
                         typed.input_begin = new_input_begin;
                         typed.write_records = false;
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteReadoutNoise>) {
-                        typed.source = prepare(simplified_expressions[next_simplified++]);
+                        if (!has_derived) {
+                            records[typed.record] ^= AffineBool::symbol(SymbolId{typed.flip});
+                        }
+                        typed.source = next_expr(typed.source);
                         typed.record = 0;
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteDetector>) {
                         if (!outputs.syndromes() && !typed.postselected) {
                             return;
                         }
-                        const auto value = prepare(simplified_expressions[next_simplified++]);
+                        const auto value = next_parity(typed.outcome);
                         append(ExecutablePlan::ExecuteClassicalRecord{value, 0});
                         typed.outcome = {static_cast<uint32_t>(output.record_parity_terms_.size()),
                                          1, false};
@@ -557,7 +628,12 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                         if (!keep_observables) {
                             return;
                         }
-                        typed.outcome = prepare(simplified_expressions[next_simplified++]);
+                        const auto* expression =
+                            std::get_if<ExecutablePlan::PreparedExpression>(&typed.outcome);
+                        typed.outcome =
+                            expression ? next_expr(*expression)
+                                       : next_parity(std::get<ExecutablePlan::PreparedRecordParity>(
+                                             typed.outcome));
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteExpectation> ||
                                          std::is_same_v<T,
@@ -577,7 +653,7 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                 },
                 input.actions_[source_index]);
         }
-        assert(next_simplified == simplified_expressions.size() &&
+        assert(next_staged == staged_registers.size() &&
                "compact output staging must match emitted expressions");
         output.num_visible_records_ = 0;
         output.num_hidden_records_ = 1;
