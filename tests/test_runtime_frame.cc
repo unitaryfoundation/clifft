@@ -2730,6 +2730,7 @@ TEST_CASE("Groups of a sharing key stay apart through a frame", "[runtime_frame]
     const sampling::SharingKey key(executable);
     REQUIRE((key.num_bits() != 0) == c.noise_signed);
     REQUIRE(key.separates_groups() == c.separates);
+    REQUIRE(sampling::SharingKey::would_separate_groups(executable) == c.separates);
     constexpr uint32_t kCapacity = 300;
     const auto make = [&](bool share, const sampling::SharingKey* grouping) {
         return sampling::SharingExecutor(executable, noise, checks, kCapacity, 1, share, grouping,

@@ -410,8 +410,11 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             // After the capacity sweep, calibration changes one more setting of
             // the leading candidate at a time: the grouping of a shared batch,
             // then the noise preparation of a packed or shared one.
-            const bool tune_grouping = safe >= 2 && grouped && !options.group_by_noise &&
-                                       shared_preparation->sharing_key().separates_groups();
+            // The sharing key takes time to build, so it waits for a grouping
+            // trial that can run.
+            const bool tune_grouping =
+                safe >= 2 && grouped && !options.group_by_noise &&
+                SharingKey::would_separate_groups(shared_preparation->plan());
             const bool tune_noise = !options.noise_preparation && compiled.num_noise_sites() != 0;
             // Trials still to come after the capacity sweep: those later,
             // and one more of the baseline if another candidate leads by then.
@@ -486,10 +489,14 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 if (tune_grouping) {
                     auto alternative = leader;
                     alternative.policy.group_by_noise = !leader.policy.group_by_noise;
+                    // The capacity check builds the sharing key. Past the
+                    // deadline the sweep only records that the candidate went
+                    // untimed, so nothing is built for it.
                     if (leader.policy.sharing &&
-                        leader.policy.lane_capacity <=
-                            shared_capacity(*leader.policy.noise_mode,
-                                            alternative.policy.group_by_noise)) {
+                        (!sweep.has_time() ||
+                         leader.policy.lane_capacity <=
+                             shared_capacity(*leader.policy.noise_mode,
+                                             alternative.policy.group_by_noise))) {
                         measure(alternative, later);
                     }
                     --later;

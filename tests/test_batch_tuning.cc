@@ -604,6 +604,36 @@ TEST_CASE("Batch tuning accepts a baseline whose second timing ran past its firs
     REQUIRE(report.batch_size == 64);
 }
 
+TEST_CASE("Batch tuning accepts a baseline first rated by its second timing") {
+    using clifft::sampling::batch_detail::BatchTuningSweep;
+    // Preparing the baseline takes longer than its first slice, so that trial
+    // runs no probe. Timed at the end, the baseline is slower than the
+    // alternative by more than the margin.
+    const BatchTuningCandidate baseline{{256, 1, true}, 64, 64};
+    const BatchTuningCandidate alternative{{64, 1, true}, 64, 64};
+    double clock = 0;
+    uint32_t baseline_trials = 0;
+    const auto make_probe = [&](BatchExecutionPolicy policy) {
+        if (policy.lane_capacity == 256 && ++baseline_trials == 1) {
+            clock += 0.09;
+        }
+        const double rate = policy.lane_capacity == 64 ? 80000.0 : 40000.0;
+        return [&, rate](uint32_t shots, uint64_t) { clock += shots / rate; };
+    };
+    BatchTuningSweep sweep(baseline.policy, 1, 0.25, clifft::seed_root_from_seed(42),
+                           [&] { return clock; });
+    REQUIRE_FALSE(sweep.measure(baseline, 3, make_probe));
+    REQUIRE(sweep.measure(alternative, 2, make_probe));
+    REQUIRE_FALSE(sweep.confirm_baseline(baseline, make_probe));
+    const auto report = sweep.finish();
+    REQUIRE(report.trials.size() == 3);
+    REQUIRE(report.trials.front().warmup_shots == 0);
+    REQUIRE(report.trials.front().shots == 0);
+    REQUIRE(report.trials.back().shots_per_second() == Catch::Approx(40000));
+    REQUIRE(report.sufficient_measurements);
+    REQUIRE(report.batch_size == 64);
+}
+
 TEST_CASE("Batch tuning explores above the automatic width cutoff with bounded storage") {
     const auto plan =
         compile_tuning_plan("H 0 1 2 3 4 5 6 7 8\nT 0 1 2 3 4 5 6 7 8\nM 0 1 2 3 4 5 6 7 8");

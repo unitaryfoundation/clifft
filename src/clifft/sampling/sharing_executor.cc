@@ -48,6 +48,18 @@ SharingKey::SharingKey(const ExecutablePlan& plan) : plan_(&plan) {
     }
 }
 
+bool SharingKey::would_separate_groups(const ExecutablePlan& plan) {
+    const auto required = plan.rotation_sign_registers();
+    for (uint32_t symbol = 0; symbol < plan.num_symbols_; ++symbol) {
+        for (uint32_t reg : plan.expression_dependencies_.dependent_registers(symbol)) {
+            if (required[reg]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatchNoise& noise,
                                  const EarlyPostselection& checks, uint32_t lane_capacity,
                                  uint32_t initial_states, bool share, const SharingKey* key,

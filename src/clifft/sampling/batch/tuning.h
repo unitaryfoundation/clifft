@@ -95,7 +95,7 @@ class BatchTuningSweep {
         if (!rated) {
             return false;
         }
-        if (!baseline_selection_rate_) {
+        if (candidate.policy == baseline_) {
             baseline_selection_rate_ = rated->selection_rate;
             baseline_timed_ = report_.trials.back().shots != 0;
         }
@@ -118,7 +118,7 @@ class BatchTuningSweep {
     template <typename MakeProbe>
     bool confirm_baseline(const BatchTuningCandidate& baseline, MakeProbe&& make_probe) {
         assert(baseline.policy == baseline_ && "only the baseline is timed twice");
-        if (selection_ == baseline_ || !baseline_selection_rate_) {
+        if (selection_ == baseline_) {
             return false;
         }
         const auto rated = time_candidate(baseline, 1, make_probe);
@@ -126,7 +126,8 @@ class BatchTuningSweep {
             return false;
         }
         baseline_timed_ = baseline_timed_ || report_.trials.back().shots != 0;
-        if (rated->selection_rate <= *baseline_selection_rate_) {
+        // Setup can use up the baseline's first slice and leave it unrated.
+        if (baseline_selection_rate_ && rated->selection_rate <= *baseline_selection_rate_) {
             return false;
         }
         baseline_selection_rate_ = rated->selection_rate;
@@ -155,7 +156,7 @@ class BatchTuningSweep {
         // when another candidate was timed after its own.
         const auto timed = [](const BatchTuningTrial& trial) { return trial.shots != 0; };
         const bool baseline_rated =
-            !report_.trials.empty() && report_.trials.front().shots_per_second() > 0 &&
+            baseline_selection_rate_.has_value() &&
             (baseline_timed_ || std::ranges::none_of(report_.trials, timed));
         report_.sufficient_measurements = measured_ >= 2 && baseline_rated;
         if (!report_.sufficient_measurements) {
@@ -344,7 +345,7 @@ class BatchTuningSweep {
     BatchExecutionPolicy selection_;
     BatchTuningReport report_;
     double best_selection_rate_ = 0;
-    // The baseline's rate, once the first candidate has been timed.
+    // The faster rate of the baseline's trials, once one of them has a rate.
     std::optional<double> baseline_selection_rate_;
     // Whether a trial of the baseline ran probes after its first.
     bool baseline_timed_ = false;
