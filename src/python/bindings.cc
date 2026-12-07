@@ -735,8 +735,8 @@ NB_MODULE(_clifft_core, m) {
         .def_prop_ro("used_warmup", &clifft::sampling::BatchTuningTrial::used_warmup,
                      "Whether throughput comes from the first probe only.")
         .def_prop_ro("shots_per_second", &clifft::sampling::BatchTuningTrial::shots_per_second,
-                     "Attempted-shot throughput of the fastest timed probe, which selection "
-                     "compares, or zero without timing data.")
+                     "Attempted-shot throughput of the fastest timed probe, or zero without "
+                     "timing data.")
         .def("__repr__", [](const clifft::sampling::BatchTuningTrial& trial) {
             return "BatchTuningTrial(sharing=" + std::string(trial.sharing ? "True" : "False") +
                    ", batch_size=" + std::to_string(trial.batch_size) +
@@ -2050,15 +2050,15 @@ NB_MODULE(_clifft_core, m) {
         "exceeding it during a split raises RuntimeError. Effective settings are\n"
         "recorded on result.execution.\n\n"
         "execution='tune' times candidate configurations before running all requested "
-        "shots with the fastest. It varies each of batch_size, sharing, group_by_noise, "
-        "and noise_preparation left on 'auto' and keeps the values the call sets. "
+        "shots with the fastest. It varies any of batch_size, sharing, group_by_noise, "
+        "and noise_preparation left on 'auto' and keeps explicit overrides. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. The selected "
         "configuration and timings are in result.batch_tuning. Timing-based selection need "
         "not replay for a fixed seed.\n\n"
         "execution=result.execution runs with the CPU settings an earlier result recorded: "
         "its batch size, sharing, grouping, noise preparation, worker layout, and state "
-        "bound. It repeats a calibrated call without calibrating again, and with the same "
+        "budget. It repeats a calibrated call without calibrating again, and with the same "
         "program, shots, seed, and outputs it returns the same rows. threads is then "
         "ignored, and the settings it replaces must keep their defaults.\n\n"
         "keep_records=True or 'all' retains all outputs; 'syndromes' retains detectors "
@@ -2143,7 +2143,7 @@ NB_MODULE(_clifft_core, m) {
         "and a positive integer requests a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
         "execution='tune' times candidate batch sizes before running all requested shots "
-        "with the fastest; a batch_size the call sets leaves nothing to time. "
+        "with the fastest; an explicit batch_size skips calibration. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
@@ -2221,7 +2221,7 @@ NB_MODULE(_clifft_core, m) {
         "a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
         "execution='tune' times candidate batch sizes before running all requested shots "
-        "with the fastest; a batch_size the call sets leaves nothing to time. "
+        "with the fastest; an explicit batch_size skips calibration. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. "
         "The selected configuration and timings are in result.batch_tuning. "
@@ -2310,15 +2310,15 @@ NB_MODULE(_clifft_core, m) {
         "nonzero-width plans); exceeding it during a split raises RuntimeError.\n"
         "Effective settings are recorded on result.execution.\n\n"
         "execution='tune' times candidate configurations before running all requested "
-        "shots with the fastest. It varies each of batch_size, sharing, group_by_noise, "
-        "and noise_preparation left on 'auto' and keeps the values the call sets. "
+        "shots with the fastest. It varies any of batch_size, sharing, group_by_noise, "
+        "and noise_preparation left on 'auto' and keeps explicit overrides. "
         "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
         "Trials are extra work and are excluded from returned rows and counts. The selected "
         "configuration and timings are in result.batch_tuning. Timing-based selection need "
         "not replay for a fixed seed.\n\n"
         "execution=result.execution runs with the CPU settings an earlier result recorded: "
         "its batch size, sharing, grouping, noise preparation, worker layout, and state "
-        "bound. It repeats a calibrated call without calibrating again, and with the same "
+        "budget. It repeats a calibrated call without calibrating again, and with the same "
         "program, shots, seed, and outputs it returns the same rows. threads is then "
         "ignored, and the settings it replaces must keep their defaults.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"

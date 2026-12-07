@@ -82,14 +82,14 @@ Packed and shared execution cannot be combined with intra-shot workers.
 
 ## Budgeted calibration
 
-The default `execution="auto"` chooses a configuration from conservative
-plan-only rules and may miss a faster one for your circuit. Set
-`execution="tune"` to briefly measure candidates on your circuit, machine, and
-call settings, then run all requested shots with the fastest one. Calibration
-varies each of `batch_size`, `sharing`, `group_by_noise`, and
-`noise_preparation` left on `"auto"` and keeps the values you set. It takes its
-whole time budget, so it pays off on long sampling jobs and on repeated calls
-that reuse its selection.
+The default `execution="auto"` uses conservative plan-based heuristics and may
+miss a faster configuration for your circuit. Set `execution="tune"` to briefly
+measure candidate configurations for your circuit, machine, and call settings,
+then run all requested shots with the fastest choice. Calibration varies any of
+`batch_size`, `sharing`, `group_by_noise`, and `noise_preparation` left on
+`"auto"` and keeps explicit overrides. Because calibration adds up to
+`tuning_budget_seconds` of overhead, it pays off on longer sampling jobs and on
+repeated calls that reuse its selection.
 
 ```python
 import clifft
@@ -107,9 +107,8 @@ print(result.batch_tuning.batch_size)
 
 ### Reusing a calibrated configuration
 
-Calibration costs its time budget on every `execution="tune"` call. A job that
-samples in many calls should calibrate once and pass the first result's
-`execution` to the rest:
+Calibration runs on every `execution="tune"` call. For repeated sampling with
+the same workload, calibrate once and pass `result.execution` to later calls:
 
 <!--pytest-codeblocks:cont-->
 ```python
@@ -117,68 +116,47 @@ later = clifft.sample(program, shots=100_000, execution=result.execution)
 assert later.execution == result.execution
 ```
 
-`execution` carries the batch size, sharing, grouping, noise preparation,
-worker layout, and state bound that `result.execution` recorded, so those
-arguments must be left at their defaults and `threads` is ignored. Any result's
-`execution` works, tuned or not. With the same program, shots, seed, and
-`keep_records`, the call returns the same rows, which also makes this the way
-to replay a calibrated run. An explicit `intra_shot_min_active_width` is not
-recorded and must be passed again. Retune when the workload or machine
-changes; selections are not cached on the program.
+Passing a recorded `SamplingExecution` reuses its batch size, sharing,
+grouping, noise preparation, worker layout, and state budget, so leave those
+arguments at their defaults (`threads` is ignored). Any result's `execution`
+works, tuned or not. With the same program, shots, seed, and `keep_records`, it
+also reproduces the exact rows of a calibrated run. Pass
+`intra_shot_min_active_width` again if you set one explicitly. Retune when the
+workload or machine changes; selections are not cached on the program.
 
-### What calibration measures
+### Budget and limits
 
-Calibration first sweeps batch capacities: ordinary scalar and packed
-execution, and shared execution where the plan supports it. With
-`sharing="auto"` it compares both. On a plan without coefficients the shared
-candidates are packed batches of up to 8192 lanes with early postselection.
-It then varies one setting of the fastest candidate at a time: `group_by_noise`
-for a shared batch, then `noise_preparation` for a packed or shared batch.
-`SITE_ROWS` keeps one bit per expression register for every noise outcome, and
-that table stays with the `Program`, so calibration tries it only while the
-table is under 64 MiB. Set `noise_preparation` to use a larger one.
-Explicit settings are kept. A numeric `batch_size` replaces the capacity sweep
-with that one capacity, timed in ordinary execution and, with `sharing="auto"`,
-in shared execution where every lane can hold its own state. An explicit
-`sharing`, `group_by_noise`, or `noise_preparation` is not varied.
-
-Each candidate is timed until its rate stops rising, since new workers
-take a few batches to warm up, and a candidate that settles under half the
-rate of the current best after four timed probes stops there, which leaves more
-of the budget for close candidates.
-A candidate replaces the current best only when it measures more than 3%
-faster, and the automatic choice, which is timed first, is timed once more
-before another candidate replaces it. Calibration therefore keeps `auto`
-unless an alternative is clearly ahead.
-
-Ordinary workers are built on every call, so their setup counts against a
-candidate over the requested shots. Shared workers stay with the `Program`
-between calls, so shared candidates compare by warm throughput, and the
-selected trial's workers serve the requested shots. Until the sweep ends, the
-workers of the leading shared trial are held beside those of the trial being
-timed, so calibration can use twice the shared state memory of one call.
+Calibration sweeps eligible batch capacities (comparing ordinary and shared
+execution when `sharing="auto"`), then tries `group_by_noise` and
+`noise_preparation` on the leading candidate. A numeric `batch_size` skips the
+capacity sweep, and any explicit `sharing`, `group_by_noise`, or
+`noise_preparation` override stays fixed. Calibration favors `"auto"` unless an
+alternative is measurably faster.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
-calibration time: in-progress calibration trials can finish after the deadline
-before the requested shots run. A trial runs at least one full batch on each
-worker, so a circuit whose batches take longer than the budget overruns it by
-about one such trial. Keep these points in mind:
+calibration time: in-progress trials can finish after the deadline before the
+requested shots run, and each trial runs at least one full batch per worker, so
+slow batches can overrun the budget. Keep these points in mind:
 
 - Calibration shots are extra and discarded; all requested shots still run.
   Trial results are excluded from the returned counts and estimates.
 - Batch sizes that exceed the worker memory limits are excluded. If none fit,
   Clifft samples without batching and skips calibration.
-- If timing data cannot support a useful comparison, Clifft uses `auto` and
-  returns the samples with a `RuntimeWarning` suggesting a larger time budget.
-  A budget overrun alone does not cause a warning.
+- Shared calibration can temporarily use up to twice the per-call shared state
+  memory while comparing candidates. Calibration also skips `SITE_ROWS` when
+  its preparation table would exceed 64 MiB; pass
+  `noise_preparation=clifft.NoisePreparation.SITE_ROWS` explicitly to use a
+  larger table.
 - Shared calibration limits each probe's output size to 8 MiB. If a full batch
-  per worker exceeds that limit at the automatic capacity, Clifft keeps `auto`
+  per worker exceeds that limit at the automatic capacity, Clifft keeps `"auto"`
   and warns that calibration could not fit. Fewer workers or fewer retained
   record types can make calibration fit; a longer time budget does not help.
+- If timing data cannot support a useful comparison, Clifft keeps `"auto"` and
+  returns the samples with a `RuntimeWarning` suggesting a larger time budget.
+  A budget overrun alone does not cause a warning.
 
 The selected configuration and timings are returned in `result.batch_tuning`,
-and the resolved settings appear on `result.execution`. Set `sharing=True` or
-`sharing=False` to calibrate within one executor.
+and the resolved settings appear on `result.execution`.
 
 ??? note "Calibration report details"
 
@@ -213,10 +191,8 @@ and the resolved settings appear on `result.execution`. Set `sharing=True` or
     Each trial records `sharing`, `batch_size`, `shot_workers`,
     `noise_preparation`, `group_by_noise`, `setup_seconds`, `warmup_shots`,
     `warmup_seconds`, subsequent measured `shots` and `elapsed_seconds`, and
-    `shots_per_second`, the rate of the fastest timed probe. Other processes
-    can only slow a probe down, so the fastest one is the least disturbed.
-    `used_warmup` indicates that throughput comes from the first probe alone;
-    setup time is excluded.
+    `shots_per_second` (the fastest timed probe rate). `used_warmup` indicates
+    that throughput comes from the first probe alone; setup time is excluded.
 
 ## Shared trajectory execution
 
