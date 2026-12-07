@@ -109,13 +109,16 @@ parameters are in **half-turns** (multiply by pi to get radians).
 | `U3`  | `U3(theta,phi,lambda) target` | General SU(2) gate = `R_Z(phi) R_Y(theta) R_Z(lambda)` |
 | `U`   | `U(theta,phi,lambda) target` | Alias for `U3` |
 
-Clifft rounds a finite rotation angle to a Clifford rotation if it is within
-`1e-12` half-turns of a multiple of `0.5`. It uses the same tolerance for T
-rotations about the given Pauli axis. An angle within `1e-12` half-turns of
-`0.25` or `-0.25` modulo 2 becomes exactly `0.25` (`T`) or `-0.25` (`T_DAG`),
-respectively. This rule applies to ordinary and conditioned rotations, including
-each `U3` component, for every runtime-frame setting. A deliberate overrotation
-within the tolerance is rounded just like numerical error from circuit generation.
+Clifft rounds angles within `1e-12` half-turns of a multiple of `0.5` to that
+exact Clifford rotation. It uses the same rounding rule around `0.25` (a T
+rotation about the specified Pauli axis) and `-0.25` (its inverse). These angles
+repeat every two half-turns. For example, `R_Z(1.75) 0` is equivalent to
+`T_DAG 0` because `1.75` is one full turn past `-0.25`.
+
+The same rounding applies to each angle in `U3` and to rotations controlled by
+a measurement, for any `runtime_frame` setting. It removes small numerical
+errors from circuit generation. It also removes an intentional overrotation
+within the tolerance.
 
 !!! note "Name conflicts with Stim"
     Clifft uses `R_X`, `R_Y`, `R_Z` (with underscores) to avoid collision with
@@ -141,10 +144,11 @@ Each instruction accepts one Pauli product (e.g. `X0*Y1*Z2`). Prefixing a factor
 with `!` negates it: `R_PAULI(0.3) !X0*Y1` is equivalent to
 `R_PAULI(-0.3) X0*Y1`. An even number of inverted factors cancels the sign.
 
-Two- and multi-qubit rotations use the same angle tolerance. Tracing absorbs
-square-root Pauli rotations at half-integer angles and projective Pauli gates at
-odd-integer angles into the Clifford frame. The compiler also canonicalizes
-angles produced by rotation fusion.
+Two- and multi-qubit rotations follow the same rounding rule. For example,
+`R_ZZ(0.5) 0 1` is equivalent to `SQRT_ZZ 0 1`, and `R_ZZ(1) 0 1` applies
+`Z` to both qubits up to global phase. Clifft absorbs both Clifford rotations
+into the Clifford frame during tracing. When the compiler combines rotations
+about the same axis, it rounds their total angle using the same rule.
 
 ## Two-Qubit Clifford Gates
 

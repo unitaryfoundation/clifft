@@ -61,7 +61,7 @@
     "PHASE_ROTATION": {
       "category": "Non-Clifford",
       "summary": "Continuous rotation about a Pauli product by angle alpha in half-turns.",
-      "detail": "Applies exp(-i*alpha*pi/2 * P) up to global phase, where P is the rewound Pauli product and alpha is in half-turns. Tracing absorbs ordinary rotations within 1e-12 half-turns of a multiple of 0.5 into the Clifford frame. Within the same tolerance of +0.25 or -0.25 modulo two, tracing emits T_GATE with the direction T or T_DAG, respectively. These rules apply to Pauli products of any size and to each U3 component. Rotation fusion uses the same tolerance.",
+      "detail": "Applies exp(-i*alpha*pi/2 * P) up to global phase, where P is the rewound Pauli product and alpha is in half-turns. During tracing, Clifft absorbs ordinary rotations within 1e-12 half-turns of a multiple of 0.5 into the Clifford frame. For angles within the same tolerance of +0.25 (T) or -0.25 (T_DAG), it emits T_GATE. The T angles repeat every two half-turns. These rules apply to Pauli products of any size and to each U3 angle. Clifft uses the same tolerance when it combines rotations.",
       "display": [
         "PHASE_ROTATION"
       ]

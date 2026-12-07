@@ -1334,9 +1334,10 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("expected_observables") = std::vector<uint8_t>{},
         nb::arg("normalize_syndromes") = false, nb::kw_only(), nb::arg("runtime_frame") = false,
         "Trace a parsed circuit through the Clifford front-end to produce the "
-        "Heisenberg IR. Ordinary and conditioned Pauli rotations use a tolerance "
-        "of 1e-12 half-turns around Clifford angles and around +0.25 (T) and "
-        "-0.25 (T_DAG) modulo two. Optional postselection_mask, "
+        "Heisenberg IR. For ordinary and conditioned Pauli rotations, trace() "
+        "rounds angles within 1e-12 half-turns of a Clifford angle or a T angle "
+        "to that exact angle. The T angles are +0.25 (T) and -0.25 (T_DAG) and "
+        "repeat every two half-turns. Optional postselection_mask, "
         "expected_detectors, expected_observables, and normalize_syndromes "
         "settings are recorded on the returned HirModule for HIR optimization "
         "passes and lower(). Pass runtime_frame=True when normalize_syndromes=True "
