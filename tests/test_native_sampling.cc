@@ -536,13 +536,37 @@ TEST_CASE("Native shared joint outputs match the dense circuit oracle") {
 }
 
 TEST_CASE("Native shared calibration skips a single candidate") {
+    // Eight shots leave one capacity, and the call fixes its other settings.
     const auto result = clifft::sample_survivors(row_program(true), 8, 42, true,
-                                                 {.tuning_budget_seconds = 0.01, .sharing = true});
+                                                 {.tuning_budget_seconds = 0.01,
+                                                  .sharing = true,
+                                                  .group_by_noise = false,
+                                                  .noise_preparation = BatchNoiseMode::SiteSparse});
     REQUIRE(result.batch_tuning.has_value());
     REQUIRE(result.batch_tuning->stop_reason == "single_candidate");
     REQUIRE(result.batch_tuning->trials.empty());
     REQUIRE(result.batch_tuning->trial_shots == 0);
     REQUIRE(result.execution.batch_size == 8);
+}
+
+TEST_CASE("Native calibration replaces the idle workers of the configuration it selects") {
+    // The bound holds eight states, so no other noise preparation fits the 64
+    // requested lanes and every calibration selects the same configuration.
+    const Program program{
+        ExecutablePlan(plan_sampling(trace(parse("H 0\nT 0\nH 0\nX_ERROR(0.01) 0\nM 0"))))};
+    const SamplingOutputs outputs(true);
+    const auto& prep = program.sampling_preparation(
+        outputs, {.early_postselection = false, .survivor_counts = false});
+    for (int call = 0; call < 3; ++call) {
+        const auto result = clifft::sample(program, 4096, 5, outputs,
+                                           {.batch_size = 64,
+                                            .tuning_budget_seconds = 0.05,
+                                            .sharing = true,
+                                            .max_worker_state_bytes = 8 * 4096});
+        REQUIRE(result.batch_tuning->trials.size() == 1);
+        REQUIRE(result.execution.shot_workers == 1);
+        REQUIRE(prep.retained_shared_worker_count() == 1);
+    }
 }
 
 TEST_CASE(

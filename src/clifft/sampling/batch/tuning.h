@@ -97,6 +97,7 @@ class BatchTuningSweep {
         }
         if (!baseline_selection_rate_) {
             baseline_selection_rate_ = rated->selection_rate;
+            baseline_timed_ = report_.trials.back().shots != 0;
         }
         // The first measured candidate becomes the selection. A later one
         // replaces it only by more than the noise between two measurements.
@@ -121,7 +122,11 @@ class BatchTuningSweep {
             return false;
         }
         const auto rated = time_candidate(baseline, 1, make_probe);
-        if (!rated || rated->selection_rate <= *baseline_selection_rate_) {
+        if (!rated) {
+            return false;
+        }
+        baseline_timed_ = baseline_timed_ || report_.trials.back().shots != 0;
+        if (rated->selection_rate <= *baseline_selection_rate_) {
             return false;
         }
         baseline_selection_rate_ = rated->selection_rate;
@@ -134,6 +139,9 @@ class BatchTuningSweep {
         return true;
     }
 
+    // Whether the budget still has time for another candidate.
+    [[nodiscard]] bool has_time() { return !exhausted_ && now_() - start_ < budget_seconds_; }
+
     [[nodiscard]] BatchTuningReport finish() {
         report_.elapsed_seconds = now_() - start_;
         // Completing a candidate's repetitions is normal. The budget only leaves
@@ -143,12 +151,12 @@ class BatchTuningSweep {
         }
         // An unmeasured baseline cannot justify selecting an alternative, even if
         // the latter happened to finish a cheap probe before the deadline. Nor
-        // can a baseline rated by its first probe alone, which pays for first
-        // use, when another candidate was timed after its own.
+        // can a baseline rated by first probes alone, which pay for first use,
+        // when another candidate was timed after its own.
         const auto timed = [](const BatchTuningTrial& trial) { return trial.shots != 0; };
         const bool baseline_rated =
             !report_.trials.empty() && report_.trials.front().shots_per_second() > 0 &&
-            (timed(report_.trials.front()) || std::ranges::none_of(report_.trials, timed));
+            (baseline_timed_ || std::ranges::none_of(report_.trials, timed));
         report_.sufficient_measurements = measured_ >= 2 && baseline_rated;
         if (!report_.sufficient_measurements) {
             selection_ = baseline_;
@@ -338,6 +346,8 @@ class BatchTuningSweep {
     double best_selection_rate_ = 0;
     // The baseline's rate, once the first candidate has been timed.
     std::optional<double> baseline_selection_rate_;
+    // Whether a trial of the baseline ran probes after its first.
+    bool baseline_timed_ = false;
     // Throughput of the selection, before any setup is charged to it.
     double best_rate_ = 0;
     // Ordinary and shared packed candidates are timed separately.

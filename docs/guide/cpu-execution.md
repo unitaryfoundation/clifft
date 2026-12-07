@@ -134,6 +134,9 @@ execution, and shared execution where the plan supports it. With
 candidates are packed batches of up to 8192 lanes with early postselection.
 It then varies one setting of the fastest candidate at a time: `group_by_noise`
 for a shared batch, then `noise_preparation` for a packed or shared batch.
+`SITE_ROWS` keeps one bit per expression register for every noise outcome, and
+that table stays with the `Program`, so calibration tries it only while the
+table is under 64 MiB. Set `noise_preparation` to use a larger one.
 Explicit settings are kept. A numeric `batch_size` replaces the capacity sweep
 with that one capacity, timed in ordinary execution and, with `sharing="auto"`,
 in shared execution where every lane can hold its own state. An explicit

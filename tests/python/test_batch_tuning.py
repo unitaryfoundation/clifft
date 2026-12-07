@@ -253,6 +253,57 @@ def test_calibration_skips_settings_that_do_not_fit_a_requested_capacity() -> No
     assert result.execution.batch_size == 64
 
 
+def test_calibration_varies_noise_at_the_only_automatic_capacity() -> None:
+    # The state bound leaves automatic sizing a single capacity of two lanes.
+    program = clifft.compile(
+        "H 0 1\nT 0 1\nDEPOLARIZE1(0.04) 0 1\nH 0 1\nM 0 1\nDETECTOR rec[-1]",
+        postselection_mask=[1],
+    )
+    for budget in (0.2, 0.8, 3.2):
+        tuned = clifft.sample_survivors(
+            program,
+            4096,
+            seed=3,
+            sharing=True,
+            max_worker_state_bytes=8192,
+            execution="tune",
+            tuning_budget_seconds=budget,
+        )
+        if tuned.batch_tuning.stop_reason == "completed":
+            break
+    report = tuned.batch_tuning
+    assert report.stop_reason == "completed"
+    assert {trial.batch_size for trial in report.trials} == {2}
+    assert len({trial.noise_preparation for trial in report.trials}) > 1
+
+
+def test_calibration_leaves_out_a_noise_table_above_its_size_bound() -> None:
+    # SITE_ROWS keeps one bit per expression register for every noise outcome,
+    # which is under 1 MiB for 2,000 rounds and about 80 MiB for 26,000.
+    def tried(rounds: int) -> set[Any]:
+        program = clifft.compile("X_ERROR(0.01) 0\nMR 0\n" * rounds)
+        for budget in (0.2, 0.8, 3.2):
+            tuned = clifft.sample(
+                program,
+                64,
+                seed=9,
+                batch_size=64,
+                sharing=False,
+                execution="tune",
+                tuning_budget_seconds=budget,
+            )
+            if tuned.batch_tuning.stop_reason == "completed":
+                break
+        assert tuned.batch_tuning.stop_reason == "completed"
+        return {trial.noise_preparation for trial in tuned.batch_tuning.trials}
+
+    sparse = {clifft.NoisePreparation.SPARSE, clifft.NoisePreparation.SITE_SPARSE}
+    assert tried(2_000) >= sparse | {clifft.NoisePreparation.SITE_ROWS}
+    large = tried(26_000)
+    assert large >= sparse
+    assert clifft.NoisePreparation.SITE_ROWS not in large
+
+
 @pytest.mark.parametrize("sharing", ["auto", True, False])
 def test_calibration_compares_executors_at_a_requested_batch_size(sharing: Any) -> None:
     program = clifft.compile(

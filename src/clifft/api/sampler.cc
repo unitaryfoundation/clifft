@@ -140,6 +140,12 @@ Result run_shared(const SamplingPreparation& preparation, uint32_t shots,
 constexpr std::array kTunedNoiseModes{BatchNoiseMode::Sparse, BatchNoiseMode::SiteSparse,
                                       BatchNoiseMode::SiteRows};
 
+// Timing a noise preparation builds its tables, which then stay with the
+// Program. The SiteRows table grows with the product of noise outcomes and
+// expression registers, so calibration leaves it out above this size. A call
+// that requests SiteRows builds it at any size.
+constexpr uint64_t kMaxTunedNoiseRowBytes = 64 * 1024 * 1024;
+
 template <typename Result>
 Result sample_program(const Program& program, uint32_t shots, std::optional<uint64_t> seed,
                       SamplingOutputs outputs, const SamplingOptions& options) {
@@ -408,15 +414,15 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             // and one more of the baseline if another candidate leads by then.
             size_t later =
                 (tune_grouping ? 1 : 0) + (tune_noise ? kTunedNoiseModes.size() - 1 : 0) + 1;
-            // One capacity leaves nothing to compare, unless the caller fixed
-            // it and its grouping or noise preparation can still vary.
-            const bool fixed_capacity_varies =
-                options.batch_size && !candidates.empty() &&
+            // One capacity leaves nothing to compare, unless its grouping or
+            // noise preparation can still vary. A single shot compares nothing.
+            const bool settings_vary =
+                calibrating && !candidates.empty() &&
                 ((tune_grouping && candidates.front().policy.sharing) ||
                  (tune_noise && candidates.front().policy.lane_capacity > 1));
             if (candidates.empty()) {
                 tuning = untimed("output_budget");
-            } else if (candidates.size() == 1 && !fixed_capacity_varies) {
+            } else if (candidates.size() == 1 && !settings_vary) {
                 tuning = untimed("single_candidate");
             } else {
                 batch_detail::BatchTuningSweep sweep(
@@ -454,9 +460,15 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     if (leads) {
                         leader = candidate;
                         if (candidate.policy.sharing) {
-                            shared_preparation->return_shared_workers(
-                                shared_worker_key(shared_preparation->plan(), trial, outputs),
-                                std::move(*trial_workers));
+                            const auto key =
+                                shared_worker_key(shared_preparation->plan(), trial, outputs);
+                            // The trial's workers replace idle ones an earlier
+                            // call left for this configuration. Kept beside
+                            // them, each calibration would add another set.
+                            (void)shared_preparation->borrow_shared_workers(key,
+                                                                            trial_workers->size());
+                            shared_preparation->return_shared_workers(key,
+                                                                      std::move(*trial_workers));
                         }
                     }
                     trial_workers.reset();
@@ -488,6 +500,27 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 }
                 if (tune_noise && leader.policy.lane_capacity > 1) {
                     const auto start = leader.policy;
+                    // Whether the leader's capacity fits with another noise
+                    // preparation. The check builds that preparation.
+                    const auto fits = [&](BatchNoiseMode noise_mode) {
+                        const auto& plan =
+                            start.sharing ? shared_preparation->plan() : ordinary->plan();
+                        if (noise_mode == BatchNoiseMode::SiteRows &&
+                            PreparedBatchNoise::outcome_row_bytes(plan) > kMaxTunedNoiseRowBytes) {
+                            return false;
+                        }
+                        if (start.sharing) {
+                            return start.lane_capacity <=
+                                   shared_capacity(noise_mode, start.group_by_noise);
+                        }
+                        // The other preparation changes a packed worker's
+                        // storage, so the capacity must fit again.
+                        return std::ranges::any_of(
+                            ordinary_plan(noise_mode).candidates, [&](const auto& candidate) {
+                                return candidate.policy.lane_capacity == start.lane_capacity &&
+                                       candidate.policy.worker_count == start.worker_count;
+                            });
+                    };
                     // A requested batch size starts from a preparation outside
                     // the tuned ones, which leaves one more to try.
                     later = 1 + static_cast<size_t>(std::ranges::count_if(
@@ -500,20 +533,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                         }
                         auto alternative = leader;
                         alternative.policy.noise_mode = noise_mode;
-                        bool fits = false;
-                        if (start.sharing) {
-                            fits = start.lane_capacity <=
-                                   shared_capacity(noise_mode, start.group_by_noise);
-                        } else {
-                            // The other preparation changes a packed worker's
-                            // storage, so the capacity must fit again.
-                            fits = std::ranges::any_of(
-                                ordinary_plan(noise_mode).candidates, [&](const auto& candidate) {
-                                    return candidate.policy.lane_capacity == start.lane_capacity &&
-                                           candidate.policy.worker_count == start.worker_count;
-                                });
-                        }
-                        if (fits) {
+                        // Past the deadline the sweep only records that the
+                        // candidate went untimed, so nothing is built for it.
+                        if (!sweep.has_time() || fits(noise_mode)) {
                             measure(alternative, later);
                         }
                         --later;
@@ -521,7 +543,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 }
                 lead(candidates.front(), sweep.confirm_baseline(candidates.front(), make_probe));
                 tuning = sweep.finish();
-                // No alternative of a fixed capacity fit its storage limits.
+                // No other setting of the one capacity fit its limits.
                 if (candidates.size() == 1 && tuning->trials.size() == 1 &&
                     tuning->stop_reason == "insufficient_measurements") {
                     tuning->stop_reason = "single_candidate";
