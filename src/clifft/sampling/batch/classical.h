@@ -32,6 +32,9 @@ class PreparedBatchNoise {
   public:
     PreparedBatchNoise(const ExecutablePlan& plan, BatchNoiseMode mode);
     [[nodiscard]] BatchNoiseMode mode() const noexcept { return mode_; }
+    // Bytes SiteRows keeps for a plan: one bit per expression register for
+    // every noise outcome.
+    [[nodiscard]] static uint64_t outcome_row_bytes(const ExecutablePlan& plan) noexcept;
     // Carrier columns used by dense propagation. Zero for the sparse modes and
     // when sampled faults propagate one symbol at a time.
     [[nodiscard]] uint32_t num_carriers() const noexcept;

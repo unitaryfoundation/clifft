@@ -16,6 +16,8 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <future>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -89,6 +91,19 @@ void require_same(const SamplingSurvivorResult& a, const SamplingSurvivorResult&
     REQUIRE(a.detectors == b.detectors);
     REQUIRE(a.observables == b.observables);
     REQUIRE(a.exp_vals == b.exp_vals);
+}
+
+// Calibrates with growing budgets until every candidate is timed, so checks on
+// the trials do not depend on the speed of the machine.
+template <typename Call>
+auto calibrate_every_candidate(Call&& call) {
+    for (double budget = 0.05;; budget *= 2) {
+        auto result = call(budget);
+        if (result.batch_tuning->stop_reason == "completed" || budget > 1) {
+            REQUIRE(result.batch_tuning->stop_reason == "completed");
+            return result;
+        }
+    }
 }
 
 void require_packed(const std::vector<uint8_t>& packed, const std::vector<uint8_t>& bytes,
@@ -367,6 +382,105 @@ TEST_CASE("Native shared calibration replays with the selected settings") {
     REQUIRE(clifft::sample_survivors(program, 65, 1, false, {.sharing = true}).total_shots == 65);
 }
 
+TEST_CASE("Native calibration tries the grouping and noise preparation of the leader") {
+    // Each X error flips the sign of the rotation after it, so a sharing key
+    // separates the shots.
+    const std::array<uint8_t, 1> mask{1};
+    const Program program{ExecutablePlan(
+        plan_sampling(trace(parse("H 0 1\nT 0 1\nX_ERROR(0.2) 0 1\nT 0 1\nH 0 1\nM 0 1\n"
+                                  "DETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-2]")),
+                      {.postselection_mask = mask}))};
+    REQUIRE(
+        program.sampling_preparation(true, {.early_postselection = true, .survivor_counts = true})
+            .sharing_key()
+            .separates_groups());
+    const auto tuned = calibrate_every_candidate([&](double budget) {
+        return clifft::sample_survivors(program, 4097, 42, true,
+                                        {.tuning_budget_seconds = budget, .sharing = true});
+    });
+    const auto& report = *tuned.batch_tuning;
+    // Trials before the grouped one sweep the capacity at the automatic
+    // settings. It and the noise trials after it keep the leading capacity.
+    const auto grouped = std::ranges::find_if(
+        report.trials, [](const BatchTuningTrial& trial) { return trial.group_by_noise; });
+    REQUIRE(grouped != report.trials.end());
+    for (auto trial = report.trials.begin(); trial != grouped; ++trial) {
+        REQUIRE(trial->sharing);
+        REQUIRE(trial->noise_preparation == BatchNoiseMode::SiteSparse);
+    }
+    // The last trial times the baseline again when another candidate leads.
+    const auto& first = report.trials.front();
+    const auto& last = report.trials.back();
+    const bool confirmed = &last != &*grouped && last.batch_size == first.batch_size &&
+                           last.noise_preparation == first.noise_preparation &&
+                           !last.group_by_noise;
+    std::set<BatchNoiseMode> modes;
+    for (auto trial = grouped; trial != report.trials.end() - confirmed; ++trial) {
+        REQUIRE(trial->batch_size == grouped->batch_size);
+        modes.insert(trial->noise_preparation.value());
+    }
+    REQUIRE(modes.size() > 1);
+    REQUIRE(tuned.execution.group_by_noise == report.group_by_noise);
+    REQUIRE(tuned.execution.noise_preparation == report.noise_preparation);
+    require_same(
+        tuned, clifft::sample_survivors(program, 4097, 42, true, replay_options(tuned.execution)));
+
+    // Explicit settings are kept: calibration then varies the capacity alone.
+    const auto fixed = calibrate_every_candidate([&](double budget) {
+        return clifft::sample_survivors(program, 4097, 42, true,
+                                        {.tuning_budget_seconds = budget,
+                                         .sharing = true,
+                                         .group_by_noise = true,
+                                         .noise_preparation = BatchNoiseMode::Sparse});
+    });
+    for (const auto& trial : fixed.batch_tuning->trials) {
+        REQUIRE(trial.group_by_noise);
+        REQUIRE(trial.noise_preparation == BatchNoiseMode::Sparse);
+    }
+}
+
+TEST_CASE("Native calibration of a plan without coefficients compares larger shared batches") {
+    const Program program = clifford_noise_program(0.01, false);
+    REQUIRE(program.sampling_plan(true).peak_active_width() == 0);
+    constexpr uint32_t shots = 20000;
+    const auto tuned = calibrate_every_candidate([&](double budget) {
+        return clifft::sample(program, shots, 7, true, {.tuning_budget_seconds = budget});
+    });
+    const auto& report = *tuned.batch_tuning;
+    // The automatic packed capacity is timed first, then the shared policy's.
+    REQUIRE_FALSE(report.trials[0].sharing);
+    REQUIRE(report.trials[0].batch_size == report.baseline_batch_size);
+    REQUIRE(report.trials[1].sharing);
+    REQUIRE(report.trials[1].batch_size > kMaxExplicitBatchShots);
+    REQUIRE(tuned.execution.sharing == report.sharing);
+    REQUIRE(tuned.execution.batch_size == report.batch_size);
+    REQUIRE(tuned.execution.noise_preparation == report.noise_preparation);
+    const auto replay = clifft::sample(program, shots, 7, true, replay_options(tuned.execution));
+    REQUIRE(replay.execution == tuned.execution);
+    REQUIRE(replay.measurements == tuned.measurements);
+    REQUIRE(replay.detectors == tuned.detectors);
+    REQUIRE(replay.observables == tuned.observables);
+
+    // Without sharing, the packed leader still tries other noise preparations.
+    const auto ordinary = calibrate_every_candidate([&](double budget) {
+        return clifft::sample(program, shots, 7, true,
+                              {.tuning_budget_seconds = budget, .sharing = false});
+    });
+    std::set<BatchNoiseMode> modes;
+    for (const auto& trial : ordinary.batch_tuning->trials) {
+        REQUIRE_FALSE(trial.sharing);
+        REQUIRE(trial.noise_preparation.has_value() == (trial.batch_size > 1));
+        if (trial.noise_preparation) {
+            modes.insert(*trial.noise_preparation);
+        }
+    }
+    REQUIRE(modes.size() > 1);
+    REQUIRE(ordinary.execution.noise_preparation == ordinary.batch_tuning->noise_preparation);
+    REQUIRE(
+        clifft::sample(program, shots, 7, true, replay_options(ordinary.execution)).measurements ==
+        ordinary.measurements);
+}
+
 TEST_CASE("Native shared joint outputs match the dense circuit oracle") {
     const bool postselect = GENERATE(false, true);
     const SamplingOutputs outputs(
@@ -423,13 +537,56 @@ TEST_CASE("Native shared joint outputs match the dense circuit oracle") {
 }
 
 TEST_CASE("Native shared calibration skips a single candidate") {
+    // Eight shots leave one capacity, and the call fixes its other settings.
     const auto result = clifft::sample_survivors(row_program(true), 8, 42, true,
-                                                 {.tuning_budget_seconds = 0.01, .sharing = true});
+                                                 {.tuning_budget_seconds = 0.01,
+                                                  .sharing = true,
+                                                  .group_by_noise = false,
+                                                  .noise_preparation = BatchNoiseMode::SiteSparse});
     REQUIRE(result.batch_tuning.has_value());
     REQUIRE(result.batch_tuning->stop_reason == "single_candidate");
     REQUIRE(result.batch_tuning->trials.empty());
     REQUIRE(result.batch_tuning->trial_shots == 0);
     REQUIRE(result.execution.batch_size == 8);
+}
+
+TEST_CASE("Native calibration replaces the idle workers of the configuration it selects") {
+    // The bound holds eight states, so no other noise preparation fits the 64
+    // requested lanes and every calibration selects the same configuration.
+    const Program program{
+        ExecutablePlan(plan_sampling(trace(parse("H 0\nT 0\nH 0\nX_ERROR(0.01) 0\nM 0"))))};
+    const SamplingOutputs outputs(true);
+    const auto& prep = program.sampling_preparation(
+        outputs, {.early_postselection = false, .survivor_counts = false});
+    for (int call = 0; call < 3; ++call) {
+        const auto result = clifft::sample(program, 4096, 5, outputs,
+                                           {.batch_size = 64,
+                                            .tuning_budget_seconds = 0.05,
+                                            .sharing = true,
+                                            .max_worker_state_bytes = 8 * 4096});
+        REQUIRE(result.batch_tuning->trials.size() == 1);
+        REQUIRE(result.execution.shot_workers == 1);
+        REQUIRE(prep.retained_shared_worker_count() == 1);
+    }
+}
+
+TEST_CASE("Native calibration caches workers only for the configuration it runs") {
+    // Shared and ordinary execution are both timed. Workers of a shared trial
+    // that led the sweep stay cached only when the call ends on that trial.
+    // Each attempt compiles its own Program, whose worker cache starts empty.
+    const SamplingOutputs outputs(true);
+    std::optional<Program> program;
+    const auto result = calibrate_every_candidate([&](double budget) {
+        program.emplace(
+            ExecutablePlan(plan_sampling(trace(parse("H 0\nT 0\nH 0\nDEPOLARIZE1(0.01) 0\nM 0")))));
+        return clifft::sample(*program, 16384, 5, outputs, {.tuning_budget_seconds = budget});
+    });
+    REQUIRE(std::ranges::any_of(result.batch_tuning->trials,
+                                [](const BatchTuningTrial& trial) { return trial.sharing; }));
+    const auto& prep = program->sampling_preparation(
+        outputs, {.early_postselection = false, .survivor_counts = false});
+    REQUIRE(prep.retained_shared_worker_count() ==
+            (result.execution.sharing ? result.execution.shot_workers : 0));
 }
 
 TEST_CASE(

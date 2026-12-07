@@ -180,7 +180,12 @@ def test_reconstructed_samples_share_unitary_oracles(
         _assert_annotated_distribution(result, probabilities, 4097, case.num_qubits)
     if det_width is not None:
         syndromes = clifft.sample(
-            program, 4097, seed=1907, batch_size=mode.batch_size, keep_records="syndromes"
+            program,
+            4097,
+            seed=1907,
+            batch_size=mode.batch_size,
+            execution=mode.execution,
+            keep_records="syndromes",
         )
         idx = np.arange(1 << case.num_qubits)
         det_bits = ((idx & 1) ^ ((idx >> (case.num_qubits - 1)) & 1)).astype(np.uint8)
@@ -624,6 +629,7 @@ def test_sampling_mode_forwards_its_configuration(
                 "seed": 41,
                 "threads": mode.threads,
                 "batch_size": mode.batch_size,
+                "execution": mode.execution,
                 "tuning_budget_seconds": mode.tuning_budget_seconds,
                 "thread_layout": mode.thread_layout,
                 "intra_shot_min_active_width": mode.intra_shot_min_active_width,

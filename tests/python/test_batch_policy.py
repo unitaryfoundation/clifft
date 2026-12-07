@@ -141,7 +141,7 @@ def test_terminal_postselection_batches_classical_work_with_bounded_parallel_cap
         options = dict(seed=48, threads=threads, keep_records=True, sharing=False)
         automatic = clifft.sample_survivors(program, 1025, **options)
         reported = clifft.sample_survivors(
-            program, 1025, **options, batch_size="tune", tuning_budget_seconds=0
+            program, 1025, **options, execution="tune", tuning_budget_seconds=0
         )
         assert reported.batch_tuning.baseline_batch_size == capacity
         explicit = clifft.sample_survivors(

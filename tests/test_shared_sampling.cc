@@ -657,6 +657,7 @@ TEST_CASE("Shared tuning candidates start at the baseline and stay within the sa
                                                       {341, 65536, 4},
                                                       {8192, 100, 2},
                                                       {8192, 1, 2},
+                                                      {2, 32, 1},
                                                       {1, 100, 1}}));
     const auto candidates = shared_tuning_candidates(safe, shots, workers);
     const auto baseline = resolve_shared_execution_policy(safe, shots, workers);
@@ -670,7 +671,8 @@ TEST_CASE("Shared tuning candidates start at the baseline and stay within the sa
         REQUIRE(candidates[i].min_probe_shots <= candidates[i].max_probe_shots);
         REQUIRE(candidates[i].max_probe_shots <= shots);
         REQUIRE(candidates[i].max_probe_shots <= std::max(65536u, candidates[i].min_probe_shots));
-        REQUIRE(candidates[i].min_probe_shots >=
+        // A probe starts at one full batch per worker, however slow the plan.
+        REQUIRE(candidates[i].min_probe_shots ==
                 std::min<uint64_t>(shots, uint64_t{policy.lane_capacity} * policy.worker_count));
         REQUIRE(policy.lane_capacity <= limit);
         REQUIRE(policy.worker_count <= workers);

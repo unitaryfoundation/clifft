@@ -61,6 +61,11 @@ PreparedBatchNoise::PreparedBatchNoise(const ExecutablePlan& plan, BatchNoiseMod
     }
 }
 
+uint64_t PreparedBatchNoise::outcome_row_bytes(const ExecutablePlan& plan) noexcept {
+    const uint64_t row_words = (plan.num_expression_registers() + 63) / 64;
+    return saturating_multiply_u64(plan.noise_outcomes_.size(), row_words * sizeof(uint64_t));
+}
+
 const BatchPresampledProgram* PreparedBatchNoise::presampled_program() const noexcept {
     if (mode_ != BatchNoiseMode::Dense) {
         return nullptr;

@@ -4,6 +4,10 @@
 #include "clifft/sampling/executable_plan.h"
 #include "clifft/util/numeric.h"
 
+#if !defined(__EMSCRIPTEN__)
+#include "clifft/sampling/batch/classical.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -11,16 +15,18 @@
 
 namespace clifft::sampling::batch_detail {
 
+void validate_tuning_budget(std::optional<double> tuning_budget_seconds) {
+    if (tuning_budget_seconds && !is_finite_non_negative(*tuning_budget_seconds)) {
+        throw std::invalid_argument("tuning_budget_seconds must be finite and non-negative");
+    }
+}
+
 void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
                                    std::optional<double> tuning_budget_seconds) {
-    if (tuning_budget_seconds) {
-        if (batch_size) {
-            throw std::invalid_argument("batch tuning requires automatic batch_size selection");
-        }
-        if (!is_finite_non_negative(*tuning_budget_seconds)) {
-            throw std::invalid_argument("tuning_budget_seconds must be finite and non-negative");
-        }
+    if (tuning_budget_seconds && batch_size) {
+        throw std::invalid_argument("batch tuning requires automatic batch_size selection");
     }
+    validate_tuning_budget(tuning_budget_seconds);
 }
 
 std::vector<BatchTuningCandidate> batch_tuning_candidates(
@@ -65,7 +71,7 @@ std::vector<BatchTuningCandidate> batch_tuning_candidates(
     if (candidates.empty() || intra_shot_workers > 1 || plan.uses_runtime_frame()) {
         return candidates;
     }
-    for (const uint32_t size : std::array<uint32_t, 5>{1, 64, 256, 1024, 2048}) {
+    for (const uint32_t size : std::array<uint32_t, 7>{1, 64, 128, 256, 512, 1024, 2048}) {
         const uint32_t capacity = std::min(size, shots);
         const uint32_t workers = static_cast<uint32_t>(std::min<uint64_t>(
             shot_workers, (static_cast<uint64_t>(shots) + capacity - 1) / capacity));
@@ -80,7 +86,11 @@ std::vector<BatchTuningCandidate> batch_tuning_candidates(
                 continue;
             }
         }
-        append({capacity, workers});
+        append({.lane_capacity = capacity,
+                .worker_count = workers,
+                .noise_mode = capacity > 1
+                                  ? std::optional(noise ? noise->mode() : BatchNoiseMode::Dense)
+                                  : std::nullopt});
     }
 #endif
     return candidates;

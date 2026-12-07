@@ -292,7 +292,7 @@ def test_packed_selective_tuning(api: str) -> None:
         17,
         keep_records="syndromes",
         bit_packed=True,
-        batch_size="tune",
+        execution="tune",
         tuning_budget_seconds=0,
         **options,
     )

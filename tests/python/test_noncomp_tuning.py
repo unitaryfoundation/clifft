@@ -66,10 +66,15 @@ def test_tuning_replays_all_production_outputs_at_the_selected_capacity(
     assert report.batch_size == result.stats.batch_size
     assert report.batch_size in {trial.batch_size for trial in report.trials}
     if report.sufficient_measurements:
-        measured = [trial for trial in report.trials if trial.shots_per_second > 0]
-        best = min(measured, key=lambda trial: estimated_call_seconds(trial, 4097))
-        assert report.batch_size == best.batch_size
-        assert report.shot_workers == best.shot_workers
+        # A candidate replaces the selection only when clearly faster, so the
+        # selection can trail the best estimate by a few percent.
+        estimates = {
+            (trial.batch_size, trial.shot_workers): estimated_call_seconds(trial, 4097)
+            for trial in report.trials
+            if trial.shots_per_second > 0
+        }
+        selected = estimates[report.batch_size, report.shot_workers]
+        assert selected <= 1.05 * min(estimates.values())
     assert result.stats.fixed_shots == 4097
     assert result.stats.scalar_shots + result.stats.packed_shots == 4097
     assert result.stats.packed_classical_shots == (result.stats.packed_shots if dynamic else 0)

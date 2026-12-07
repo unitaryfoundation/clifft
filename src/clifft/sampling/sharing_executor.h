@@ -87,6 +87,8 @@ class SharingKey;
 class SharingKey {
   public:
     explicit SharingKey(const ExecutablePlan& plan);
+    // Whether the key of a plan separates groups, without building its basis.
+    [[nodiscard]] static bool would_separate_groups(const ExecutablePlan& plan);
     [[nodiscard]] size_t num_bits() const noexcept { return registers_.size(); }
     // False when no rotation sign depends on a symbol: the key then puts every
     // shot in one group and never splits one.
