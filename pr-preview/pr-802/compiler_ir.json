@@ -109,7 +109,7 @@
     "CONDITIONAL_ROTATION": {
       "category": "Feedback",
       "summary": "Classical feedback: apply a general-angle Pauli-product rotation conditioned on a measurement.",
-      "detail": "When the referenced measurement record matches its polarity (1 for rec[k], 0 for !rec[k]), applies exp(-i*alpha*pi/2 * P) for the rewound signed Pauli product P and angle alpha in half-turns. Emitted for non-Clifford conditioned gates (such as CT, CTPP, CR_Z, and CU3) after Clifford angles canonicalize to identity, Pauli feedback, or CONDITIONAL_CLIFFORD. A conditioned near-T rotation retains its record control and stores the exact signed T angle under the same tolerance as an ordinary rotation. HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
+      "detail": "With rec[k], the rotation runs if the recorded bit is 1. With !rec[k], it runs if the bit is 0. When it runs, it applies exp(-i*alpha*pi/2 * P), where P is the rewound signed Pauli product and alpha is in half-turns. Clifft rounds angles close to T or T_DAG to the exact angle, using the same tolerance as for ordinary rotations. Tracing emits this operation for non-Clifford conditioned gates. Clifford angles become identity, Pauli feedback, or CONDITIONAL_CLIFFORD. HIR passes treat this operation as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
       "display": [
         "CR_PAULI"
       ]
