@@ -569,6 +569,24 @@ TEST_CASE("Native calibration replaces the idle workers of the configuration it 
     }
 }
 
+TEST_CASE("Native calibration caches workers only for the configuration it runs") {
+    // Shared and ordinary execution are both timed. Workers of a shared trial
+    // that led the sweep stay cached only when the call ends on that trial.
+    const Program program{
+        ExecutablePlan(plan_sampling(trace(parse("H 0\nT 0\nH 0\nDEPOLARIZE1(0.01) 0\nM 0"))))};
+    const SamplingOutputs outputs(true);
+    const auto& prep = program.sampling_preparation(
+        outputs, {.early_postselection = false, .survivor_counts = false});
+    const auto result = calibrate_every_candidate([&](double budget) {
+        (void)prep.borrow_shared_workers({}, 0);
+        return clifft::sample(program, 16384, 5, outputs, {.tuning_budget_seconds = budget});
+    });
+    REQUIRE(std::ranges::any_of(result.batch_tuning->trials,
+                                [](const BatchTuningTrial& trial) { return trial.sharing; }));
+    REQUIRE(prep.retained_shared_worker_count() ==
+            (result.execution.sharing ? result.execution.shot_workers : 0));
+}
+
 TEST_CASE(
     "Native automatic sharing depends on the plan rather than worker count or detector "
     "thresholds") {

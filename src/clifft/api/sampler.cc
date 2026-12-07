@@ -332,6 +332,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         policy.group_by_noise = execution.group_by_noise;
     }
     std::optional<BatchTuningReport> tuning;
+    // Workers of the calibration trial that was selected, warm for the
+    // requested shots.
+    std::vector<std::unique_ptr<SharedWorker>> tuned_workers;
     if (options.tuning_budget_seconds) {
         // The report of a calibration that keeps the baseline untimed.
         const auto untimed = [&](const char* stop_reason) {
@@ -453,23 +456,16 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     };
                 };
                 auto leader = candidates.front();
-                // A leading shared trial leaves its workers in the idle cache,
-                // where the production call finds them warm.
+                // The leading shared trial keeps its workers until the sweep
+                // ends. Calibration leaves the idle cache alone, so losing
+                // trials cannot leave workers in it.
+                std::shared_ptr<Workers> leader_workers;
                 const auto lead = [&](const batch_detail::BatchTuningCandidate& candidate,
                                       bool leads) {
                     if (leads) {
                         leader = candidate;
-                        if (candidate.policy.sharing) {
-                            const auto key =
-                                shared_worker_key(shared_preparation->plan(), trial, outputs);
-                            // The trial's workers replace idle ones an earlier
-                            // call left for this configuration. Kept beside
-                            // them, each calibration would add another set.
-                            (void)shared_preparation->borrow_shared_workers(key,
-                                                                            trial_workers->size());
-                            shared_preparation->return_shared_workers(key,
-                                                                      std::move(*trial_workers));
-                        }
+                        leader_workers =
+                            candidate.policy.sharing ? std::move(trial_workers) : nullptr;
                     }
                     trial_workers.reset();
                 };
@@ -553,6 +549,11 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                               .sharing = tuning->sharing,
                                               .noise_mode = tuning->noise_preparation,
                                               .group_by_noise = tuning->group_by_noise};
+                // The sweep keeps the baseline when its timings fall short,
+                // whichever trial led.
+                if (leader_workers && leader.policy == policy) {
+                    tuned_workers = std::move(*leader_workers);
+                }
             }
             tuning->elapsed_seconds = now();
             if (!policy.sharing) {
@@ -570,6 +571,15 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     const auto& preparation = *shared_preparation;
     const auto worker_key = shared_worker_key(preparation.plan(), execution, outputs);
     auto call_workers = preparation.borrow_shared_workers(worker_key, execution.shot_workers);
+    // Idle workers of earlier calls come first. The selected trial's workers
+    // fill in for those the cache lacks, so a call never returns more workers
+    // than it runs.
+    for (auto& worker : tuned_workers) {
+        if (call_workers.size() >= execution.shot_workers) {
+            break;
+        }
+        call_workers.push_back(std::move(worker));
+    }
     auto result = run_shared<Result>(preparation, shots, seed, outputs, execution, call_workers);
     if (execution.shot_workers != 0) {
         preparation.return_shared_workers(worker_key, std::move(call_workers));

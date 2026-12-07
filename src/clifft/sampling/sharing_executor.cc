@@ -376,10 +376,10 @@ std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
         const uint64_t batches = (uint64_t{shots} + capacity - 1) / capacity;
         const uint32_t used = static_cast<uint32_t>(std::min<uint64_t>(workers, batches));
         // One full batch per worker measures the candidate at its production
-        // fill; the floor keeps single-lane probes long enough to time.
-        constexpr uint64_t kMinProbeShots = 256;
-        const uint32_t probe_shots = static_cast<uint32_t>(
-            std::min<uint64_t>(shots, std::max(kMinProbeShots, uint64_t{capacity} * used)));
+        // fill. The sweep lengthens probes too short to time, so a slow plan
+        // pays for no more shots than that.
+        const uint32_t probe_shots =
+            static_cast<uint32_t>(std::min<uint64_t>(shots, uint64_t{capacity} * used));
         if (probe_shots <= output_limit) {
             const uint32_t maximum =
                 std::min(output_limit, std::max(kTargetProbeShots, probe_shots));

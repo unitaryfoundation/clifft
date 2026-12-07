@@ -154,11 +154,15 @@ unless an alternative is clearly ahead.
 Ordinary workers are built on every call, so their setup counts against a
 candidate over the requested shots. Shared workers stay with the `Program`
 between calls, so shared candidates compare by warm throughput, and the
-selected trial's workers serve the requested shots.
+selected trial's workers serve the requested shots. Until the sweep ends, the
+workers of the leading shared trial are held beside those of the trial being
+timed, so calibration can use twice the shared state memory of one call.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
 calibration time: in-progress calibration trials can finish after the deadline
-before the requested shots run. Keep these points in mind:
+before the requested shots run. A trial runs at least one full batch on each
+worker, so a circuit whose batches take longer than the budget overruns it by
+about one such trial. Keep these points in mind:
 
 - Calibration shots are extra and discarded; all requested shots still run.
   Trial results are excluded from the returned counts and estimates.
