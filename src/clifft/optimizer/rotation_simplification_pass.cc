@@ -17,12 +17,9 @@
 namespace clifft {
 namespace {
 
-bool is_rotation(const HeisenbergOp& op) {
-    return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION;
-}
-
 size_t last_rotation_end(const HirModule& hir) {
-    const auto last = std::find_if(hir.ops.rbegin(), hir.ops.rend(), is_rotation);
+    const auto last =
+        std::ranges::find_if(hir.ops.rbegin(), hir.ops.rend(), &HeisenbergOp::is_rotation);
     return static_cast<size_t>(last.base() - hir.ops.begin());
 }
 
@@ -48,7 +45,7 @@ class Rewriter {
 
     std::optional<HirModule> run() {
         for (size_t start = 0; start < input_.ops.size();) {
-            if (!is_rotation(input_.ops[start]) || known_.fixed_constraints().empty()) {
+            if (!input_.ops[start].is_rotation() || known_.fixed_constraints().empty()) {
                 emit_original(start++);
                 continue;
             }
@@ -84,12 +81,7 @@ class Rewriter {
             if (candidate_) {
                 for (const auto& term : terms_) {
                     auto op = candidate_->ops[term.origins.front()];
-                    if (std::abs(std::abs(term.angle) - 0.25) <
-                        kRotationCanonicalizationTolerance) {
-                        candidate_->demote_to_tgate(op, term.angle < 0);
-                    } else {
-                        candidate_->demote_to_phase_rotation(op, term.angle);
-                    }
+                    candidate_->rewrite_rotation(op, term.angle);
                     candidate_->set_mask(op, term.axis);
                     known_.advance(*candidate_, op);
                     output_.push_back(op);
@@ -130,7 +122,7 @@ class Rewriter {
   private:
     size_t collect(size_t end) {
         while (end < input_.ops.size() && terms_.size() < options_.max_region_ops &&
-               is_rotation(input_.ops[end])) {
+               input_.ops[end].is_rotation()) {
             const auto& op = input_.ops[end];
             auto axis = cliffords_.read(input_.mask_view(op), input_.num_qubits);
             if (std::ranges::any_of(terms_, [&](const Term& earlier) {
@@ -138,8 +130,7 @@ class Rewriter {
                 })) {
                 break;
             }
-            double angle =
-                op.op_type() == OpType::T_GATE ? (op.is_dagger() ? -0.25 : 0.25) : op.alpha();
+            double angle = op.half_turns();
             if (axis.sign()) {
                 angle = -angle;
             }
@@ -271,7 +262,7 @@ RotationSimplificationPass::RotationSimplificationPass(RotationSimplificationOpt
 void RotationSimplificationPass::run(HirModule& hir) {
     regions_examined_ = regions_reduced_ = regions_capped_ = rotations_removed_ = 0;
     hir.postselection.validate_assumptions(hir.num_detectors);
-    if (options_.max_region_ops == 0 || !std::ranges::any_of(hir.ops, is_rotation) ||
+    if (options_.max_region_ops == 0 || !std::ranges::any_of(hir.ops, &HeisenbergOp::is_rotation) ||
         !hir.logical_noise_prefix_matches_schedule()) {
         return;
     }

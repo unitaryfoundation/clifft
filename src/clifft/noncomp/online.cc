@@ -220,7 +220,7 @@ std::optional<double> rotation_angle(const AstNode& node) {
         case GateType::R_YY:
         case GateType::R_ZZ:
         case GateType::R_PAULI:
-            return node.args.at(0);
+            return canonicalize_t_angle(node.args.at(0));
         default:
             return {};
     }

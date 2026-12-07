@@ -109,13 +109,16 @@ parameters are in **half-turns** (multiply by pi to get radians).
 | `U3`  | `U3(theta,phi,lambda) target` | General SU(2) gate = `R_Z(phi) R_Y(theta) R_Z(lambda)` |
 | `U`   | `U(theta,phi,lambda) target` | Alias for `U3` |
 
-Finite angles within an absolute tolerance of `1e-12` half-turns of a multiple
-of `0.5`, such as `0.5`, `-1`, and `1.5`, are canonicalized to that Clifford
-rotation during tracing. This policy intentionally absorbs small numerical
-errors introduced by circuit generation or serialization; a deliberate
-overrotation smaller than the tolerance is therefore treated as the canonical
-Clifford. Deviations outside the tolerance remain continuous rotations. Each
-`U3` component receives the same treatment.
+Clifft rounds angles within `1e-12` half-turns of a multiple of `0.5` to that
+exact Clifford rotation. It uses the same rounding rule around `0.25` (a T
+rotation about the specified Pauli axis) and `-0.25` (its inverse). These angles
+repeat every two half-turns. For example, `R_Z(1.75) 0` is equivalent to
+`T_DAG 0` because `1.75` is one full turn past `-0.25`.
+
+The same rounding applies to each angle in `U3` and to rotations controlled by
+a measurement, for any `runtime_frame` setting. It removes small numerical
+errors from circuit generation. It also removes an intentional overrotation
+within the tolerance.
 
 !!! note "Name conflicts with Stim"
     Clifft uses `R_X`, `R_Y`, `R_Z` (with underscores) to avoid collision with
@@ -141,11 +144,11 @@ Each instruction accepts one Pauli product (e.g. `X0*Y1*Z2`). Prefixing a factor
 with `!` negates it: `R_PAULI(0.3) !X0*Y1` is equivalent to
 `R_PAULI(-0.3) X0*Y1`. An even number of inverted factors cancels the sign.
 
-For two- and multi-qubit Pauli rotations, finite angles within the shared
-`1e-12` half-turn tolerance of a Clifford angle are absorbed into the Clifford
-frame during tracing. This includes square-root Pauli rotations at half-integer
-angles and projective Pauli gates at odd-integer angles. The peephole pass
-applies the same rule to HIR rotations produced directly or by fusion.
+Two- and multi-qubit rotations follow the same rounding rule. For example,
+`R_ZZ(0.5) 0 1` is equivalent to `SQRT_ZZ 0 1`, and `R_ZZ(1) 0 1` applies
+`Z` to both qubits up to global phase. Clifft absorbs both Clifford rotations
+into the Clifford frame during tracing. When the compiler combines rotations
+about the same axis, it rounds their total angle using the same rule.
 
 ## Two-Qubit Clifford Gates
 
@@ -235,9 +238,12 @@ turns and Pauli feedback under the same record (for example, `CS rec[-1] 0`
 lowers to `CSPP rec[-1] Z0`, and `CH rec[-1] 0` lowers to `CSPP rec[-1] Y0`
 followed by `CX rec[-1] 0`). Conditioned non-Clifford gates lower into
 `CR_PAULI` rotations under the controlling record (plus `CCX` quarter turns for
-`CCH`);
-rotation angles within `1e-12` half-turns of a multiple of `0.5` canonicalize to
-Clifford updates during tracing just like unconditioned rotations.
+`CCH`).
+
+Conditioned rotations use the same [angle rounding rule](#continuous-rotations)
+as ordinary rotations. For example, in `CR_Z(0.2500000000009) rec[-1] 0`,
+the angle rounds to exactly `0.25` half-turns. If the last recorded bit is 1,
+Clifft applies `T` to qubit 0. If the bit is 0, it skips the gate.
 
 This `C`-prefixed syntax follows [Magna](../acknowledgments.md#magna). Upstream
 Stim accepts `CX`, `CY`, and `CZ` with uninverted `rec[-k]` controls and rejects

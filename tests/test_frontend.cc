@@ -18,10 +18,12 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <cmath>
 #include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 using namespace clifft;
 using clifft::test::ReferencePauli;
@@ -1628,12 +1630,35 @@ TEST_CASE("Frontend: stray else correlated error is rejected", "[frontend][noise
 // =============================================================================
 
 TEST_CASE("Frontend: R_Z emits PHASE_ROTATION", "[frontend][rotation]") {
-    auto circuit = parse("R_Z(0.25) 0");
+    auto circuit = parse("R_Z(0.375) 0");
     auto hir = trace(circuit);
 
     REQUIRE(hir.num_ops() == 1);
     CHECK(hir.ops[0].op_type() == OpType::PHASE_ROTATION);
-    CHECK(hir.ops[0].alpha() == Catch::Approx(0.25));
+    CHECK(hir.ops[0].alpha() == Catch::Approx(0.375));
+}
+
+TEST_CASE("Tracing uses the same T tolerance for ordinary and conditioned rotations",
+          "[frontend][rotation][conditioned]") {
+    for (const auto& [literal, expected] : {
+             std::pair{"2.2499999999991", 0.25},
+             std::pair{"1.7500000000009", -0.25},
+             std::pair{"-0.2499999999989", -0.2499999999989},
+             std::pair{"0.2500000000011", 0.2500000000011},
+         }) {
+        CAPTURE(literal);
+        const auto hir = trace(
+            parse(std::string("MX 0\nR_X(") + literal + ") 1\nCR_X(" + literal + ") rec[-1] 1"));
+        REQUIRE(hir.num_ops() == 3);
+        if (std::abs(expected) == 0.25) {
+            REQUIRE(hir.ops[1].op_type() == OpType::T_GATE);
+            CHECK(hir.ops[1].is_dagger() == (expected < 0));
+        } else {
+            REQUIRE(hir.ops[1].op_type() == OpType::PHASE_ROTATION);
+            CHECK(hir.ops[1].alpha() == expected);
+        }
+        CHECK(hir.conditional_rotation_angle(hir.ops[2]) == expected);
+    }
 }
 
 TEST_CASE("Frontend: non-Clifford R_X and R_Y emit rotations", "[frontend][rotation]") {
@@ -1656,12 +1681,11 @@ TEST_CASE("Frontend: U3 absorbs exact Clifford components", "[frontend][rotation
     // component is absorbed, leaving lambda and phi as rotations.
     REQUIRE(hir.num_ops() == 2);
     CHECK(hir.pauli_masks.size() == 2);
-    for (size_t i = 0; i < 2; ++i) {
-        CHECK(hir.ops[i].op_type() == OpType::PHASE_ROTATION);
-    }
     // lambda=0.125 first, then phi=0.25
+    REQUIRE(hir.ops[0].op_type() == OpType::PHASE_ROTATION);
     CHECK(hir.ops[0].alpha() == Catch::Approx(0.125));
-    CHECK(hir.ops[1].alpha() == Catch::Approx(0.25));
+    REQUIRE(hir.ops[1].op_type() == OpType::T_GATE);
+    CHECK_FALSE(hir.ops[1].is_dagger());
 }
 
 TEST_CASE("Frontend: U3 absorbs components within the Clifford tolerance", "[frontend][rotation]") {

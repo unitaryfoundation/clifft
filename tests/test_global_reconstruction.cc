@@ -715,6 +715,26 @@ TEST_CASE("Global reconstruction absorbs Clifford angle multiples and signed axe
     require_distributions_equal(expected, actual, 2e-12);
 }
 
+TEST_CASE("Global reconstruction canonicalizes T angles before and after rotation fusion",
+          "[reconstruction]") {
+    for (const auto& [rotations, expected] : {
+             std::pair{"R_Z(0.2500000000009) 0\nR_Z(0.125) 0", 0.375},
+             std::pair{"R_Z(0.1250000000009) 0\nR_Z(0.125) 0", 0.25},
+         }) {
+        CAPTURE(rotations);
+        const auto result = reconstruct_global_sampling(
+            parse(std::string("H 0\n") + rotations + "\nMX 0"), ReconstructionOutputs::Records);
+        REQUIRE(result.reconstruction.has_value());
+        std::vector<double> angles;
+        for (const auto& op : result.reconstruction->operations) {
+            if (op.half_turns != 0) {
+                angles.push_back(std::abs(op.half_turns));
+            }
+        }
+        REQUIRE(angles == std::vector<double>{expected});
+    }
+}
+
 TEST_CASE("Reconstruction lowering reports bounded preparation failures", "[reconstruction]") {
     const auto source = parse("H 0\nT 0\nZ_ERROR(0.2) 0\nZ_ERROR(0.3) 0\nMX 0\nDETECTOR rec[-1]\n");
     ReconstructionLimits limits;

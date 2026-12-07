@@ -127,6 +127,14 @@ TEST_CASE("Phase pass removes rotations equivalent on the known input", "[optimi
     REQUIRE(hir.num_t_gates() == 0);
 }
 
+TEST_CASE("Phase pass cancels a near-T rotation against its inverse", "[optimizer]") {
+    auto hir = trace(parse("H 0\nR_Z(0.2500000000009) 0\nT_DAG 0\nH 0\nM 0"));
+    PhasePolynomialPass pass;
+    pass.run(hir);
+    REQUIRE(pass.applied());
+    CHECK(hir.num_t_gates() == 0);
+}
+
 TEST_CASE("Known stabilizers preserve correlations shared with the noiseless reference",
           "[optimizer]") {
     KnownStabilizers known(2);

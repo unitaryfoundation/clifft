@@ -329,90 +329,23 @@ void PeepholeFusionPass::run(HirModule& hir) {
         std::vector<uint8_t> deleted(n, 0);
 
         for (size_t i = 0; i < n; ++i) {
-            if (deleted[i])
+            auto& op_i = hir.ops[i];
+            if (deleted[i] || !op_i.is_rotation()) {
                 continue;
-            if (hir.ops[i].op_type() != OpType::T_GATE)
-                continue;
-
-            normalize_t_sign(hir, hir.ops[i]);
-            // Normalization left the axis unsigned and no later step in this
-            // scan reassigns this op's mask, so the view stays valid.
-            const PauliMaskView axis_i = hir.mask_view(hir.ops[i]);
-
-            for (size_t j = i + 1; j < n; ++j) {
-                if (deleted[j])
-                    continue;
-
-                // Normalize candidate T gates before comparison so that
-                // sign-induced dagger flips are accounted for in effective_angle.
-                if (hir.ops[j].op_type() == OpType::T_GATE)
-                    normalize_t_sign(hir, hir.ops[j]);
-
-                // Re-fetch op_i in case anything mutated it (it didn't, but
-                // be explicit since views must remain valid).
-                const auto& op_i = hir.ops[i];
-                const auto& op_j = hir.ops[j];
-
-                // Check if op_j is a matching T gate on the same axis.
-                // After normalization both ops have sign=false, so
-                // effective_angle depends only on the dagger flag.
-                if (op_j.op_type() == OpType::T_GATE && same_body(hir.mask_view(op_j), axis_i)) {
-                    int dir_i = op_i.is_dagger() ? -1 : 1;
-                    int dir_j = op_j.is_dagger() ? -1 : 1;
-                    int total = dir_i + dir_j;
-
-                    if (total == 0) {
-                        // T + T_dag = identity cancellation
-                        deleted[i] = true;
-                        deleted[j] = true;
-                        ++cancellations_;
-                    } else {
-                        // |total| == 2: fuse into S, absorb downstream
-                        bool s_is_dagger = (total == -2);
-                        deleted[i] = true;
-                        deleted[j] = true;
-
-                        apply_virtual_s_downstream(hir, j + 1, axis_i, s_is_dagger, deleted);
-                        ++fusions_;
-                    }
-
-                    changed = true;
-                    break;
-                }
-
-                // Not a match -- check if op_j blocks commutation
-                if (is_blocked(axis_i, op_j, hir)) {
-                    break;
-                }
             }
-        }
-
-        // PHASE_ROTATION fusion: merge same-axis rotations by adding angles.
-        for (size_t i = 0; i < n; ++i) {
-            if (deleted[i])
-                continue;
-            if (hir.ops[i].op_type() != OpType::PHASE_ROTATION)
-                continue;
-
+            normalize_t_sign(hir, op_i);
             // The unsigned axis; no step in this scan reassigns this op's mask.
-            const PauliMaskView axis_i{hir.mask_view(hir.ops[i]).words(), false};
+            const PauliMaskView axis_i{hir.mask_view(op_i).words(), false};
 
             for (size_t j = i + 1; j < n; ++j) {
                 if (deleted[j])
                     continue;
 
-                const auto& op_i = hir.ops[i];
                 const auto& op_j = hir.ops[j];
-
-                if (op_j.op_type() == OpType::PHASE_ROTATION &&
-                    same_body(hir.mask_view(op_j), axis_i)) {
-                    // Compute fused angle accounting for sign bits.
-                    double alpha_i = op_i.alpha() * (hir.sign(op_i) ? -1.0 : 1.0);
-                    double alpha_j = op_j.alpha() * (hir.sign(op_j) ? -1.0 : 1.0);
-                    double fused = alpha_i + alpha_j;
-
-                    // Normalize to [0, 2) relative phase range
-                    fused = fused - 2.0 * std::floor(fused / 2.0);
+                if (op_j.is_rotation() && same_body(hir.mask_view(op_j), axis_i)) {
+                    const double alpha_i = op_i.half_turns() * (hir.sign(op_i) ? -1.0 : 1.0);
+                    const double alpha_j = op_j.half_turns() * (hir.sign(op_j) ? -1.0 : 1.0);
+                    const double fused = std::remainder(alpha_i + alpha_j, 2.0);
 
                     const auto clifford = classify_clifford_rotation(fused);
                     if (clifford == CliffordRotation::IDENTITY) {
@@ -437,26 +370,8 @@ void PeepholeFusionPass::run(HirModule& hir) {
                         deleted[j] = true;
                         apply_virtual_pauli_downstream(hir, j + 1, axis_i, deleted);
                         ++fusions_;
-                    } else if (std::abs(fused - 0.25) < kRotationCanonicalizationTolerance) {
-                        hir.demote_to_tgate(hir.ops[i], false);
-                        if (has_source_map) {
-                            auto& dst = hir.source_map[i];
-                            auto& src = hir.source_map[j];
-                            dst.insert(dst.end(), src.begin(), src.end());
-                        }
-                        deleted[j] = true;
-                        ++fusions_;
-                    } else if (std::abs(fused - 1.75) < kRotationCanonicalizationTolerance) {
-                        hir.demote_to_tgate(hir.ops[i], /*dagger=*/true);
-                        if (has_source_map) {
-                            auto& dst = hir.source_map[i];
-                            auto& src = hir.source_map[j];
-                            dst.insert(dst.end(), src.begin(), src.end());
-                        }
-                        deleted[j] = true;
-                        ++fusions_;
                     } else {
-                        hir.demote_to_phase_rotation(hir.ops[i], fused);
+                        hir.rewrite_rotation(hir.ops[i], fused);
                         if (has_source_map) {
                             auto& dst = hir.source_map[i];
                             auto& src = hir.source_map[j];
@@ -476,19 +391,16 @@ void PeepholeFusionPass::run(HirModule& hir) {
             }
         }
 
-        // Demote standalone PHASE_ROTATIONs at Clifford/T angles.
-        // S and S_dag angles are absorbed downstream; T and T_dag are
-        // demoted to cheaper T_GATE ops; identities are deleted.
+        // Absorb standalone Clifford rotations into the downstream frame.
         for (size_t i = 0; i < n; ++i) {
             if (deleted[i] || hir.ops[i].op_type() != OpType::PHASE_ROTATION)
                 continue;
 
             double alpha = hir.ops[i].alpha() * (hir.sign(hir.ops[i]) ? -1.0 : 1.0);
-            double a_mod2 = alpha - 2.0 * std::floor(alpha / 2.0);
             // The signed angle already accounts for the axis sign.
             const PauliMaskView axis_i{hir.mask_view(hir.ops[i]).words(), false};
 
-            const auto clifford = classify_clifford_rotation(a_mod2);
+            const auto clifford = classify_clifford_rotation(alpha);
             if (clifford == CliffordRotation::IDENTITY) {
                 deleted[i] = true;
                 ++cancellations_;
@@ -508,14 +420,6 @@ void PeepholeFusionPass::run(HirModule& hir) {
             } else if (clifford == CliffordRotation::PAULI) {
                 apply_virtual_pauli_downstream(hir, i + 1, axis_i, deleted);
                 deleted[i] = true;
-                ++fusions_;
-                changed = true;
-            } else if (std::abs(a_mod2 - 0.25) < kRotationCanonicalizationTolerance) {
-                hir.demote_to_tgate(hir.ops[i], false);
-                ++fusions_;
-                changed = true;
-            } else if (std::abs(a_mod2 - 1.75) < kRotationCanonicalizationTolerance) {
-                hir.demote_to_tgate(hir.ops[i], /*dagger=*/true);
                 ++fusions_;
                 changed = true;
             }

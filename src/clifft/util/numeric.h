@@ -31,11 +31,8 @@ template <typename Coefficient>
 inline constexpr double kMeasurementDustEpsilonFor =
     sizeof(Coefficient) == sizeof(float) ? kMeasurementDustEpsilonFp32 : kMeasurementDustEpsilon;
 
-// Absolute tolerance in half-turn units for replacing a rotation with its
-// canonical Clifford representative. This intentionally absorbs numerical
-// noise from circuit generation and serialization, so it is part of the
-// compiler's approximation policy rather than a floating-point implementation
-// detail.
+// Circuit generation and serialization can perturb an intended Clifford or T
+// rotation. The compiler snaps angles within this absolute half-turn tolerance.
 inline constexpr double kRotationCanonicalizationTolerance = 1e-12;
 
 // Shared tolerance for probability-sum and column-sum checks across
@@ -121,6 +118,19 @@ inline std::optional<CliffordRotation> classify_clifford_rotation(double alpha) 
 
     const auto residue = static_cast<uint32_t>(nearest_step) & 3U;
     return static_cast<CliffordRotation>(residue);
+}
+
+// A rotation about any Pauli axis is projectively periodic in two half-turns.
+// Keep the signed remainder so rounding near -0.25 has the same precision as near +0.25.
+inline double canonicalize_t_angle(double alpha) {
+    if (!is_finite_robust(alpha)) {
+        return alpha;
+    }
+    const double reduced = std::abs(alpha) <= 1.0 ? alpha : std::remainder(alpha, 2.0);
+    if (std::abs(std::abs(reduced) - 0.25) < kRotationCanonicalizationTolerance) {
+        return std::copysign(0.25, reduced);
+    }
+    return alpha;
 }
 
 // Compare binary64 magnitudes so -ffast-math cannot assume that NaN and
