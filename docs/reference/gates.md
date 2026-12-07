@@ -234,8 +234,12 @@ turns and Pauli feedback under the same record (for example, `CS rec[-1] 0`
 lowers to `CSPP rec[-1] Z0`, and `CH rec[-1] 0` lowers to `CSPP rec[-1] Y0`
 followed by `CX rec[-1] 0`). Conditioned non-Clifford gates lower into
 `CR_PAULI` rotations under the controlling record (plus `CCX` quarter turns for
-`CCH`). The firing branch follows the same angle rounding rule as an ordinary
-[rotation](#continuous-rotations).
+`CCH`).
+
+Conditioned rotations use the same [angle rounding rule](#continuous-rotations)
+as ordinary rotations. For example, in `CR_Z(0.2500000000009) rec[-1] 0`,
+the angle rounds to exactly `0.25` half-turns. If the last recorded bit is 1,
+Clifft applies `T` to qubit 0. If the bit is 0, it skips the gate.
 
 This `C`-prefixed syntax follows [Magna](../acknowledgments.md#magna). Upstream
 Stim accepts `CX`, `CY`, and `CZ` with uninverted `rec[-k]` controls and rejects
