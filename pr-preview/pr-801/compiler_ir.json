@@ -3,7 +3,7 @@
     "T_GATE": {
       "category": "Non-Clifford",
       "summary": "T or T-dagger gate: pi/8 phase rotation on a Pauli product.",
-      "detail": "The primary non-Clifford operation. Applies exp(i*pi/8 * P) where P is the Pauli product shown (e.g. +X0*Z1). T_DAG applies the conjugate rotation. These cannot be absorbed into the offline Clifford frame U_C and remain explicit through sampling-plan preparation.",
+      "detail": "For the signed Pauli product P shown (e.g. +X0*Z1), T applies exp(-i*pi/8 * P) up to global phase. The dagger flag selects T_DAG, which applies the inverse rotation.",
       "display": [
         "T",
         "T_DAG"
@@ -60,8 +60,8 @@
     },
     "PHASE_ROTATION": {
       "category": "Non-Clifford",
-      "summary": "Continuous Z-rotation by angle alpha (half-turns) on a Pauli product.",
-      "detail": "Applies exp(-i*alpha*pi/2 * P) where P is the rewound Pauli product and alpha is in half-turn units. Global phase differences from the source gate representation are intentionally omitted. R_X, R_Y, and R_Z rotations within the documented 1e-12 half-turn canonicalization tolerance of a Clifford angle, including U3 components, are instead absorbed directly into the Clifford frame and emit no PHASE_ROTATION. Two- and multi-qubit Pauli rotations use the same trace-time policy, including square-root Pauli rotations at half-integer angles and projective Pauli gates at odd-integer angles. The peephole pass uses the same tolerance when canonicalizing HIR rotations produced directly or by fusion.",
+      "summary": "Continuous rotation about a Pauli product by angle alpha in half-turns.",
+      "detail": "Applies exp(-i*alpha*pi/2 * P) up to global phase, where P is the rewound Pauli product and alpha is in half-turns. During tracing, Clifft absorbs ordinary rotations within 1e-12 half-turns of a multiple of 0.5 into the Clifford frame. For angles within the same tolerance of +0.25 (T) or -0.25 (T_DAG), it emits T_GATE. The T angles repeat every two half-turns. These rules apply to Pauli products of any size and to each U3 angle. Clifft uses the same tolerance when it combines rotations.",
       "display": [
         "PHASE_ROTATION"
       ]
@@ -109,7 +109,7 @@
     "CONDITIONAL_ROTATION": {
       "category": "Feedback",
       "summary": "Classical feedback: apply a general-angle Pauli-product rotation conditioned on a measurement.",
-      "detail": "When the referenced measurement record matches its polarity (1 for rec[k], 0 for !rec[k]), applies exp(-i*alpha*pi/2 * P) for the rewound signed Pauli product P and angle alpha in half-turns. Emitted for non-Clifford conditioned gates (such as CT, CTPP, CR_Z, and CU3) after Clifford angles canonicalize to identity, Pauli feedback, or CONDITIONAL_CLIFFORD. HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
+      "detail": "With rec[k], the rotation runs if the recorded bit is 1. With !rec[k], it runs if the bit is 0. When it runs, it applies exp(-i*alpha*pi/2 * P), where P is the rewound signed Pauli product and alpha is in half-turns. Clifft rounds angles close to T or T_DAG to the exact angle, using the same tolerance as for ordinary rotations. Tracing emits this operation for non-Clifford conditioned gates. Clifford angles become identity, Pauli feedback, or CONDITIONAL_CLIFFORD. HIR passes treat this operation as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
       "display": [
         "CR_PAULI"
       ]
