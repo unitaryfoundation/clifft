@@ -2705,3 +2705,211 @@ TEST_CASE(
         REQUIRE(width_reductions >= 10);
     }
 }
+
+namespace {
+
+bool is_angle_rotation_gate(GateType gate) {
+    switch (gate) {
+        case GateType::R_X:
+        case GateType::R_Y:
+        case GateType::R_Z:
+        case GateType::U3:
+        case GateType::R_XX:
+        case GateType::R_YY:
+        case GateType::R_ZZ:
+        case GateType::R_PAULI:
+        case GateType::CR_PAULI:
+            return true;
+        default:
+            return false;
+    }
+}
+
+Circuit shift_rotation_angles(const Circuit& base, double shift, bool alternating_only) {
+    Circuit shifted = base;
+    size_t rotation_index = 0;
+    for (AstNode& node : shifted.nodes) {
+        if (!is_angle_rotation_gate(node.gate)) {
+            continue;
+        }
+        const bool apply_shift = !alternating_only || (rotation_index % 2 == 1);
+        ++rotation_index;
+        if (!apply_shift) {
+            continue;
+        }
+        for (double& arg : node.args) {
+            const double original = arg;
+            const double updated = original + shift;
+            REQUIRE((updated - shift) == original);
+            arg = updated;
+        }
+    }
+    REQUIRE(rotation_index > 0);
+    return shifted;
+}
+
+}  // namespace
+
+TEST_CASE("Shifting rotation angles by multiples of four half turns preserves exact probabilities",
+          "[pass_equivalence][optimizer][rotation]") {
+    constexpr double kTolerance = 1e-12;
+
+    SECTION("Large angle fusion matches small angle with and without default passes") {
+        struct FusionPairCase {
+            const char* small_source;
+            const char* large_source;
+        };
+        const FusionPairCase cases[] = {
+            {
+                "H 0\nR_Z(0.1) 0\nR_Z(0.25) 0\nH 0\nM 0\n",
+                "H 0\nR_Z(0.1) 0\nR_Z(1125899906842624.25) 0\nH 0\nM 0\n",
+            },
+            {
+                "H 0\nR_Z(0.1) 0\nR_Z(0.125) 0\nH 0\nM 0\n",
+                "H 0\nR_Z(0.1) 0\nR_Z(562949953421312.125) 0\nH 0\nM 0\n",
+            },
+        };
+
+        for (const auto& test_case : cases) {
+            CAPTURE(test_case.large_source);
+            const Circuit small_circuit = clifft::parse(test_case.small_source);
+            const Circuit large_circuit = clifft::parse(test_case.large_source);
+
+            const ExactPlanDistribution reference =
+                compute_dense_circuit_distribution(small_circuit);
+            require_distributions_equal(
+                reference, compute_exact_hir_distribution(clifft::trace(small_circuit)),
+                kTolerance);
+
+            HirModule small_opt = clifft::trace(small_circuit);
+            default_hir_pass_manager().run(small_opt);
+            require_distributions_equal(reference, compute_exact_hir_distribution(small_opt),
+                                        kTolerance);
+
+            HirModule large_unopt = clifft::trace(large_circuit);
+            require_distributions_equal(reference, compute_exact_hir_distribution(large_unopt),
+                                        kTolerance);
+
+            HirModule large_opt = large_unopt;
+            default_hir_pass_manager().run(large_opt);
+            require_distributions_equal(reference, compute_exact_hir_distribution(large_opt),
+                                        kTolerance);
+        }
+    }
+
+    SECTION("Every distribution preserving pass and default pipeline are shift invariant") {
+        struct ShiftCircuitCase {
+            const char* name;
+            const char* source;
+            bool runtime_frame;
+        };
+        const ShiftCircuitCase circuits[] = {
+            {
+                "single-qubit fusible and active rotations",
+                "H 0\n"
+                "R_Z(0.125) 0\n"
+                "R_Z(0.1875) 0\n"
+                "R_X(-0.3125) 0\n"
+                "R_X(0.125) 0\n"
+                "R_Z(0.0625) 0\n"
+                "R_Z(0.1875) 0\n"
+                "H 0\n"
+                "M 0\n",
+                false,
+            },
+            {
+                "multi-qubit rotations and U3",
+                "H 0 1 2\n"
+                "R_Z(0.125) 0\n"
+                "R_Z(0.375) 0\n"
+                "R_X(-0.0625) 1\n"
+                "R_X(0.375) 1\n"
+                "R_ZZ(0.3125) 0 1\n"
+                "R_ZZ(-0.125) 0 1\n"
+                "R_XX(0.1875) 1 2\n"
+                "R_YY(-0.125) 0 2\n"
+                "R_PAULI(0.0625) X0*Y1*Z2\n"
+                "R_PAULI(0.1875) X0*Y1*Z2\n"
+                "U3(0.125, -0.3125, 0.375) 2\n"
+                "H 0 1 2\n"
+                "M 0 1 2\n",
+                false,
+            },
+            {
+                "noisy interferometer with probes and fusible pairs",
+                "H 0 1\n"
+                "X_ERROR(0.125) 0\n"
+                "R_Z(0.125) 0\n"
+                "R_Z(0.1875) 0\n"
+                "CX 0 1\n"
+                "R_Z(-0.375) 1\n"
+                "R_Z(0.125) 1\n"
+                "EXP_VAL X0*Z1\n"
+                "H 0 1\n"
+                "M 0 1\n",
+                false,
+            },
+            {
+                "conditioned rotations on a runtime Clifford frame",
+                "H 0 1\n"
+                "M 0\n"
+                "R_Z(0.125) 1\n"
+                "R_Z(0.1875) 1\n"
+                "CR_Z(0.125) rec[-1] 1\n"
+                "CR_X(-0.1875) !rec[-1] 1\n"
+                "CR_PAULI(0.375) rec[-1] X0*Z1\n"
+                "H 1\n"
+                "M 1\n",
+                true,
+            },
+        };
+
+        // Shifts are multiples of four half-turns; 2^22 already exposes
+        // unreduced fusion above 1e-12, and 2^48 stays exact for 1/16 steps.
+        const double shifts[] = {4194304.0, -4194304.0, 281474976710656.0};
+
+        for (const auto& test_case : circuits) {
+            const Circuit base_circuit = clifft::parse(test_case.source);
+            const clifft::sampling::SamplingPlanOptions plan_options{
+                .runtime_frame = test_case.runtime_frame,
+            };
+            const ExactPlanDistribution base_dist =
+                compute_exact_hir_distribution(clifft::trace(base_circuit), plan_options);
+
+            for (double shift : shifts) {
+                for (bool alternating : {false, true}) {
+                    CAPTURE(test_case.name, shift, alternating);
+                    const Circuit shifted_circuit =
+                        shift_rotation_angles(base_circuit, shift, alternating);
+                    const HirModule shifted_hir = clifft::trace(shifted_circuit);
+
+                    // No passes: covers frontend tracing, prepare_promotion, and prepare_rotation.
+                    require_distributions_equal(
+                        base_dist, compute_exact_hir_distribution(shifted_hir, plan_options),
+                        kTolerance);
+
+                    // Each distribution-preserving registered pass alone.
+                    for (const auto& info : kRegisteredPasses) {
+                        auto pass = info.make();
+                        if (!pass->preserves_sampling_distribution()) {
+                            continue;
+                        }
+                        HirModule after_pass = shifted_hir;
+                        pass->run(after_pass);
+                        CAPTURE(info.name);
+                        require_distributions_equal(
+                            base_dist, compute_exact_hir_distribution(after_pass, plan_options),
+                            kTolerance);
+                    }
+
+                    // Default HIR pass pipeline.
+                    HirModule after_default = shifted_hir;
+                    default_hir_pass_manager().run(after_default);
+                    require_distributions_equal(
+                        base_dist, compute_exact_hir_distribution(after_default, plan_options),
+                        kTolerance);
+                }
+            }
+        }
+    }
+}

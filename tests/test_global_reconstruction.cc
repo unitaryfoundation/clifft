@@ -1753,4 +1753,18 @@ TEST_CASE("Global reconstruction fuses same-sign rotations and folds Clifford an
     REQUIRE(fused_trials > kTrials / 2);
 }
 
+TEST_CASE("Global reconstruction fuses large shifted angles without losing precision",
+          "[global_reconstruction][rotation]") {
+    const auto small = parse("H 0\nR_Z(0.1) 0\nR_Z(0.125) 0\nH 0\nM 0\n");
+    const auto large = parse("H 0\nR_Z(0.1) 0\nR_Z(562949953421312.125) 0\nH 0\nM 0\n");
+    const auto expected = compute_dense_circuit_distribution(small);
+
+    const auto recon = reconstruct_global_sampling(large, ReconstructionOutputs::Records);
+    REQUIRE(recon.reconstruction.has_value());
+    const auto lowered = lower_global_reconstruction(*recon.reconstruction);
+    REQUIRE(lowered.hir.has_value());
+    const auto actual = compute_exact_plan_distribution(sampling::plan_sampling(*lowered.hir));
+    require_distributions_equal(expected, actual, 1e-12);
+}
+
 }  // namespace clifft::test

@@ -120,17 +120,30 @@ inline std::optional<CliffordRotation> classify_clifford_rotation(double alpha) 
     return static_cast<CliffordRotation>(residue);
 }
 
-// A rotation about any Pauli axis is projectively periodic in two half-turns.
-// Keep the signed remainder so rounding near -0.25 has the same precision as near +0.25.
-inline double canonicalize_t_angle(double alpha) {
+// Reduce a Pauli rotation angle (in half-turns) to [-2, 2]. Shifting by a
+// multiple of four half-turns leaves exp(-i * alpha * pi/2 * P) identical,
+// including global phase, and std::remainder by a power of two is exact for
+// every finite binary64 value.
+inline double reduce_rotation_angle(double alpha) {
     if (!is_finite_robust(alpha)) {
         return alpha;
     }
-    const double reduced = std::abs(alpha) <= 1.0 ? alpha : std::remainder(alpha, 2.0);
-    if (std::abs(std::abs(reduced) - 0.25) < kRotationCanonicalizationTolerance) {
-        return std::copysign(0.25, reduced);
+    return std::abs(alpha) <= 2.0 ? alpha : std::remainder(alpha, 4.0);
+}
+
+// Reduce a Pauli rotation angle to [-2, 2] and snap angles within tolerance of
+// +-0.25 (modulo 2 half-turns) to exact +-0.25. Keep the signed remainder mod 2
+// so rounding near -0.25 has the same precision as near +0.25.
+inline double canonicalize_rotation_angle(double alpha) {
+    if (!is_finite_robust(alpha)) {
+        return alpha;
     }
-    return alpha;
+    const double mod4 = reduce_rotation_angle(alpha);
+    const double mod2 = std::abs(mod4) <= 1.0 ? mod4 : std::remainder(mod4, 2.0);
+    if (std::abs(std::abs(mod2) - 0.25) < kRotationCanonicalizationTolerance) {
+        return std::copysign(0.25, mod2);
+    }
+    return mod4;
 }
 
 // Compare binary64 magnitudes so -ffast-math cannot assume that NaN and

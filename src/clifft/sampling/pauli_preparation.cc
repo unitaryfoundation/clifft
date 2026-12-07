@@ -53,7 +53,7 @@ PreparedRotation prepare_rotation(ActivePauli pauli, uint32_t active_width, doub
     if (pauli.is_identity()) {
         throw std::invalid_argument("cannot prepare an identity rotation");
     }
-    const double angle = std::numbers::pi * (std::remainder(half_turns, 4.0) / 2.0);
+    const double angle = std::numbers::pi * (reduce_rotation_angle(half_turns) / 2.0);
     return PreparedRotation{prepare_pauli(pauli, active_width), std::cos(angle), std::sin(angle)};
 }
 
@@ -61,7 +61,7 @@ PreparedPromotion prepare_promotion(double half_turns) {
     if (!is_finite_robust(half_turns)) {
         throw std::invalid_argument("prepared promotion angle must be finite");
     }
-    const double angle = std::numbers::pi * (std::remainder(half_turns, 4.0) / 2.0);
+    const double angle = std::numbers::pi * (reduce_rotation_angle(half_turns) / 2.0);
     return PreparedPromotion{std::cos(angle), std::sin(angle)};
 }
 

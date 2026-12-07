@@ -1661,6 +1661,24 @@ TEST_CASE("Tracing uses the same T tolerance for ordinary and conditioned rotati
     }
 }
 
+TEST_CASE("Tracing reduces ordinary and conditioned rotation angles modulo four half turns",
+          "[frontend][rotation][conditioned]") {
+    for (const auto& [literal, expected] : {
+             std::pair{"4.125", 0.125},
+             std::pair{"-4.375", -0.375},
+             std::pair{"2.125", -1.875},
+             std::pair{"562949953421312.125", 0.125},
+         }) {
+        CAPTURE(literal);
+        const auto hir = trace(
+            parse(std::string("MX 0\nR_Z(") + literal + ") 1\nCR_Z(" + literal + ") rec[-1] 1"));
+        REQUIRE(hir.num_ops() == 3);
+        REQUIRE(hir.ops[1].op_type() == OpType::PHASE_ROTATION);
+        CHECK(hir.ops[1].alpha() == expected);
+        CHECK(hir.conditional_rotation_angle(hir.ops[2]) == expected);
+    }
+}
+
 TEST_CASE("Frontend: non-Clifford R_X and R_Y emit rotations", "[frontend][rotation]") {
     for (const char* source : {"R_X(0.3) 0", "R_Y(0.3) 0"}) {
         CAPTURE(source);

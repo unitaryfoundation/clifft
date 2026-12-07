@@ -949,6 +949,20 @@ TEST_CASE("Sampling kernel preparation precomputes non-diagonal pairing metadata
     REQUIRE(prepare_rotation({0b101, 0}, 3, 0.25).pauli.pairing_bit == 0b100);
 }
 
+TEST_CASE("Sampling kernel preparation reduces large angles modulo four half turns") {
+    constexpr double kBase = 0.375;
+    constexpr double kShifted = 281474976710656.375;  // 2^48 + 0.375, exact in binary64
+    const auto base_rot = prepare_rotation({0b1, 0}, 1, kBase);
+    const auto shifted_rot = prepare_rotation({0b1, 0}, 1, kShifted);
+    REQUIRE(shifted_rot.cosine == base_rot.cosine);
+    REQUIRE(shifted_rot.sine == base_rot.sine);
+
+    const auto base_prom = prepare_promotion(kBase);
+    const auto shifted_prom = prepare_promotion(kShifted);
+    REQUIRE(shifted_prom.cosine == base_prom.cosine);
+    REQUIRE(shifted_prom.sine == base_prom.sine);
+}
+
 TEST_CASE("Sampling kernel preparation rejects malformed inputs") {
     REQUIRE_THROWS_AS(State(clifft::kDenseActiveWidthLimit), std::invalid_argument);
     REQUIRE_THROWS_AS(State(1, 2), std::invalid_argument);

@@ -220,7 +220,7 @@ std::optional<double> rotation_angle(const AstNode& node) {
         case GateType::R_YY:
         case GateType::R_ZZ:
         case GateType::R_PAULI:
-            return canonicalize_t_angle(node.args.at(0));
+            return canonicalize_rotation_angle(node.args.at(0));
         default:
             return {};
     }
@@ -245,7 +245,7 @@ struct OnlineNonComputationalData {
             const auto& node = circuit.nodes[op];
             auto& prepared_op = operations[op];
             if (auto angle = noncomp_detail::rotation_angle(node)) {
-                prepared_op.rotation = {sampling::prepare_promotion(std::remainder(*angle, 4.0)),
+                prepared_op.rotation = {sampling::prepare_promotion(*angle),
                                         classify_clifford_rotation(*angle)};
             }
             if (is_physical_measurement(node.gate)) {

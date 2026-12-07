@@ -459,7 +459,7 @@ struct HeisenbergOp {
         return op;
     }
     static HeisenbergOp make_phase_rotation(PauliMaskHandle handle, double alpha) {
-        alpha = canonicalize_t_angle(alpha);
+        alpha = canonicalize_rotation_angle(alpha);
         if (std::abs(alpha) == 0.25) {
             return make_tgate(handle, alpha < 0);
         }
@@ -782,7 +782,7 @@ struct HirModule {
             throw std::overflow_error("Conditional rotation table exceeds uint32 index range");
         }
         const auto angle_idx = static_cast<uint32_t>(conditional_rotation_angles.size());
-        conditional_rotation_angles.push_back(canonicalize_t_angle(alpha));
+        conditional_rotation_angles.push_back(canonicalize_rotation_angle(alpha));
         ops.push_back(HeisenbergOp::make_conditional_rotation(pauli_masks.append(mask), idx,
                                                               angle_idx, inverted));
         return ops.back();
