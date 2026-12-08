@@ -1405,7 +1405,7 @@ class Dilation {
         const uint32_t a = fresh();
         auto sign = noise_sign(term);
         sign.constant ^= inverted;
-        rotations_.push_back({a, canonicalize_t_angle(alpha), std::move(sign)});
+        rotations_.push_back({a, canonicalize_rotation_angle(alpha), std::move(sign)});
         gate(GateType::H, {a});
         controlled(a, term);
         gate(GateType::H, {a});
@@ -2739,7 +2739,7 @@ void fuse_reconstruction_rotations(std::vector<ReconstructionOperation>& operati
                         deleted[i] = 1;
                         break;
                     }
-                    operations[i].half_turns = canonicalize_t_angle(fused);
+                    operations[i].half_turns = canonicalize_rotation_angle(fused);
                     operations[i].sign.constant = false;
                     operations[i].axis.set_sign(false);
                     continue;
