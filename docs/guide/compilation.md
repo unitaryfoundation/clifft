@@ -306,7 +306,10 @@ Things to know when choosing it:
 - The frame plan is built from the circuit before the HIR passes run, because
   moving measurements earlier splits the regions it reduces. A pass that
   changes the sampling distribution, such as `RemoveNoisePass`, applies to the
-  frame plan as well.
+  frame plan as well. A circuit with a non-Pauli
+  [conditioned gate](#conditioned-gates) has no ordinary plan for the passes to
+  optimize, so `compile()` does not run passes that keep the sampling
+  distribution on it, and their statistics do not change.
 - Frame plans run on the scalar and shared CPU executors; see
   [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
   Circuits with transition instruments keep their ordinary plan.

@@ -543,7 +543,9 @@ def compile(
             reports the choice and ``program.runtime_frame_fallback_reason``
             explains a plan without one. The frame is planned from the circuit
             before ``hir_passes`` run, unless a pass changes the sampling
-            distribution; such passes apply to the frame plan as well.
+            distribution; such passes apply to the frame plan as well. With a
+            non-Pauli conditioned gate the frame plan is the only plan, so
+            ``hir_passes`` that keep the sampling distribution are not run.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.

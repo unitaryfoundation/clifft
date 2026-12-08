@@ -543,6 +543,26 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     )
 
 
+def test_passes_that_keep_the_distribution_do_not_run_on_a_conditioned_circuit() -> None:
+    # The two T gates fuse to an S, which the peephole pass counts.
+    text = "H 0 1\nT 1\nT 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\n"
+
+    peephole = clifft.PeepholeFusionPass()
+    passes = clifft.HirPassManager()
+    passes.add(peephole)
+    passes.run(clifft.trace(clifft.parse(text)))
+    assert peephole.fusions == 1
+
+    # The frame plan is traced from the circuit, so nothing reads the fused HIR.
+    peephole = clifft.PeepholeFusionPass()
+    passes = clifft.HirPassManager()
+    passes.add(peephole)
+    program = clifft.compile(text, hir_passes=passes, runtime_frame=True)
+    assert peephole.fusions == 0
+    unoptimized = clifft.compile(text, hir_passes=None, runtime_frame=True)
+    assert program.original_plan.inspect() == unoptimized.original_plan.inspect()
+
+
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
     # Two conditioned S gates are a Z that copies the coin onto qubit 1, and
     # qubit 2 adds a fixed 1 that only normalization removes.

@@ -374,7 +374,11 @@ clifft::HirModule prepare_circuit_for_lowering(
     hir.postselection.mask.assign(postselection_mask.begin(), postselection_mask.end());
     hir.postselection.expected_detectors = expected_detectors;
     hir.postselection.expected_observables = expected_observables;
-    if (hir_passes != nullptr) {
+    // Only a frame plan applies a conditioned gate other than a Pauli. With
+    // such a gate, the program and the reference both take the plan traced
+    // from frame_source, and the output of the passes has no reader.
+    const bool frame_plan_only = frame_source != nullptr && hir.has_conditioned_gate();
+    if (hir_passes != nullptr && !frame_plan_only) {
         hir_passes->run(hir);
     }
     if (normalize_syndromes && !reference_before_passes) {

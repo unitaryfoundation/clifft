@@ -57,19 +57,22 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
     clean_hir.postselection.clear();
     RemoveNoisePass strip;
     strip.run(clean_hir);
-    const bool has_non_clifford = std::ranges::any_of(clean_hir.ops, [](const HeisenbergOp& op) {
-        return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
-               op.op_type() == OpType::CONDITIONAL_ROTATION;
-    });
-    if (has_non_clifford) {
-        default_hir_pass_manager(/*include_schedule=*/false).run(clean_hir);
-    }
 
     // Compile without postselection or expected parities. Only a frame plan
-    // applies a conditioned gate other than a Pauli.
+    // applies a conditioned gate other than a Pauli, and it is planned below
+    // from the circuit as written, so the passes run for a sequential plan
+    // alone.
     std::optional<sampling::ExecutablePlan> clean_program;
     std::string overflow_reason;
     if (!runtime_frame || !clean_hir.has_conditioned_gate()) {
+        const bool has_non_clifford =
+            std::ranges::any_of(clean_hir.ops, [](const HeisenbergOp& op) {
+                return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
+                       op.op_type() == OpType::CONDITIONAL_ROTATION;
+            });
+        if (has_non_clifford) {
+            default_hir_pass_manager(/*include_schedule=*/false).run(clean_hir);
+        }
         try {
             clean_program.emplace(sampling::plan_sampling(clean_hir));
         } catch (const std::overflow_error& overflow) {
