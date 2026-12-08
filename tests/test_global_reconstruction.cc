@@ -1761,6 +1761,10 @@ TEST_CASE("Global reconstruction fuses large shifted angles without losing preci
 
     const auto recon = reconstruct_global_sampling(large, ReconstructionOutputs::Records);
     REQUIRE(recon.reconstruction.has_value());
+    // The two source rotations fuse, so the distribution reads the fused angle.
+    REQUIRE(std::ranges::count_if(
+                recon.reconstruction->operations,
+                [](const ReconstructionOperation& op) { return op.half_turns != 0.0; }) == 1);
     const auto lowered = lower_global_reconstruction(*recon.reconstruction);
     REQUIRE(lowered.hir.has_value());
     const auto actual = compute_exact_plan_distribution(sampling::plan_sampling(*lowered.hir));

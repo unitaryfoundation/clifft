@@ -1,4 +1,5 @@
 #include "clifft/api/reference_syndrome.h"
+#include "clifft/circuit/gate_data.h"
 #include "clifft/circuit/parser.h"
 #include "clifft/frontend/frontend.h"
 #include "clifft/frontend/hir.h"
@@ -18,6 +19,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -2708,43 +2710,33 @@ TEST_CASE(
 
 namespace {
 
-bool is_angle_rotation_gate(GateType gate) {
-    switch (gate) {
-        case GateType::R_X:
-        case GateType::R_Y:
-        case GateType::R_Z:
-        case GateType::U3:
-        case GateType::R_XX:
-        case GateType::R_YY:
-        case GateType::R_ZZ:
-        case GateType::R_PAULI:
-        case GateType::CR_PAULI:
-            return true;
-        default:
-            return false;
-    }
-}
-
-Circuit shift_rotation_angles(const Circuit& base, double shift, bool alternating_only) {
-    Circuit shifted = base;
+// Applies update(rotation_index, angle) to every rotation angle of `base`.
+// A unitary or conditioned phase gate with arguments is a rotation whose
+// arguments are its angles in half-turns.
+template <typename Update>
+Circuit map_rotation_angles(const Circuit& base, const Update& update) {
+    Circuit mapped = base;
     size_t rotation_index = 0;
-    for (AstNode& node : shifted.nodes) {
-        if (!is_angle_rotation_gate(node.gate)) {
+    for (AstNode& node : mapped.nodes) {
+        if (node.args.empty() || !(is_unitary(node.gate) || is_conditioned_phase_gate(node.gate))) {
             continue;
         }
-        const bool apply_shift = !alternating_only || (rotation_index % 2 == 1);
+        for (double& angle : node.args) {
+            angle = update(rotation_index, angle);
+        }
         ++rotation_index;
-        if (!apply_shift) {
-            continue;
-        }
-        for (double& arg : node.args) {
-            const double original = arg;
-            const double updated = original + shift;
-            REQUIRE((updated - shift) == original);
-            arg = updated;
-        }
     }
     REQUIRE(rotation_index > 0);
+    return mapped;
+}
+
+// Adds a multiple of four half-turns and requires the sum to be exactly
+// representable, so the shifted circuit is the same circuit. The remainder is
+// exact, and -ffast-math cannot cancel it the way it cancels
+// (angle + shift) - shift.
+double shift_exactly(double angle, double shift) {
+    const double shifted = angle + shift;
+    REQUIRE(std::remainder(shifted, 4.0) == angle);
     return shifted;
 }
 
@@ -2864,26 +2856,43 @@ TEST_CASE("Shifting rotation angles by multiples of four half turns preserves ex
             },
         };
 
-        // Shifts are multiples of four half-turns; 2^22 already exposes
-        // unreduced fusion above 1e-12, and 2^48 stays exact for 1/16 steps.
+        // A sum taken before reduction is rounded at the precision of its
+        // larger operand. The two modes expose that rounding differently.
+        // Every rotation shifted: the circuits' angles are multiples of 1/16,
+        // which are exact beside 2^48, while the sum of two shifted angles
+        // near 2^49 keeps only multiples of 1/8. The smaller shifts leave
+        // these sums exact and detect only a site that scales an angle
+        // before reducing it.
+        // Alternate rotations shifted: the rotations in between need no exact
+        // literal, so they move by a non-dyadic offset, and their sum with a
+        // shifted neighbor is rounded at every shift.
         const double shifts[] = {4194304.0, -4194304.0, 281474976710656.0};
+        constexpr double kNonDyadicOffset = 0.01;
 
         for (const auto& test_case : circuits) {
             const Circuit base_circuit = clifft::parse(test_case.source);
             const clifft::sampling::SamplingPlanOptions plan_options{
                 .runtime_frame = test_case.runtime_frame,
             };
-            const ExactPlanDistribution base_dist =
-                compute_exact_hir_distribution(clifft::trace(base_circuit), plan_options);
 
-            for (double shift : shifts) {
-                for (bool alternating : {false, true}) {
+            for (bool alternating : {false, true}) {
+                const Circuit unshifted_circuit =
+                    map_rotation_angles(base_circuit, [&](size_t index, double angle) {
+                        return alternating && index % 2 == 0 ? angle + kNonDyadicOffset : angle;
+                    });
+                const ExactPlanDistribution base_dist =
+                    compute_exact_hir_distribution(clifft::trace(unshifted_circuit), plan_options);
+
+                for (double shift : shifts) {
                     CAPTURE(test_case.name, shift, alternating);
                     const Circuit shifted_circuit =
-                        shift_rotation_angles(base_circuit, shift, alternating);
+                        map_rotation_angles(unshifted_circuit, [&](size_t index, double angle) {
+                            return !alternating || index % 2 == 1 ? shift_exactly(angle, shift)
+                                                                  : angle;
+                        });
                     const HirModule shifted_hir = clifft::trace(shifted_circuit);
 
-                    // No passes: covers frontend tracing, prepare_promotion, and prepare_rotation.
+                    // No passes.
                     require_distributions_equal(
                         base_dist, compute_exact_hir_distribution(shifted_hir, plan_options),
                         kTolerance);
