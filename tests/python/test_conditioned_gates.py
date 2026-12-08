@@ -693,6 +693,38 @@ def _steane_t_teleportation(correction: str) -> str:
     )
 
 
+def test_shared_sampling_of_repeated_steane_teleportation() -> None:
+    # Each magic block is reset before the next round. Its measured parity
+    # controls the transversal correction on the corresponding data block.
+    prepare, rounds, measure = [], [], []
+    for first in range(0, 6 * 14, 14):
+        data = range(first, first + 7)
+        magic = range(first + 7, first + 14)
+        ancillas = " ".join(map(str, magic))
+        pairs = " ".join(f"{d} {m}" for d, m in zip(data, magic))
+        controls = " ".join(f"rec[-1] {q}" for q in data)
+        prepare.append(f"H {first}\n" + _steane_encode(first))
+        rounds.append(
+            f"R {ancillas}\nH {magic.start}\nT {magic.start}\n"
+            + _steane_encode(magic.start)
+            + f"DEPOLARIZE1(0.001) {' '.join(map(str, [*data, *magic]))}\n"
+            + f"CX {pairs}\nM(0.001) {ancillas}\n"
+            + "MPARITY rec[-1] rec[-2] rec[-3] rec[-4] rec[-5] rec[-6] rec[-7]\n"
+            + f"CS_DAG {controls}\nDETECTOR rec[-1]\n"
+        )
+        measure.append(f"MY {' '.join(map(str, data))}\n")
+    program = clifft.compile("".join(prepare + rounds * 8 + measure), runtime_frame=True)
+    shots = 128
+    automatic = clifft.sample(program, shots, seed=790)
+    forced = clifft.sample(program, shots, seed=790, sharing=True)
+    for result in (automatic, forced):
+        assert result.execution.executor == "shared"
+        assert result.execution.max_worker_state_bytes == 64 * 1024 * 1024
+        records = result.measurements[:, : 8 * 48].reshape(shots, 48, 8)
+        np.testing.assert_array_equal(records[:, :, 7], records[:, :, :7].sum(axis=2) % 2)
+    np.testing.assert_array_equal(automatic.measurements, forced.measurements)
+
+
 def test_steane_t_teleportation_matches_one_circuit_per_branch() -> None:
     decoded = "CS_DAG " + " ".join(f"rec[-1] {q}" for q in range(7)) + "\n"
     one_circuit = clifft.compile(_steane_t_teleportation(decoded), runtime_frame="auto")

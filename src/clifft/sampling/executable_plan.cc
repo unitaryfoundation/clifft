@@ -141,22 +141,70 @@ ExecutablePlan::ExecutablePlan(const SamplingPlan& plan)
       final_tableau_(plan.final_tableau),
       instrument_distributions_(plan.instrument_distributions),
       frame_width_(plan.frame_width) {
-    // Widths are exact outside a live frame and upper bounds inside one.
-    frame_entry_peak_width_ = initial_active_width_;
-    bool frame_live = false;
-    for (const PlannedAction& planned : plan.actions) {
-        if (std::visit([](const auto& typed) { return FrameAction<decltype(typed)>; },
-                       planned.action)) {
-            frame_live = true;
-        } else if (std::holds_alternative<RetireFrame>(planned.action)) {
-            frame_live = false;
-        }
-        if (!frame_live) {
-            frame_entry_peak_width_ = std::max(frame_entry_peak_width_, planned.active_after);
-        }
-    }
-    // Keep construction-only lowering state out of the immutable executable.
     ExecutablePlanBuilder::build(*this, plan);
+    if (!uses_runtime_frame()) {
+        coefficient_width_bound_ = peak_active_width_;
+        return;
+    }
+
+    frame_entry_peak_width_ = initial_active_width_;
+    coefficient_width_bound_ = initial_active_width_;
+    uint32_t width = initial_active_width_;
+    bool frame_live = false;
+    bool commuting_x = false;
+    // In an X-only frame prefix, the non-Clifford rotations add X directions
+    // to the entry coefficients. Clifford turns commute with every such X.
+    // Measuring an X product fixes it up to a sign, so coefficient directions
+    // are counted modulo the measured products. Track their combined support,
+    // which bounds their rank even when different shots take different turns.
+    std::vector<uint64_t> x_words(frame_words());
+    MutableMaskView support{x_words};
+    for (const PlannedAction& planned : plan.actions) {
+        std::visit(
+            [&](const auto& action) {
+                using T = std::decay_t<decltype(action)>;
+                if constexpr (FrameAction<T>) {
+                    if (!frame_live) {
+                        frame_live = true;
+                        commuting_x = true;
+                        std::ranges::fill(x_words, uint64_t{0});
+                        for (uint32_t q = 0; q < width; ++q) {
+                            support.bit_set(q, true);
+                        }
+                    }
+                    if constexpr (!std::is_same_v<T, WriteFrameExpectationValue>) {
+                        commuting_x = commuting_x && MaskView{action.pauli.z}.is_zero();
+                    }
+                    if constexpr (std::is_same_v<T, RotateFramePauli>) {
+                        ++width;
+                        if (commuting_x) {
+                            support.or_with(MaskView{action.pauli.x});
+                            width = std::min(width, static_cast<uint32_t>(support.popcount()));
+                        }
+                    } else if constexpr (std::is_same_v<T, ReleaseFrameCoordinate>) {
+                        if (commuting_x) {
+                            // The released X product is fixed. In a coefficient direction,
+                            // its pivot can be replaced by the product's other factors.
+                            if (support.bit_get(action.pivot)) {
+                                support.or_with(MaskView{action.pauli.x});
+                            }
+                            support.bit_set(action.pivot, false);
+                            support.bit_swap(action.pivot, action.width - 1);
+                            width = std::min(width, static_cast<uint32_t>(support.popcount()));
+                        }
+                    }
+                } else if constexpr (std::is_same_v<T, RetireFrame>) {
+                    frame_live = false;
+                }
+            },
+            planned.action);
+        if (!frame_live) {
+            width = planned.active_after;
+            frame_entry_peak_width_ = std::max(frame_entry_peak_width_, width);
+        }
+        width = std::min(width, planned.active_after);
+        coefficient_width_bound_ = std::max(coefficient_width_bound_, width);
+    }
 }
 
 ExecutablePlan ExecutablePlan::compact_outputs(SamplingOutputs outputs, bool early_postselection,

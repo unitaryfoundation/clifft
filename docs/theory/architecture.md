@@ -115,11 +115,19 @@ measurements and general readout keep per-shot RNG streams.
 On runtime-frame plans, shared groups also share their unsigned frame tableau.
 Because Clifford conjugation updates depend on row Pauli bodies rather than row
 signs, each shot stores one packed sign bit per row and groups split tableaus
-only where a conditional quarter turn or measurement diverges. Shared workers
-reserve slot capacity up to the plan's active-width bound while leaving
-untouched amplitudes uninitialized until a group widens into them. Before an
-action's worst-case splits can exceed a worker's state pool, dispatch suspends
-at an explicit growth boundary to expand the pool within its byte budget.
+only where a conditional quarter turn or measurement diverges.
+
+For a frame prefix of X products, the entry state and the non-Clifford
+rotations supply the coefficient directions. Measuring an X product fixes its
+value. Releasing its pivot replaces that coordinate by the other factors of the
+product in the remaining directions. Their combined support bounds the width
+needed by every shot. After an operation on a different axis, each subsequent
+frame rotation can add one active coordinate.
+
+Automatic shared execution budgets for a group per lane at this bound. Forced
+sharing can also pack narrow groups into one bounded coefficient slab, with
+space reserved separately for their tableaus. At a storage boundary the worker
+checks the number of slots and the wider layout before resuming dispatch.
 
 ### Postselection Entrance Checks
 

@@ -212,7 +212,6 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                            options.batch_size != 1 && layout.intra_shot_workers == 1;
 
     const uint32_t workers = std::max(uint32_t{1}, layout.shot_workers);
-    const uint32_t width = compiled.peak_active_width();
     const bool grouped = shares_groups(compiled);
     const auto mode = outputs.rows() ? BatchOutputMode::Rows : BatchOutputMode::AggregateSurvivors;
     const auto tuning_start = options.tuning_budget_seconds
@@ -231,7 +230,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     const bool compare_executors = !options.sharing && supported && !frame && calibrating;
     const bool fits_states =
         !(shared || compare_executors) || !grouped ||
-        options.max_worker_state_bytes / SharingExecutor::group_storage_bytes(compiled, width) >= 2;
+        SharingExecutor::initial_group_capacity(compiled, options.max_worker_state_bytes) >= 2;
     if (!fits_states) {
         if (options.sharing == true) {
             throw std::invalid_argument(
@@ -241,20 +240,21 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     }
     const auto shared_noise_mode = options.noise_preparation.value_or(BatchNoiseMode::SiteSparse);
     const SamplingPreparation* shared_preparation = nullptr;
-    uint32_t safe = 0;
+    uint32_t capacity_limit = 0;
     if ((shared || compare_executors) && fits_states) {
         shared_preparation = &program.sampling_preparation(
             outputs,
             {.early_postselection = compiled.has_postselection(), .survivor_counts = survivors});
-        assert(shared_preparation->plan().peak_active_width() == width &&
-               "output preparation must preserve compiled peak active width");
+        assert(shared_preparation->plan().coefficient_width_bound() ==
+                   compiled.coefficient_width_bound() &&
+               "output preparation must preserve the coefficient width bound");
         const auto& noise = shared_preparation->noise(shared_noise_mode);
         const auto* key = grouped && options.group_by_noise.value_or(false)
                               ? &shared_preparation->sharing_key()
                               : nullptr;
-        safe = max_safe_shared_capacity(shared_preparation->plan(), noise, key,
-                                        options.max_worker_state_bytes, mode);
-        if (safe < 2) {
+        capacity_limit = max_shared_batch_capacity(shared_preparation->plan(), noise, key,
+                                                   options.max_worker_state_bytes, mode);
+        if (capacity_limit < 2) {
             if (options.sharing == true) {
                 throw std::invalid_argument(
                     "shared execution requires capacity for at least two lanes");
@@ -292,7 +292,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     const bool calibrate_ordinary = kPackedBatchExecutionAvailable && options.sharing != true &&
                                     options.batch_size != 1 && !frame &&
                                     layout.intra_shot_workers == 1 && calibrating;
-    if (safe < 2 && !calibrate_ordinary) {
+    if (capacity_limit < 2 && !calibrate_ordinary) {
         return run_ordinary(options.batch_size, options.tuning_budget_seconds,
                             options.thread_layout);
     }
@@ -301,7 +301,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     // the policy when calibration starts from ordinary execution.
     SamplingExecution execution;
     BatchExecutionPolicy policy;
-    if (safe >= 2) {
+    if (capacity_limit >= 2) {
         execution.executor = grouped ? SamplingExecutor::Shared : SamplingExecutor::Packed;
         execution.sharing = true;
         execution.outputs = outputs;
@@ -317,7 +317,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
         const bool small_batches = !compiled.has_postselection() &&
                                    shared_preparation->plan().frame_trajectories_diverge();
         policy = resolve_shared_execution_policy(
-            small_batches ? std::min(safe, kDivergentFrameLanes) : safe, shots, workers);
+            small_batches ? std::min(capacity_limit, kDivergentFrameLanes) : capacity_limit, shots,
+            workers);
         if (options.batch_size) {
             if (shots == 0) {
                 policy.lane_capacity = *options.batch_size;
@@ -358,7 +359,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     .count();
             };
             std::vector<batch_detail::BatchTuningCandidate> candidates;
-            if (safe >= 2) {
+            if (capacity_limit >= 2) {
                 const auto& plan = shared_preparation->plan();
                 const uint64_t row_bytes =
                     (outputs.measurements() ? outputs.stride(plan.num_visible_records()) : 0) +
@@ -370,12 +371,12 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 // sharing=True, calibration offers it only where every lane
                 // can hold its own state.
                 if (!options.batch_size) {
-                    candidates = shared_tuning_candidates(safe, shots, workers, row_bytes,
+                    candidates = shared_tuning_candidates(capacity_limit, shots, workers, row_bytes,
                                                           policy.lane_capacity);
-                } else if (options.sharing == true || policy.lane_capacity <= safe) {
+                } else if (options.sharing == true || policy.lane_capacity <= capacity_limit) {
                     candidates =
-                        shared_tuning_candidates(std::max(safe, policy.lane_capacity), shots,
-                                                 workers, row_bytes, policy.lane_capacity);
+                        shared_tuning_candidates(std::max(capacity_limit, policy.lane_capacity),
+                                                 shots, workers, row_bytes, policy.lane_capacity);
                     candidates.resize(std::min<size_t>(candidates.size(), 1));
                 }
                 for (auto& candidate : candidates) {
@@ -413,7 +414,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             // The sharing key takes time to build, so it waits for a grouping
             // trial that can run.
             const bool tune_grouping =
-                safe >= 2 && grouped && !options.group_by_noise &&
+                capacity_limit >= 2 && grouped && !options.group_by_noise &&
                 SharingKey::would_separate_groups(shared_preparation->plan());
             const bool tune_noise = !options.noise_preparation && compiled.num_noise_sites() != 0;
             // Trials still to come after the capacity sweep: those later,
@@ -481,7 +482,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 }
                 // Capacity a shared worker fits with the given noise preparation and grouping.
                 const auto shared_capacity = [&](BatchNoiseMode noise_mode, bool group) {
-                    return max_safe_shared_capacity(
+                    return max_shared_batch_capacity(
                         shared_preparation->plan(), shared_preparation->noise(noise_mode),
                         group ? &shared_preparation->sharing_key() : nullptr,
                         options.max_worker_state_bytes, mode);
@@ -626,11 +627,9 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
         return false;
     }
     constexpr uint32_t kMinSharedStates = 2;
-    // A frame plan's width is an upper bound that its shots may not reach.
-    // Sizing every group for it keeps a batch within the budget however far
-    // its states grow.
     const uint64_t state_capacity =
-        max_worker_state_bytes / SharingExecutor::group_storage_bytes(compiled, width);
+        max_worker_state_bytes /
+        SharingExecutor::group_storage_bytes(compiled, compiled.coefficient_width_bound());
     if (state_capacity < kMinSharedStates) {
         return false;
     }

@@ -783,7 +783,7 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
         REQUIRE(plan.uses_runtime_frame());
         REQUIRE(plan.initial_capacity_width() == 0);
         REQUIRE(plan.peak_active_width() == kPairs);
-        // Sharing needs two states at the bound, although they start narrower.
+        // Automatic sharing budgets for two states at the bound before drawing shots.
         const uint64_t at_start = SharingExecutor::group_storage_bytes(plan, 0);
         const uint64_t at_bound = SharingExecutor::group_storage_bytes(plan, kPairs);
         REQUIRE(2 * at_start < at_bound);
@@ -795,7 +795,9 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
                 SamplingExecutor::Scalar);
         SamplingOptions insisting = below;
         insisting.sharing = true;
-        REQUIRE_THROWS_AS(clifft::sample(narrow, 64, 7, true, insisting), std::invalid_argument);
+        // Forced sharing admits the narrow entry states. This batch outgrows
+        // the budget at a promotion.
+        REQUIRE_THROWS_AS(clifft::sample(narrow, 64, 7, true, insisting), std::runtime_error);
 
         constexpr uint32_t kShots = 3000;
         constexpr uint32_t kWideStates = 8;

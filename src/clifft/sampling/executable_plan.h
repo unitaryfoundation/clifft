@@ -110,6 +110,10 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t initial_capacity_width() const {
         return uses_runtime_frame() ? frame_entry_peak_width_ : peak_active_width_;
     }
+    // Maximum coefficient width needed by any shot, including inside a live frame.
+    [[nodiscard]] uint32_t coefficient_width_bound() const noexcept {
+        return coefficient_width_bound_;
+    }
     // True when most shots of a frame plan are expected to end on a tableau
     // of their own, so that a large shared batch holds about as many tableaus
     // as lanes.
@@ -584,6 +588,7 @@ class ExecutablePlan {
     // followed by their Z words.
     uint32_t frame_width_ = 0;
     uint32_t frame_entry_peak_width_ = 0;
+    uint32_t coefficient_width_bound_ = 0;
     std::vector<uint64_t> frame_paulis_;
 };
 

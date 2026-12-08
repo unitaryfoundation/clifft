@@ -2500,7 +2500,40 @@ TEST_CASE("Shared frame execution follows random rounds that release coordinates
     REQUIRE(merges > 0);
 }
 
-TEST_CASE("Shared frame states are allocated for the width bound of the plan",
+TEST_CASE("Shared storage follows coefficient support through a frame release",
+          "[runtime_frame][sampling]") {
+    // Measuring X0 X1 fixes their product. Releasing coordinate 0 transfers
+    // its coefficient direction to coordinate 1, which moves into position 0.
+    // Rotating the newly dormant coordinate 1 can then reach width two.
+    FrameProgram program;
+    program.num_qubits = 3;
+    program.steps = {rotate(1, 0, 0.25), measure(3, 0), rotate(2, 0, 0.25), rotate(2, 0, 0.25),
+                     measure(0, 3)};
+    SamplingPlan plan = build_frame_plan(program);
+    plan.actions.insert(plan.actions.begin() + 2,
+                        {1, 1, sampling::ReleaseFrameCoordinate{FramePauli{{3}, {0}}, 0, 2}});
+    const sampling::ExecutablePlan executable(plan);
+    REQUIRE(executable.peak_active_width() == 3);
+    REQUIRE(executable.coefficient_width_bound() == 2);
+    sampling::Executor scalar(executable, 341);
+    scalar.run_frame_shot();
+    REQUIRE(scalar.state().max_active_width() == executable.coefficient_width_bound());
+}
+
+TEST_CASE("A noncommuting Clifford can widen repeated frame rotations",
+          "[runtime_frame][sampling]") {
+    // The second rotation about X0 sees a new dormant X after the turn about Z0 X1.
+    FrameProgram program;
+    program.num_qubits = 2;
+    program.steps = {rotate(1, 0, 0.25), rotate(2, 1, 0.5), rotate(1, 0, 0.25)};
+    const sampling::ExecutablePlan executable(build_frame_plan(program));
+    sampling::Executor scalar(executable, 342);
+    scalar.run_frame_shot();
+    REQUIRE(scalar.state().max_active_width() == 2);
+    REQUIRE(executable.coefficient_width_bound() == 2);
+}
+
+TEST_CASE("Shared frame states fit the worker budget as groups split and widen",
           "[runtime_frame][sampling]") {
     // One fault decides whether ten qubits each add an active coordinate, so a
     // few shots need wide states. Four more faults split groups without
@@ -2543,9 +2576,33 @@ TEST_CASE("Shared frame states are allocated for the width bound of the plan",
     };
     const SeedRoot root = seed_root_from_seed(91);
 
-    // The states start without coefficients, but a state is counted at the
-    // bound, so less than one of those holds nothing.
-    REQUIRE_THROWS_AS(make(at_bound - 1), std::invalid_argument);
+    const auto at_entry = sampling::SharingExecutor::group_storage_bytes(executable, 0);
+    REQUIRE_THROWS_AS(make(at_entry - 1), std::invalid_argument);
+
+    // There is room for all tableaus and one wide state. A lone lane can
+    // widen, while a split batch fits only on narrow branches.
+    const auto tight_budget = 3 * at_bound / 2;
+    sampling::SharingExecutor tight = make(tight_budget);
+    sampling::SharingExecutor reference = make(kLanes * at_bound);
+    uint32_t refused = 0;
+    uint32_t widened = 0;
+    for (uint32_t batch = 0; batch < 100; ++batch) {
+        const uint32_t lanes = batch % 2 == 0 ? 1 : kLanes;
+        reference.run_batch(root, batch * kLanes, lanes);
+        const auto expected = rows(reference);
+        const bool wide = std::ranges::any_of(expected, is_wide);
+        if (lanes > 1 && wide) {
+            REQUIRE_THROWS_AS(tight.run_batch(root, batch * kLanes, lanes), std::runtime_error);
+            ++refused;
+        } else {
+            tight.run_batch(root, batch * kLanes, lanes);
+            REQUIRE(rows(tight) == expected);
+            widened += wide;
+        }
+        REQUIRE(tight.state_pool_bytes() <= tight_budget);
+    }
+    REQUIRE(refused > 0);
+    REQUIRE(widened > 0);
 
     // With a state at the bound for every lane, a batch runs whatever it
     // draws. A wide shot spreads the states out inside the storage they have,
@@ -2618,7 +2675,7 @@ TEST_CASE("Shared frame states are allocated for the width bound of the plan",
     // lanes could each need a state, reports the budget. An executor that ran
     // other batches does both exactly where a new one does.
     sampling::SharingExecutor carried = make(2 * at_bound);
-    uint32_t refused = 0;
+    refused = 0;
     uint32_t ran = 0;
     for (uint32_t batch = 0; batch < 300; ++batch) {
         CAPTURE(batch);
@@ -2770,7 +2827,7 @@ TEST_CASE("Shared frame budgets count the tableau of every group", "[runtime_fra
     REQUIRE(group_bytes > sampling::State::storage_bytes(0));
 
     const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
-    REQUIRE(sampling::max_safe_shared_capacity(executable, noise, nullptr, 100 * group_bytes) ==
+    REQUIRE(sampling::max_shared_batch_capacity(executable, noise, nullptr, 100 * group_bytes) ==
             100);
     const sampling::EarlyPostselection checks(executable);
     const auto make = [&](uint32_t lanes, uint64_t budget) {

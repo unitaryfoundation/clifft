@@ -74,9 +74,8 @@ The execution mechanisms are:
   worker.
 - **Shared execution** keeps per-shot classical data while reusing coefficient
   states across equivalent trajectories. The default state budget is 64 MiB per
-  worker; classical storage and output rows are additional. Automatic and tuned
-  capacities fit even when every shot needs its own state, and are capped at
-  8192 lanes.
+  worker. Classical storage and output rows are additional. Automatic sharing
+  sizes batches to fit even when every shot needs its own state, up to 8192 lanes.
 
 Packed and shared execution cannot be combined with intra-shot workers.
 
@@ -253,15 +252,17 @@ when the measurements all precede the non-Clifford work. Pass `sharing=True` to
 share a circuit the rule declines, or `sharing=False` to keep ordinary
 execution for one that qualifies.
 
-For runtime-frame plans, `peak_active_width` is an upper bound that few shots
-may reach. Shared execution reserves a state of that width for every group, as
-it does for an ordinary plan, so a batch holds as many shots as
-`max_worker_state_bytes` holds such states and cannot outgrow the budget. The
-part of a state that no shot reaches is never touched. A plan with room for
-fewer than two such states falls back to the scalar executor, which grows its
-one state as a shot needs. Packed batch execution cannot run a frame, so a
-numeric `batch_size` without `sharing=True` runs the scalar executor, and
-`noise_preparation` requires `sharing=True`.
+For runtime-frame plans, `peak_active_width` can exceed the active width of
+every shot. For example, repeated Steane T teleportation
+releases the magic ancillas after measurement. Clifft can bound the width
+needed for shared states from the X rotations and released coordinates.
+Automatic sharing uses that bound to budget for a separate state and tableau
+per lane. If two such groups cannot fit, it selects scalar execution before
+sampling. With `sharing=True`, Clifft can also start a batch that fits at frame
+entry and check the budget as its groups split or widen. Packed execution
+requires an ordinary plan, so a numeric `batch_size` without `sharing=True`
+runs the scalar executor on a frame plan. Setting `noise_preparation` on a
+frame plan also requires `sharing=True`.
 
 All four cases require `max_worker_state_bytes` to hold at least two shared states. On first
 use, `Program` caches the requested output plan, noise metadata, entrance
@@ -315,15 +316,14 @@ classical batches than ordinary packed execution:
   keeps ordinary execution (clamped to 2048 lanes, or scalar at `1`). Pass
   `sharing=True` with a numeric `batch_size` to request an explicit shared
   batch capacity. With `batch_size="auto"`, shared execution chooses a capacity
-  up to 8192 for the call, sized so every lane could split into its own quantum
-  state within `max_worker_state_bytes`. Short calls get smaller batches so each
-  requested worker receives one, down to 1024 lanes per worker; below that,
-  fewer workers run fuller batches. `execution="tune"` measures candidate
-  capacities up to that safe limit for the call. An explicit shared capacity can
-  exceed the safe limit when you know trajectories share states.
+  up to 8192 for the call. With automatic sharing, every lane can split into
+  its own quantum state within `max_worker_state_bytes`. Short calls get smaller
+  batches down to 1024 lanes per worker. Below that, fewer workers run fuller
+  batches. `execution="tune"` measures candidate capacities up to the batch
+  limit. A larger explicit capacity can help when many trajectories share a state.
 - **`max_worker_state_bytes`** (default `64 MiB`): Memory limit per worker for
-  quantum coefficient storage and measurement-collapse scratch, counting each
-  state at page granularity (classical buffers, output rows, and compiled plans
+  coefficients, measurement-collapse scratch, and frame tableaus, counting
+  each state at page granularity (classical buffers, output rows, and compiled plans
   are separate; narrow states are packed into contiguous slabs so actual state
   memory can be lower than the limit). The limit applies per worker rather than
   across all threads, so active state storage can reach
@@ -331,12 +331,12 @@ classical batches than ordinary packed execution:
   at explicit suspension boundaries as trajectories split (and idle workers
   follow the 512 MiB process-wide retention limit described above). With
   `sharing=True` on nonzero-width plans, the budget must hold at least two
-  states. Automatic and tuned capacities fit one state per lane within this
-  budget. With a larger explicit capacity, Clifft checks a conservative bound
-  on the states an action's possible splits could require; if that bound
-  exceeds the budget, the call raises `RuntimeError` and leaves the `Program`
-  reusable, even if the sampled outcomes would have needed fewer states. Reduce
-  `batch_size` or raise `max_worker_state_bytes` before retrying.
+  states at the starting width. For an explicit batch larger than the safe capacity,
+  or forced sharing on a frame whose width bound exceeds the budget for two
+  groups, Clifft checks that its pool fits before widening states or reserving
+  slots for an action's possible splits. If it needs more space, the call
+  raises `RuntimeError` and the `Program` can be reused with a smaller
+  `batch_size` or larger `max_worker_state_bytes`.
 
 The default budget holds 8192 states through active width 8, 2730 at width 10,
 and 341 at width 13. For wider circuits, raise `max_worker_state_bytes` if the
