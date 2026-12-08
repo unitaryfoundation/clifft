@@ -136,6 +136,14 @@ def test_duplicate_overrides_are_rejected() -> None:
 
 
 @pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
+def test_compile_rejects_a_pass_that_changes_the_distribution(pass_type: type) -> None:
+    passes = clifft.default_hir_pass_manager()
+    passes.add(pass_type())
+    with pytest.raises(ValueError, match="changes the sampling distribution"):
+        clifft.compile("H 0\nX_ERROR(0.25) 0\nM 0", hir_passes=passes)
+
+
+@pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
 def test_nondefault_overrides_are_rejected(pass_type: type) -> None:
     with pytest.raises(ValueError, match="is not a default HIR pass"):
         clifft.default_hir_pass_manager(overrides=[pass_type()])

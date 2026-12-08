@@ -168,19 +168,22 @@ def test_probabilities_allows_exp_val_probes() -> None:
 
 
 def test_drop_non_unitary_pass_enables_querying_unitary_skeleton() -> None:
+    hir = clifft.trace(
+        clifft.parse(
+            """
+            H 0
+            M 0
+            X_ERROR(0.25) 0
+            DETECTOR rec[-1]
+            OBSERVABLE_INCLUDE(0) rec[-1]
+            EXP_VAL X0
+            """
+        )
+    )
     passes = clifft.HirPassManager()
     passes.add(clifft.DropNonUnitaryPass())
-    prog = clifft.compile(
-        """
-        H 0
-        M 0
-        X_ERROR(0.25) 0
-        DETECTOR rec[-1]
-        OBSERVABLE_INCLUDE(0) rec[-1]
-        EXP_VAL X0
-        """,
-        hir_passes=passes,
-    )
+    passes.run(hir)
+    prog = clifft.lower(hir)
 
     assert prog.num_measurements == 0
     assert prog.num_detectors == 0

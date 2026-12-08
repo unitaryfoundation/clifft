@@ -530,11 +530,13 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     )
     assert np.count_nonzero(expected > 1e-9) > 4
 
-    # A pass that changes the distribution makes the frame plan follow the
-    # optimized HIR, where the conditioned gates are barriers.
+    # Lowering plans the frame from the optimized HIR, where the conditioned
+    # gates are barriers.
     passes = clifft.default_hir_pass_manager()
     passes.add(clifft.RemoveNoisePass())
-    stripped = clifft.compile(noisy, hir_passes=passes, runtime_frame=True)
+    hir = clifft.trace(clifft.parse(noisy))
+    passes.run(hir)
+    stripped = clifft.lower(hir, runtime_frame=True)
     np.testing.assert_allclose(clifft.record_probabilities(stripped, records), expected, atol=1e-12)
 
     optimized = clifft.compile(clean, runtime_frame=True)

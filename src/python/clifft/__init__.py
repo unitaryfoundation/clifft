@@ -512,8 +512,11 @@ def compile(
         expected_observables: Optional noiseless reference parities for observables.
         normalize_syndromes: If True, auto-compute reference parities from a
             noiseless reference shot (mutually exclusive with explicit parities).
-        hir_passes: HirPassManager to run on the HIR before lowering.
-            Defaults to ``default_hir_pass_manager()``. Pass ``None`` to skip.
+        hir_passes: HirPassManager of optimization passes to run on the HIR
+            before lowering. Defaults to ``default_hir_pass_manager()``. Pass
+            ``None`` to skip. A pass that changes the sampling distribution
+            raises ``ValueError``; run it on the traced HIR and call
+            ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
             ``"qasm2"`` for the supported unitary OpenQASM 2 subset.
         reconstruction: By default, ``"auto"`` selects bounded output-specific
@@ -542,10 +545,8 @@ def compile(
             original plan, so ``program.original_plan.uses_runtime_frame``
             reports the choice and ``program.runtime_frame_fallback_reason``
             explains a plan without one. The frame is planned from the circuit
-            before ``hir_passes`` run, unless a pass changes the sampling
-            distribution; such passes apply to the frame plan as well. With a
-            non-Pauli conditioned gate the frame plan is the only plan, so
-            ``hir_passes`` that keep the sampling distribution are not run.
+            before ``hir_passes`` run. With a non-Pauli conditioned gate the
+            frame plan is the only plan, so ``hir_passes`` are not run.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.

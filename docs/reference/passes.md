@@ -44,7 +44,10 @@ pm.add(clifft.ActiveWidthSchedulePass())
 
 Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
 defaults. Omit any pass you want to disable, or use `hir_passes=None` to skip
-all HIR optimization.
+all HIR optimization. `clifft.compile()` runs optimization passes only; a pass
+that changes what the circuit samples raises `ValueError` there and runs on the
+traced HIR instead, as in
+[Optimize the HIR](../guide/compilation.md#optimize-the-hir).
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
 public pass pipeline. See [Software Architecture](../theory/architecture.md)

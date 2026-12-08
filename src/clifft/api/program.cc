@@ -90,16 +90,12 @@ Program::Program(sampling::ExecutablePlan original, std::string runtime_frame_fa
 Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
-                         std::optional<bool> reconstruction, bool passes_preserve_sampling,
-                         const ReconstructionLimits& limits, std::optional<bool> runtime_frame) {
+                         std::optional<bool> reconstruction, const ReconstructionLimits& limits,
+                         std::optional<bool> runtime_frame) {
     const auto plan_on_frame = [&] {
-        std::optional<HirModule> traced;
-        if (passes_preserve_sampling) {
-            traced.emplace(trace(source));
-            traced->postselection = original_hir.postselection;
-        }
-        return sampling::ExecutablePlan(
-            sampling::plan_sampling(traced ? *traced : original_hir, {.runtime_frame = true}));
+        HirModule traced = trace(source);
+        traced.postselection = original_hir.postselection;
+        return sampling::ExecutablePlan(sampling::plan_sampling(traced, {.runtime_frame = true}));
     };
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // where a frame is allowed that plan is the original one at any width.
@@ -216,11 +212,6 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     std::optional<bool> syndrome_actions_inflated;
     for (bool keep_records : {false, true}) {
         auto& variant = data->variants[keep_records];
-        if (!passes_preserve_sampling) {
-            variant.fallback_reason =
-                "HIR passes do not certify preservation of the sampling distribution";
-            continue;
-        }
         if (data->num_exp_vals != 0) {
             variant.fallback_reason = "EXP_VAL requires the original state evolution";
             continue;

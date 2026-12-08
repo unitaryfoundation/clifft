@@ -373,8 +373,9 @@ multi-valued or signal-conditioned in a way neither API models. Use
 measurement, including terminal `M`-all. The rejection criterion is sharp:
 any measurement breaks the single-pure-final-state assumption that the
 amplitude-walk algorithm relies on. If you intentionally want the unitary
-skeleton of a mixed circuit, compile with
-[`DropNonUnitaryPass`](../reference/passes.md) — but note that this
+skeleton of a mixed circuit, run
+[`DropNonUnitaryPass`](../reference/passes.md) on the traced HIR and
+[lower the result](compilation.md#optimize-the-hir) — but note that this
 changes the circuit's semantics; it is not equivalent to marginalizing the
 original circuit.
 

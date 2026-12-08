@@ -356,12 +356,10 @@ clifft::HirModule prepare_circuit_for_lowering(
     }
     clifft::HirModule hir = clifft::trace(circuit);
     const clifft::Circuit* reconstruction_source = allow_reconstruction ? &circuit : nullptr;
-    // A frame plan of the reference is traced from the circuit again, as the
-    // program's frame plan is, unless a pass changes what the circuit samples.
-    const clifft::Circuit* frame_source =
-        runtime_frame && (hir_passes == nullptr || hir_passes->preserves_sampling_distribution())
-            ? &circuit
-            : nullptr;
+    // With runtime_frame, the passes keep the sampling distribution, and a
+    // frame plan of the reference is traced from the circuit again, as the
+    // program's frame plan is.
+    const clifft::Circuit* frame_source = runtime_frame ? &circuit : nullptr;
     const bool has_postselection =
         std::ranges::any_of(postselection_mask, [](uint8_t flag) { return flag != 0; });
     const bool reference_before_passes = normalize_syndromes && has_postselection;
@@ -377,7 +375,7 @@ clifft::HirModule prepare_circuit_for_lowering(
     // Only a frame plan applies a conditioned gate other than a Pauli. With
     // such a gate, the program and the reference both take the plan traced
     // from frame_source, and the output of the passes has no reader.
-    const bool frame_plan_only = frame_source != nullptr && hir.has_conditioned_gate();
+    const bool frame_plan_only = runtime_frame && hir.has_conditioned_gate();
     if (hir_passes != nullptr && !frame_plan_only) {
         hir_passes->run(hir);
     }
@@ -1917,17 +1915,21 @@ NB_MODULE(_clifft_core, m) {
             if (input_format != "stim" && input_format != "qasm2") {
                 throw std::invalid_argument("input_format must be 'stim' or 'qasm2'");
             }
+            // Reconstruction and the frame plan start from the circuit again,
+            // so a pass that changes what the circuit samples cannot reach them.
+            if (hir_passes != nullptr && !hir_passes->preserves_sampling_distribution()) {
+                throw std::invalid_argument(
+                    "hir_passes contains a pass that changes the sampling distribution; "
+                    "compile() runs optimization passes only. Run the pass on the traced HIR "
+                    "and call lower() instead");
+            }
             nb::gil_scoped_release release;
             const auto circuit = input_format == "stim" ? clifft::parse(stim_text)
                                                         : clifft::parse_qasm2(stim_text).circuit;
-            const bool preserves_sampling =
-                hir_passes == nullptr || hir_passes->preserves_sampling_distribution();
             const auto hir = prepare_circuit_for_lowering(
                 circuit, postselection_mask, normalize_syndromes, hir_passes, expected_detectors,
-                expected_observables, reconstruction != false && preserves_sampling,
-                runtime_frame != false);
-            return clifft::Program::compile(circuit, hir, reconstruction, preserves_sampling, {},
-                                            runtime_frame);
+                expected_observables, reconstruction != false, runtime_frame != false);
+            return clifft::Program::compile(circuit, hir, reconstruction, {}, runtime_frame);
         },
         nb::arg("stim_text"), nb::arg("postselection_mask") = std::vector<uint8_t>{},
         nb::arg("expected_detectors") = std::vector<uint8_t>{},
@@ -1955,7 +1957,9 @@ NB_MODULE(_clifft_core, m) {
         "    expected_observables: Optional noiseless reference parities for observables.\n"
         "    normalize_syndromes: If True, auto-compute reference parities from a\n"
         "        noiseless reference shot (mutually exclusive with explicit parities).\n"
-        "    hir_passes: Optional HirPassManager to run on the HIR before lowering.\n"
+        "    hir_passes: Optional HirPassManager of optimization passes to run on the\n"
+        "        HIR before lowering. A pass that changes the sampling distribution\n"
+        "        raises ValueError.\n"
         "    reconstruction: 'auto' (default), True, or False. 'auto' selects bounded\n"
         "        output-specific CPU sampling plans when they reduce active width or\n"
         "        estimated work without harming postselected rejection. True uses\n"
