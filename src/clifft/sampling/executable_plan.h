@@ -80,9 +80,12 @@ class ExecutablePlan {
     // coefficient trajectories. Shots follow one trajectory until a rotation
     // sign differs between them or an active measurement gives them different
     // outcomes, so each field counts one source of such differences. On a
-    // runtime Clifford frame, the condition of a conditional Clifford and the
-    // sign of a frame rotation count as signs: shots that differ in one stop
-    // sharing a tableau or a coefficient state.
+    // runtime Clifford frame, the condition of a conditional quarter turn and
+    // the sign or condition of a frame rotation count as signs: shots that
+    // differ in one stop sharing a tableau or a coefficient state. When a
+    // frame rotation follows in the same live frame, row-sign-only updates
+    // (a quarter turn's axis sign and a Pauli turn's condition) count as well
+    // because that rotation reads those row signs.
     struct TrajectoryDivergence {
         // Expected presampled noise faults and readout flips per shot that can
         // flip the sign of a later rotation or promotion.
@@ -200,8 +203,10 @@ class ExecutablePlan {
     [[nodiscard]] std::vector<AffineBool> affine_registers() const;
     // Flags the expression registers that determine a later rotation or
     // promotion sign, including the registers of symbol definitions those
-    // signs depend on. With frame_signs, the conditions of conditional
-    // Cliffords and the signs of frame rotations count as well.
+    // signs depend on. With frame_signs, the conditions of conditional quarter
+    // turns and the signs and conditions of frame rotations count as well, plus
+    // quarter-turn axis signs and Pauli-turn conditions when a frame rotation
+    // follows in the same live frame.
     [[nodiscard]] std::vector<uint8_t> rotation_sign_registers(bool frame_signs = false) const;
     [[nodiscard]] TrajectoryDivergence measure_trajectory_divergence() const;
 

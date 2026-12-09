@@ -2213,22 +2213,23 @@ TEST_CASE("Signed conditioned quarter turns skip false controls and share across
         }
     }
 
-    SECTION("axis-sign-only faults do not inflate trajectory divergence or shrink batch capacity") {
-        const Circuit circuit = clifft::parse(
-            "MX 0\nH 1 2 3 4 5 6 7 8\nZ_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
+    SECTION("axis-sign faults count toward divergence only when a frame rotation follows") {
+        const std::string base =
+            "MX 0\nH 1 2 3 4 5 6 7 8\nT 1 2 3 4 5 6 7 8\n"
+            "Z_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
             "CSQRT_Y rec[-1] 1 rec[-1] 2 rec[-1] 3 rec[-1] 4 "
-            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n"
-            "M 1 2 3 4 5 6 7 8\n");
-        const SamplingPlan plan = frame_plan(circuit);
-        const sampling::ExecutablePlan executable(plan);
-        REQUIRE(executable.trajectory_divergence().expected_sign_faults == 0.0);
-        REQUIRE(executable.frame_batch_capacity(8192) == 8192);
-        run_and_compare(
-            "MX 0\nH 1 2 3 4 5 6 7 8\nZ_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
-            "CSQRT_Y rec[-1] 1 rec[-1] 2 rec[-1] 3 rec[-1] 4 "
-            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n"
-            "M 1 2 3 4 5 6 7 8\n",
-            9115, 256, 2, 1, /*check_exact=*/false);
+            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n";
+        const std::string without_later_t = base + "EXP_VAL Y1\n";
+        const sampling::ExecutablePlan no_later(frame_plan(clifft::parse(without_later_t)));
+        REQUIRE(no_later.trajectory_divergence().expected_sign_faults == 0.0);
+        REQUIRE(no_later.frame_batch_capacity(8192) == 8192);
+        run_and_compare(without_later_t, 9115, 256, 2, 1, /*check_exact=*/false);
+
+        const std::string with_later_t = base + "T 1 2 3 4 5 6 7 8\nEXP_VAL Y1\n";
+        const sampling::ExecutablePlan has_later(frame_plan(clifft::parse(with_later_t)));
+        REQUIRE_THAT(has_later.trajectory_divergence().expected_sign_faults,
+                     Catch::Matchers::WithinAbs(4.0, 1e-12));
+        REQUIRE(has_later.frame_batch_capacity(8192) == 256);
     }
 
     SECTION("compacting to syndrome outputs preserves signed conditional Cliffords") {
