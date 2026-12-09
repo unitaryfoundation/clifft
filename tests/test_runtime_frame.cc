@@ -3227,6 +3227,11 @@ TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_f
         {"independent T behind a deferred gate keeps its partner in the next region",
          "H 0 1 2\nMX 3\nT 0\nCSPP rec[-1] Z2*Z3\nT 1\nT 3\nT_DAG 1\nH 0 1 3\nM 0 1 3\n", 2, 2,
          true},
+        {"cancelling prefix stays separate from a third T that pairs later",
+         "H 0 1\nMX 2\nT 0\nT_DAG 0\nCS_DAG rec[-1] 1\nT_DAG 0\nT_DAG 1\nT_DAG 0\nH 0 1\nM 0 1\n",
+         1, 1, true},
+        {"dependent T crosses when the prefix axis carries a dormant Z",
+         "H 0 2\nCX 2 3\nMX 1\nT 3\nCS rec[-1] 0\nT_DAG 2\nH 2\nM 0 2 3\n", 0, 0, true},
         {"noisy equal-width prefix still reduces via boundary split",
          "H 0 1\nMX 2\nT 0\nX_ERROR(0.2) 0\nT_DAG 0\nT 0\nT_DAG 0\nCS rec[-1] 1\nT 0\nH 0\nM 0 1\n",
          1, 1, true},
@@ -3298,6 +3303,43 @@ TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_f
             sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
         REQUIRE(plan.peak_active_width == 2);
         REQUIRE(count_rotations(plan) == 2);
+    }
+
+    SECTION("wide cancelling prefix does not pull a later T layer across a conflicting CS") {
+        constexpr uint32_t kData = 59;
+        std::string q_list;
+        for (uint32_t q = 2; q < kData + 2; ++q) {
+            q_list += " " + std::to_string(q);
+        }
+        const std::string ctrl = std::to_string(kData + 2);
+        // Two T layers on Q reduce to S before CS; the third T layer on Q must
+        // stay open after CS so it cancels with T_DAG(Q) across H 1; T 1.
+        const std::string source = "MX " + ctrl + "\nH" + q_list + "\nT" + q_list + "\nT" + q_list +
+                                   "\nCS rec[-1] 1\nT" + q_list + "\nH 1\nT 1\nT_DAG" + q_list +
+                                   "\nM 1\n";
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
+        REQUIRE(plan.peak_active_width == 1);
+        REQUIRE(count_rotations(plan) == 1);
+
+        // Even when a separate T 0 cancels across CS, merging Q's third layer
+        // would widen the core past the prefix's width-1 core, so it splits.
+        const std::string hybrid = "MX " + ctrl + "\nH 0" + q_list + "\nT 0\nT" + q_list + "\nT" +
+                                   q_list + "\nCS rec[-1] 1\nT_DAG 0\nT" + q_list +
+                                   "\nH 1\nT 1\nT_DAG" + q_list + "\nM 0 1\n";
+        const SamplingPlan hybrid_plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(hybrid)), {.runtime_frame = true});
+        REQUIRE(hybrid_plan.peak_active_width == 2);
+        REQUIRE(count_rotations(hybrid_plan) <= 3);
+    }
+
+    SECTION("repeated declining regions across conditioned Cliffords replay in one pass") {
+        const std::string source =
+            "H 0\nT 0\nMX 2\nX_ERROR(0.1) 0\nREPEAT 1024 {\n  T 0\n  CS rec[-1] 1\n}\nM 0\n";
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
+        REQUIRE(plan.peak_active_width == 1);
+        REQUIRE(count_rotations(plan) == 1025);
     }
 
     SECTION("independent cancelling halves across a CS do not exceed the axis limit") {

@@ -806,10 +806,15 @@ class FrameRegions {
         if (!commutes_with(axis, entry_rows_) ||
             (!tail_.empty() &&
              (!commutes_with(axis, deferred_clifford_rows_) || !depends_on_pending_axes(x, z)))) {
-            flush();
+            flush(/*keep_tail_open=*/!tail_.empty());
             // A boundary split inside flush() replays tail rotations through
-            // add_t_gate(), which overwrites added_.
+            // add_t_gate(), which overwrites added_, and leaves the trailing
+            // post-Clifford segment open in pending_.
             added_.load(hir_.mask_view(hir_.ops[operation]));
+            if (!commutes_with(PauliCommutation(added_), entry_rows_)) {
+                flush();
+                added_.load(hir_.mask_view(hir_.ops[operation]));
+            }
         }
         if (pending_.empty()) {
             settle_known_frame(source_lines(operation), /*release_partial=*/true);
@@ -855,7 +860,10 @@ class FrameRegions {
     }
 
     // Emits the held-back region and replays any deferred operations behind it.
-    void flush() {
+    // When `keep_tail_open` is true and a merged reduction falls back to the
+    // original Clifford boundaries, trailing rotations after the last deferred
+    // Clifford stay open in pending_ so later commuting rotations can join them.
+    void flush(bool keep_tail_open = false) {
         if (pending_.empty()) {
             assert(tail_.empty());
             return;
@@ -863,7 +871,7 @@ class FrameRegions {
         const bool can_split = !tail_.empty() && prefix_size_ < pending_.size();
         const std::optional<std::vector<size_t>> lowered = lower_region(can_split);
         if (!lowered.has_value()) {
-            split_at_first_clifford();
+            flush_segments(/*flush_last=*/!keep_tail_open);
             return;
         }
         auto next_lowered = lowered->begin();
@@ -1182,22 +1190,21 @@ class FrameRegions {
     }
 
     // True when a rotation's current-coordinate axis lies in the span of the
-    // pre-Clifford region axes modulo dormant Z stabilizers (and stays off a
-    // live frame's coordinates).
+    // pre-Clifford region axes modulo dormant Z stabilizers. Frame-touching
+    // axes cannot reduce to zero because pending_axis_rows_ excludes them.
     [[nodiscard]] bool depends_on_pending_axes(MaskView x, MaskView z) {
         Pauli axis = coordinates_.to_current(x, z);
-        if (live_ && touches_frame(axis)) {
-            return false;
-        }
         clear_bits_from(axis.mut_z().words, live_ ? frame_width_ : active_width_);
         reduce_against(axis, pending_axis_rows_, [](const BasisRow&) {});
         return is_zero(axis);
     }
 
-    // Falls back to the first deferred Clifford boundary: flushes the
-    // pre-Clifford prefix, runs that Clifford, re-feeds the remaining tail in
-    // circuit order, and flushes the result.
-    void split_at_first_clifford() {
+    // Replays the deferred tail in one linear pass without re-deferring:
+    // flushes the pre-Clifford prefix, then walks each deferred Clifford,
+    // Pauli update, and post-Clifford rotation in circuit order. When
+    // `flush_last` is false, trailing rotations after the last deferred
+    // Clifford stay open in pending_.
+    void flush_segments(bool flush_last) {
         assert(!tail_.empty() && prefix_size_ < pending_.size());
         std::vector<TailOp> replay = std::move(tail_);
         pending_.resize(prefix_size_);
@@ -1207,13 +1214,10 @@ class FrameRegions {
         pending_axis_rows_.clear();
         deferred_updates_.reset();
         flush();
-        auto& first = std::get<TailClifford>(replay.front());
-        conditional_quarter_turn(first.operation, std::move(first.condition),
-                                 source_lines(first.operation));
-        for (size_t i = 1; i < replay.size(); ++i) {
-            TailOp& op = replay[i];
+        for (TailOp& op : replay) {
             if (auto* clifford = std::get_if<TailClifford>(&op)) {
-                add_conditional_clifford(clifford->operation, std::move(clifford->condition),
+                flush();
+                conditional_quarter_turn(clifford->operation, std::move(clifford->condition),
                                          source_lines(clifford->operation));
             } else if (const auto* pauli = std::get_if<TailPauli>(&op)) {
                 apply_frame_pauli(pauli->mask, pauli->condition);
@@ -1222,7 +1226,9 @@ class FrameRegions {
                 add_t_gate(rotation.operation, rotation.half_turns, std::move(rotation.op_sign));
             }
         }
-        flush();
+        if (flush_last) {
+            flush();
+        }
     }
 
     // A conditioned gate: the quarter turn exp(-i pi/4 P) about the Pauli of
@@ -1328,15 +1334,6 @@ class FrameRegions {
         const uint32_t pivot = optimizer_detail::pivot_of(body);
         entry_rows_.push_back({std::move(body), pivot, parity ^ own});
         return own;
-    }
-
-    [[nodiscard]] bool has_symbolic_sign(const PendingRotation& rotation) const {
-        if (!rotation.sign.terms().empty()) {
-            return true;
-        }
-        return std::ranges::any_of(rotation.entry.terms(), [&](SymbolId entry) {
-            return !entry_signs_[index(entry)].terms().empty();
-        });
     }
 
     // The sign on the reference trajectory, where every symbol is false.
@@ -1611,6 +1608,7 @@ class FrameRegions {
         std::vector<Pauli> signed_axes;
         // The pending rotations this lowering considers.
         std::vector<size_t> members;
+        size_t prefix_members = 0;
         rotations.reserve(pending_.size());
         signed_axes.reserve(pending_.size());
         members.reserve(pending_.size());
@@ -1625,6 +1623,9 @@ class FrameRegions {
                 continue;
             }
             members.push_back(index);
+            if (index < prefix_size_) {
+                ++prefix_members;
+            }
             signed_axes.push_back(coordinates_.to_initial(axis));
             axis.set_sign(axis.sign() ^ reference_sign(rotation));
             rotations.push_back({std::move(axis), rotation.half_turns < 0});
@@ -1692,16 +1693,58 @@ class FrameRegions {
         const uint32_t core_promotions = count_promotions(core_axes, first_dormant);
         const uint32_t signed_promotions =
             count_promotions(std::span(signed_axes).first(rewrite->end), first_dormant);
-        const bool fixed_sign_shrink =
-            core_promotions == signed_promotions && core_axes.size() < rewrite->end &&
-            std::ranges::none_of(std::span(members).first(rewrite->end),
-                                 [&](size_t m) { return has_symbolic_sign(pending_[m]); });
-        if ((core_promotions >= signed_promotions && !fixed_sign_shrink) ||
+        if (core_promotions >= signed_promotions ||
             (!live_ && active_width_ + core_promotions >= kDenseActiveWidthLimit)) {
             if (can_split) {
                 return std::nullopt;
             }
             return std::vector<size_t>{};
+        }
+        if (can_split) {
+            // Only accept a merged reduction across a deferred Clifford when it
+            // consumes the whole region and strictly improves on reducing the
+            // pre-Clifford prefix alone. Full cancellation (0 promotions, 0
+            // core rotations) cannot be beaten by the prefix, so skip the check
+            // there.
+            if (rewrite->end < members.size() || rewrite->end <= prefix_members) {
+                return std::nullopt;
+            }
+            if (core_promotions > 0 || !core_axes.empty()) {
+                uint32_t prefix_promos =
+                    count_promotions(std::span(signed_axes).first(prefix_members), first_dormant);
+                size_t prefix_core_count = prefix_members;
+                if (prefix_members > 0) {
+                    phase_detail::WideBudget prefix_budget;
+                    const auto prefix_reduced = phase_detail::reduce_rotations(
+                        n, std::span(rotations).first(prefix_members), dormant,
+                        phase_detail::kMaxParityAxes, prefix_budget);
+                    if (const auto* pw = std::get_if<phase_detail::WideRewrite>(&prefix_reduced);
+                        pw != nullptr && pw->end > 0) {
+                        std::vector<Pauli> prefix_core;
+                        prefix_core.reserve(pw->phases.size() + (prefix_members - pw->end));
+                        for (const auto& [axis, coefficient] : pw->phases) {
+                            if ((coefficient & 1) != 0) {
+                                prefix_core.push_back(coordinates_.to_initial(axis));
+                            }
+                        }
+                        for (size_t i = pw->end; i < prefix_members; ++i) {
+                            prefix_core.push_back(signed_axes[i]);
+                        }
+                        const uint32_t reduced_promos =
+                            count_promotions(prefix_core, first_dormant);
+                        if (reduced_promos < prefix_promos) {
+                            prefix_promos = reduced_promos;
+                            prefix_core_count = prefix_core.size();
+                        }
+                    }
+                }
+                const bool strictly_better =
+                    core_promotions < prefix_promos ||
+                    (core_promotions == prefix_promos && core_axes.size() < prefix_core_count);
+                if (!strictly_better) {
+                    return std::nullopt;
+                }
+            }
         }
 
         std::vector<uint32_t> region_lines;

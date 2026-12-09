@@ -634,6 +634,33 @@ def test_compile_reduces_commuting_t_region_across_conditioned_cliffords() -> No
     wide_prog = clifft.compile(wide_src, runtime_frame=True)
     assert wide_prog.original_plan.peak_active_width == 2
 
+    # A pre-Clifford cancelling prefix does not pull a third T layer across a
+    # conflicting CS and prevent it from cancelling later.
+    span_q = " ".join(str(q) for q in range(2, 61))
+    span_src = (
+        f"MX 61\nH {span_q}\nT {span_q}\nT {span_q}\nCS rec[-1] 1\n"
+        f"T {span_q}\nH 1\nT 1\nT_DAG {span_q}\nM 1\n"
+    )
+    span_prog = clifft.compile(span_src, runtime_frame=True)
+    assert span_prog.original_plan.peak_active_width == 1
+
+    split_src = (
+        "H 0 1\nMX 2\nT 0\nT_DAG 0\nCS_DAG rec[-1] 1\nT_DAG 0\nT_DAG 1\nT_DAG 0\nH 0 1\nM 0 1\n"
+    )
+    split_prog = clifft.compile(split_src, runtime_frame=True)
+    assert split_prog.original_plan.peak_active_width == 1
+    split_circuit = stim_to_qiskit_noiseless("H 0 1 2\nT 0\nT_DAG 0\n")
+    split_circuit.append(_controlled(_stim_unitary("S_DAG")), [2, 1])
+    split_circuit = split_circuit.compose(
+        stim_to_qiskit_noiseless("T_DAG 0\nT_DAG 1\nT_DAG 0\nH 0 1\n")
+    )
+    split_probs = np.abs(qiskit_statevector(split_circuit)) ** 2
+    split_expected = np.zeros(8, dtype=float)
+    for index, p in enumerate(split_probs):
+        bits = (((index >> 2) & 1) << 2) | (((index >> 0) & 1) << 1) | ((index >> 1) & 1)
+        split_expected[bits] += p
+    _assert_program_follows(split_prog, records, split_expected)
+
 
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
     # Two conditioned S gates are a Z that copies the coin onto qubit 1, and
