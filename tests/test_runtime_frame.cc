@@ -3220,6 +3220,20 @@ TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_f
          true},
         {"anticommuting CH flushes", "H 0 5\nMX 1\nT 5\nCH rec[-1] 5\nT_DAG 5\nH 5\nM 0 5\n", 1, 2,
          true},
+        {"overlapping CH still lets a disjoint dependent T cancel",
+         "H 2 5\nMX 1\nT 2\nT 5\nCH rec[-1] 2\nT_DAG 5\nH 2 5\nM 2 5\n", 1, 1, true},
+        {"T anticommuting with a deferred CS flushes",
+         "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nH 0\nT 0\nT_DAG 5\nH 5\nMX 0\nM 5\n", 2, 3, true},
+        {"independent T behind a deferred gate keeps its partner in the next region",
+         "H 0 1 2\nMX 3\nT 0\nCSPP rec[-1] Z2*Z3\nT 1\nT 3\nT_DAG 1\nH 0 1 3\nM 0 1 3\n", 2, 2,
+         true},
+        {"noisy equal-width prefix still reduces via boundary split",
+         "H 0 1\nMX 2\nT 0\nX_ERROR(0.2) 0\nT_DAG 0\nT 0\nT_DAG 0\nCS rec[-1] 1\nT 0\nH 0\nM 0 1\n",
+         1, 1, true},
+        {"inert noise before an independent post-CS T stays stripped",
+         "H 2\nH 1\nMY 3\nH 1\nCS_DAG rec[-1] 3\nTPP Y0*Z3\nT 0\nY_ERROR(0.15) 2\nCS !rec[-1] 1\n"
+         "T_DAG 0\nT_DAG 2\nT_DAG 2\nM 0 1 2 3\n",
+         2, 3, true},
         {"commuting CS then anticommuting CH flushes",
          "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nCH rec[-1] 5\nT_DAG 5\nH 5\nM 0 5\n", 2, 2, true},
         // Noise after the deferred CS must stay after CS (not be stripped as inert
@@ -3266,6 +3280,84 @@ TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_f
         }
     }
 
+    SECTION("wide independent T layer behind a deferred CS stays cancellable") {
+        std::string source = "MX 62\nH 0 1";
+        for (uint32_t q = 2; q < 62; ++q) {
+            source += " " + std::to_string(q);
+        }
+        source += "\nT 0\nCS rec[-1] 1\nT";
+        for (uint32_t q = 2; q < 62; ++q) {
+            source += " " + std::to_string(q);
+        }
+        source += "\nH 1\nT 1\nT_DAG";
+        for (uint32_t q = 2; q < 62; ++q) {
+            source += " " + std::to_string(q);
+        }
+        source += "\nM 1\n";
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
+        REQUIRE(plan.peak_active_width == 2);
+        REQUIRE(count_rotations(plan) == 2);
+    }
+
+    SECTION("independent cancelling halves across a CS do not exceed the axis limit") {
+        constexpr uint32_t kData = 2049;
+        std::string source = "MX " + std::to_string(kData) + "\nH";
+        for (uint32_t q = 0; q < kData; ++q) {
+            source += " " + std::to_string(q);
+        }
+        source += "\n";
+        for (uint32_t q = 0; q < 1024; ++q) {
+            source += "T " + std::to_string(q) + "\nT_DAG " + std::to_string(q) + "\n";
+        }
+        source += "CS rec[-1] 0\n";
+        for (uint32_t q = 1024; q < kData; ++q) {
+            source += "T " + std::to_string(q) + "\nT_DAG " + std::to_string(q) + "\n";
+        }
+        source += "M 0\n";
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
+        REQUIRE(plan.peak_active_width == 0);
+        REQUIRE(count_rotations(plan) == 0);
+    }
+
+    SECTION("equal-width merged prefix retains cancellations with and without noise") {
+        for (bool noisy : {false, true}) {
+            CAPTURE(noisy);
+            std::string source = "MX 8\nH 0 1 2 3 4 5 6 7\n";
+            for (int r = 0; r < 15; ++r) {
+                if (noisy && r == 3) {
+                    source += "X_ERROR(0.1) 0\n";
+                }
+                source += "T 0 1 2 3 4 5 6 7\nT_DAG 0 1 2 3 4 5 6 7\n";
+            }
+            source += "CS rec[-1] 0\nT 0 1 2 3 4 5 6 7\nH 0 1 2 3 4 5 6 7\nM 0 1 2 3 4 5 6 7\n";
+            const SamplingPlan plan = sampling::plan_sampling(clifft::trace(clifft::parse(source)),
+                                                              {.runtime_frame = true});
+            REQUIRE(plan.peak_active_width == 8);
+            REQUIRE(count_rotations(plan) == 8);
+            if (!noisy) {
+                const sampling::ExecutablePlan executable(plan);
+                REQUIRE(executable.num_actions() <= 18);
+            }
+        }
+    }
+
+    SECTION("inert Z noise before an independent post-CS rotation keeps zero sign") {
+        const SamplingPlan plan = sampling::plan_sampling(
+            clifft::trace(clifft::parse(
+                "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nZ_ERROR(0.1) 7\nH 7\nT 7\nM 0 5 7\n")),
+            {.runtime_frame = true});
+        for (const PlannedAction& planned : plan.actions) {
+            if (const auto* promote =
+                    std::get_if<sampling::PromoteDormantRotation>(&planned.action)) {
+                REQUIRE(promote->sign.terms().empty());
+            } else if (const auto* rot = std::get_if<sampling::RotateFramePauli>(&planned.action)) {
+                REQUIRE(rot->sign.terms().empty());
+            }
+        }
+    }
+
     // Randomized check interleaving T gates, conditioned Cliffords, Pauli
     // feedback, and Pauli noise against the dense oracle.
     Xoshiro256PlusPlus rng(0x5EED1234ULL);
@@ -3275,7 +3367,7 @@ TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_f
     const char* clifford_gates[] = {"CS", "CS_DAG", "CH", "CSQRT_X"};
     const char* noise_gates[] = {"X_ERROR(0.25)", "Z_ERROR(0.25)"};
     for (uint32_t trial = 0; trial < 40; ++trial) {
-        std::string source = "H 0 1 2 3\nCX 1 2\nMX 0\n";
+        std::string source = "H 0 1 2 3\nCX 1 2\nM 0\n";
         uint32_t num_noise = 0;
         const uint32_t steps = 8 + below(8);
         for (uint32_t s = 0; s < steps; ++s) {

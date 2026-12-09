@@ -611,6 +611,29 @@ def test_compile_reduces_commuting_t_region_across_conditioned_cliffords() -> No
             expected[bits] += p
         _assert_program_follows(program, records, expected)
 
+    # An overlapping conditioned gate still lets a commuting dependent T cancel.
+    overlap_src = "H 5 7\nMX 1\nT 5\nT 7\nCH rec[-1] 5\nT_DAG 7\nH 5 7\nM 5 7\n"
+    overlap_prog = clifft.compile(overlap_src, runtime_frame=True)
+    assert overlap_prog.original_plan.peak_active_width == 1
+    overlap_circuit = stim_to_qiskit_noiseless("H 1 5 7\nT 5\nT 7\n")
+    overlap_circuit.append(_controlled(_stim_unitary("H")), [1, 5])
+    overlap_circuit = overlap_circuit.compose(stim_to_qiskit_noiseless("T_DAG 7\nH 5 7\n"))
+    overlap_probs = np.abs(qiskit_statevector(overlap_circuit)) ** 2
+    overlap_expected = np.zeros(8, dtype=float)
+    for index, p in enumerate(overlap_probs):
+        bits = (((index >> 1) & 1) << 2) | (((index >> 5) & 1) << 1) | ((index >> 7) & 1)
+        overlap_expected[bits] += p
+    _assert_program_follows(overlap_prog, records, overlap_expected)
+
+    # An independent wide T layer after a deferred CS stays cancellable even
+    # when a later T anticommutes with the CS.
+    wide_q = " ".join(str(q) for q in range(2, 62))
+    wide_src = (
+        f"MX 62\nH 0 1 {wide_q}\nT 0\nCS rec[-1] 1\nT {wide_q}\nH 1\nT 1\nT_DAG {wide_q}\nM 1\n"
+    )
+    wide_prog = clifft.compile(wide_src, runtime_frame=True)
+    assert wide_prog.original_plan.peak_active_width == 2
+
 
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
     # Two conditioned S gates are a Z that copies the coin onto qubit 1, and

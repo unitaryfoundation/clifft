@@ -146,6 +146,14 @@ because they no longer hold across both branches of $m$. Conditioned Clifford
 gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
 tableau work without increasing dense active width.
 
+When a conditioned Clifford arrives while a $T$ region is open, the planner
+holds it (along with later symbolic-frame Pauli updates) behind the region so
+later commuting $T$ rotations acting on the same region axes modulo dormant $Z$
+stabilizers can still join and reduce together before the deferred sequence
+replays in order. Independent rotations flush the region first so unrelated
+regions stay separate, and if a merged reduction declines or hits a reducer
+limit the planner falls back to the original conditioned-gate boundary.
+
 A conditioned non-Clifford rotation $\exp(-i\tfrac{\pi}{2}\alpha P)^m$ (after
 Clifford-angle canonicalization) rewinds through $C_j$ to a signed frame Pauli
 $Q = C_j^{-1}(P)$ with symbolic sign flip $f(s)$ and effective condition

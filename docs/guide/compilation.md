@@ -329,9 +329,11 @@ Clifford frame:
 
 - `runtime_frame=True` and `runtime_frame="auto"` both select the frame plan
   regardless of circuit width. Conditioned Cliffords stay in the frame without
-  promoting dense coordinates, while conditioned non-Clifford rotations promote a
-  coordinate only on shots where the condition fires and the axis anticommutes
-  with the dormant $|0\rangle$ stabilizers.
+  promoting dense coordinates, and commuting $T$ rotations on both sides of a
+  conditioned Clifford still reduce together when the later rotations act on the
+  same region axes. Conditioned non-Clifford rotations promote a coordinate only
+  on shots where the condition fires and the axis anticommutes with the dormant
+  $|0\rangle$ stabilizers.
 - `runtime_frame=False` (the default) raises a `ValueError` pointing to the
   `runtime_frame` option.
 - Pauli feedback (`CX`, `CY`, `CZ` with a record control) and
