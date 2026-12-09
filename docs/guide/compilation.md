@@ -304,9 +304,9 @@ Things to know when choosing it:
   `program.runtime_frame_fallback_reason`) or raises `OverflowError` naming
   the limit.
 - The frame plan is built from the circuit before the HIR passes run, because
-  moving measurements earlier splits the regions it reduces. A pass that
-  changes the sampling distribution, such as `RemoveNoisePass`, applies to the
-  frame plan as well.
+  moving measurements earlier splits the regions it reduces. A circuit with a
+  non-Pauli [conditioned gate](#conditioned-gates) has no ordinary plan for
+  `hir_passes` to optimize, so `compile()` skips `hir_passes` on it.
 - Frame plans run on the scalar and shared CPU executors; see
   [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
   Circuits with transition instruments keep their ordinary plan.
@@ -416,8 +416,29 @@ passes.add(clifft.PeepholeFusionPass())
 passes.run(hir)
 ```
 
-Pass `hir_passes=None` to `clifft.compile()` to skip HIR optimization while
-keeping the one-step API.
+In `clifft.compile()`, `hir_passes` configures HIR optimization for the ordinary
+(sequential) plan; runtime-frame and reconstructed plans start from the source
+circuit and manage their own optimization. Pass `hir_passes=None` to skip HIR
+optimization on the ordinary plan while keeping the one-step API.
+
+Some passes change the circuit instead of optimizing it: `RemoveNoisePass`
+gives the noiseless version of a circuit, and `DropNonUnitaryPass` its unitary
+skeleton. Run them here, on the traced HIR, and lower the result:
+
+```python
+import clifft
+
+hir = clifft.trace(clifft.parse("H 0\nX_ERROR(0.1) 0\nM 0"))
+passes = clifft.HirPassManager()
+passes.add(clifft.RemoveNoisePass())
+passes.run(hir)
+noiseless = clifft.lower(hir)
+```
+
+`clifft.compile()` accepts optimization passes only and raises `ValueError` for
+a pass that changes what the circuit samples, because its reconstruction and
+runtime-frame plans start from the source circuit where such a pass has not
+applied.
 
 ### Plan and prepare execution
 

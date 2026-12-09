@@ -80,9 +80,9 @@ TEST_CASE("Program preserves the original plan across bounded reconstruction fai
     REQUIRE(selected.original().inspect() == original.original().inspect());
     auto limits = ReconstructionLimits{};
     limits.max_operations = source.nodes.size();
-    const auto at_source_limit = Program::compile(source, hir, true, true, limits);
+    const auto at_source_limit = Program::compile(source, hir, true, limits);
     --limits.max_operations;
-    const auto oversized = Program::compile(source, hir, true, true, limits);
+    const auto oversized = Program::compile(source, hir, true, limits);
     for (bool keep_records : {false, true}) {
         REQUIRE(at_source_limit.uses_reconstruction(keep_records));
         REQUIRE(at_source_limit.sampling_plan(keep_records).inspect() ==
@@ -90,9 +90,8 @@ TEST_CASE("Program preserves the original plan across bounded reconstruction fai
     }
     limits = {};
     limits.max_dilation_qubits = 1;
-    const auto bounded = Program::compile(source, hir, true, true, limits);
-    const auto transformed = Program::compile(source, hir, true, false);
-    for (const auto* fallback : {&bounded, &transformed, &oversized}) {
+    const auto bounded = Program::compile(source, hir, true, limits);
+    for (const auto* fallback : {&bounded, &oversized}) {
         for (bool keep_records : {false, true}) {
             REQUIRE_FALSE(fallback->uses_reconstruction(keep_records));
             REQUIRE_FALSE(fallback->reconstruction_fallback_reason(keep_records).empty());
@@ -129,7 +128,7 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     const Circuit source = signed_pairs(4, 1);
     const HirModule hir = trace(source);
     const auto compile = [&](std::optional<bool> runtime_frame) {
-        return Program::compile(source, hir, false, true, {}, runtime_frame);
+        return Program::compile(source, hir, false, {}, runtime_frame);
     };
     const Program ordinary = compile(false);
     REQUIRE_FALSE(ordinary.original().uses_runtime_frame());
@@ -144,22 +143,23 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(&frame.sampling_plan(true) == &frame.original());
 
     // The frame plan starts from the source circuit, whatever passes ran on
-    // the given HIR, unless they change the sampling distribution.
+    // the given HIR, and reuses an unoptimized HIR without re-tracing.
     HirModule optimized = hir;
     default_hir_pass_manager().run(optimized);
     const std::string after_passes =
         sampling::ExecutablePlan(sampling::plan_sampling(optimized, {.runtime_frame = true}))
             .inspect();
     REQUIRE(after_passes != frame.original().inspect());
-    REQUIRE(Program::compile(source, optimized, false, true, {}, true).original().inspect() ==
+    REQUIRE(Program::compile(source, optimized, false, {}, true).original().inspect() ==
             frame.original().inspect());
-    REQUIRE(Program::compile(source, optimized, false, false, {}, true).original().inspect() ==
-            after_passes);
+    REQUIRE(Program::compile(source, hir, false, {}, true, /*original_hir_unoptimized=*/true)
+                .original()
+                .inspect() == frame.original().inspect());
 
     // A circuit without a sign that varies keeps its ordinary plan.
     const Circuit fixed = parse("H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n");
     const HirModule fixed_hir = trace(fixed);
-    const Program unchanged = Program::compile(fixed, fixed_hir, false, true, {}, true);
+    const Program unchanged = Program::compile(fixed, fixed_hir, false, {}, true);
     REQUIRE_FALSE(unchanged.original().uses_runtime_frame());
     REQUIRE_FALSE(unchanged.runtime_frame_fallback_reason().empty());
     REQUIRE(unchanged.original().inspect() ==
@@ -178,7 +178,7 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
         CAPTURE(c.pairs, c.plain);
         const Circuit source = signed_pairs(c.pairs, c.plain);
         const HirModule hir = trace(source);
-        const Program automatic = Program::compile(source, hir, false, true, {}, std::nullopt);
+        const Program automatic = Program::compile(source, hir, false, {}, std::nullopt);
         REQUIRE(automatic.original().uses_runtime_frame() == c.selected);
         REQUIRE(automatic.runtime_frame_fallback_reason().empty() == c.selected);
         REQUIRE(automatic.original().peak_active_width() ==
@@ -190,18 +190,18 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
     const HirModule narrow_fixed_hir = trace(narrow_fixed);
     const Circuit narrow_signed = signed_pairs(3, 0);
     const std::string floor_reason =
-        Program::compile(narrow_signed, trace(narrow_signed), false, true, {}, std::nullopt)
+        Program::compile(narrow_signed, trace(narrow_signed), false, {}, std::nullopt)
             .runtime_frame_fallback_reason();
-    REQUIRE(Program::compile(narrow_fixed, narrow_fixed_hir, false, true, {}, std::nullopt)
+    REQUIRE(Program::compile(narrow_fixed, narrow_fixed_hir, false, {}, std::nullopt)
                 .runtime_frame_fallback_reason() == floor_reason);
-    REQUIRE(Program::compile(narrow_fixed, narrow_fixed_hir, false, true, {}, true)
+    REQUIRE(Program::compile(narrow_fixed, narrow_fixed_hir, false, {}, true)
                 .runtime_frame_fallback_reason() != floor_reason);
 
     // An ordinary plan too wide for a dense state leaves only the frame plan.
     const Circuit wide = signed_pairs(70, 0);
     const HirModule wide_hir = trace(wide);
     REQUIRE_THROWS_AS(Program::compile(wide, wide_hir, false), std::overflow_error);
-    const Program rescued = Program::compile(wide, wide_hir, false, true, {}, std::nullopt);
+    const Program rescued = Program::compile(wide, wide_hir, false, {}, std::nullopt);
     REQUIRE(rescued.has_original());
     REQUIRE(rescued.original().uses_runtime_frame());
     REQUIRE(rescued.original().peak_active_width() == 0);
@@ -224,14 +224,13 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         const HirModule hir = trace(source);
         const Program ordinary = Program::compile(source, hir, false);
         REQUIRE(ordinary.original().peak_active_width() == 16);
-        const Program reduced = Program::compile(source, hir, false, true, {}, runtime_frame);
+        const Program reduced = Program::compile(source, hir, false, {}, runtime_frame);
         REQUIRE_FALSE(reduced.original().uses_runtime_frame());
         REQUIRE(reduced.original().peak_active_width() == 0);
         REQUIRE_FALSE(reduced.runtime_frame_fallback_reason().empty());
-        REQUIRE(
-            reduced.runtime_frame_fallback_reason() !=
-            Program::compile(parse("H 0\nM 0\n"), trace(parse("H 0\nM 0\n")), false, true, {}, true)
-                .runtime_frame_fallback_reason());
+        REQUIRE(reduced.runtime_frame_fallback_reason() !=
+                Program::compile(parse("H 0\nM 0\n"), trace(parse("H 0\nM 0\n")), false, {}, true)
+                    .runtime_frame_fallback_reason());
 
         // A reduced plan without a frame runs on every executor, so it is
         // kept however little it saves. Here one qubit gets the second T.
@@ -243,7 +242,7 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         REQUIRE(Program::compile(one_pair, one_pair_hir, false).original().peak_active_width() ==
                 16);
         const Program one_fewer =
-            Program::compile(one_pair, one_pair_hir, false, true, {}, runtime_frame);
+            Program::compile(one_pair, one_pair_hir, false, {}, runtime_frame);
         REQUIRE_FALSE(one_fewer.original().uses_runtime_frame());
         REQUIRE(one_fewer.original().peak_active_width() == 15);
 
@@ -251,7 +250,7 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         const Circuit wide = circuit(kDenseActiveWidthLimit + 5);
         const HirModule wide_hir = trace(wide);
         REQUIRE_THROWS_AS(Program::compile(wide, wide_hir, false), std::overflow_error);
-        const Program fits = Program::compile(wide, wide_hir, false, true, {}, runtime_frame);
+        const Program fits = Program::compile(wide, wide_hir, false, {}, runtime_frame);
         REQUIRE(fits.original().peak_active_width() == 0);
     }
 }
@@ -264,15 +263,14 @@ TEST_CASE("Frame selection reports what a frame does not support", "[reconstruct
     const std::string_view unsupported =
         sampling::runtime_frame_unsupported_reason(instrumented_hir);
     REQUIRE_FALSE(unsupported.empty());
-    const Program fallback =
-        Program::compile(instrumented, instrumented_hir, false, false, {}, true);
+    const Program fallback = Program::compile(instrumented, instrumented_hir, false, {}, true);
     REQUIRE_FALSE(fallback.original().uses_runtime_frame());
     REQUIRE(fallback.runtime_frame_fallback_reason() == unsupported);
 
     const Circuit probed = parse(pair + "EXP_VAL X0*X1 Z0\nM 0 1\n");
     const HirModule probed_hir = trace(probed);
     REQUIRE(sampling::runtime_frame_unsupported_reason(probed_hir).empty());
-    const Program probed_program = Program::compile(probed, probed_hir, false, true, {}, true);
+    const Program probed_program = Program::compile(probed, probed_hir, false, {}, true);
     REQUIRE(probed_program.original().uses_runtime_frame());
     REQUIRE(probed_program.runtime_frame_fallback_reason().empty());
 }
@@ -285,7 +283,7 @@ TEST_CASE("Frame selection names the limit that leaves a T region unreduced",
     const Circuit source = signed_pairs(phase_detail::kMaxParityAxes + 1, 0);
     const std::string limit = std::to_string(phase_detail::kMaxParityAxes);
     try {
-        (void)Program::compile(source, trace(source), false, true, {}, true);
+        (void)Program::compile(source, trace(source), false, {}, true);
         FAIL("a region beyond the axis limit must not fit a dense state");
     } catch (const std::overflow_error& overflow) {
         REQUIRE(std::string_view(overflow.what()).find(limit) != std::string_view::npos);
@@ -320,7 +318,7 @@ TEST_CASE("Frame selection keeps an ordinary plan beside a T region left unreduc
         const Circuit source = parse(text);
         HirModule hir = trace(source);
         PeepholeFusionPass().run(hir);
-        return Program::compile(source, hir, false, true, {}, true);
+        return Program::compile(source, hir, false, {}, true);
     };
     const Program reduced = compile(8);
     REQUIRE(reduced.original().uses_runtime_frame());
@@ -403,8 +401,8 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
     }
     const Circuit source = parse(text);
     const HirModule hir = trace(source);
-    const Program requested = Program::compile(source, hir, std::nullopt, true, {}, true);
-    const Program automatic = Program::compile(source, hir, std::nullopt, true, {}, std::nullopt);
+    const Program requested = Program::compile(source, hir, std::nullopt, {}, true);
+    const Program automatic = Program::compile(source, hir, std::nullopt, {}, std::nullopt);
     for (const Program* program : {&requested, &automatic}) {
         REQUIRE(program->original().uses_runtime_frame());
         REQUIRE(program->original().initial_capacity_width() == 0);
@@ -450,8 +448,7 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
     }
     for (const std::optional<bool> setting : {std::optional(true), std::optional<bool>()}) {
         CAPTURE(setting.has_value());
-        const Program program =
-            Program::compile(checked, checked_hir, std::nullopt, true, {}, setting);
+        const Program program = Program::compile(checked, checked_hir, std::nullopt, {}, setting);
         REQUIRE(program.original().uses_runtime_frame());
         REQUIRE(program.original().peak_active_width() == 0);
         for (bool keep_records : {false, true}) {
@@ -497,7 +494,7 @@ TEST_CASE("A reconstruction replaces a runtime frame plan only up to its static 
         const Circuit source = circuit(4, c.plain);
         const HirModule hir = trace(source);
         const Program ordinary = Program::compile(source, hir);
-        const Program frame = Program::compile(source, hir, std::nullopt, true, {}, true);
+        const Program frame = Program::compile(source, hir, std::nullopt, {}, true);
         REQUIRE(frame.original().uses_runtime_frame());
         REQUIRE(frame.original().peak_active_width() == 4 + c.plain);
         REQUIRE(frame.original().initial_capacity_width() == c.plain);
@@ -527,7 +524,7 @@ TEST_CASE("Program optimizes tied reconstruction schedules after lowering", "[re
 
     auto limits = ReconstructionLimits{};
     limits.max_lowering_bytes = 0;
-    const auto guarded = Program::compile(source, hir, true, true, limits);
+    const auto guarded = Program::compile(source, hir, true, limits);
     for (bool keep_records : {false, true}) {
         REQUIRE_FALSE(guarded.uses_reconstruction(keep_records));
         REQUIRE_FALSE(guarded.reconstruction_fallback_reason(keep_records).empty());
@@ -562,7 +559,7 @@ TEST_CASE("Program shares reconstruction preparation across asymmetric output va
         // while Records schedules 3 rotations + 3 distinct output measurements (6 + 3 = 9).
         ReconstructionLimits limits;
         limits.max_schedule_operations = 7;
-        const auto program = Program::compile(source, hir, true, true, limits);
+        const auto program = Program::compile(source, hir, true, limits);
         REQUIRE(program.uses_reconstruction(false));
         REQUIRE_FALSE(program.uses_reconstruction(true));
         REQUIRE_FALSE(program.reconstruction_fallback_reason(true).empty());
@@ -948,11 +945,9 @@ TEST_CASE(
     REQUIRE_THROWS_AS(record_only.sampling_preparation(false), std::overflow_error);
 
     // Compilation fails when neither variant can reconstruct below kDenseActiveWidthLimit.
-    REQUIRE_THROWS_AS(Program::compile(source, hir, true, false), std::overflow_error);
     ReconstructionLimits tight_dilation;
     tight_dilation.max_dilation_qubits = 1;
-    REQUIRE_THROWS_AS(Program::compile(source, hir, true, true, tight_dilation),
-                      std::overflow_error);
+    REQUIRE_THROWS_AS(Program::compile(source, hir, true, tight_dilation), std::overflow_error);
 }
 
 TEST_CASE("Automatic reconstruction guards small postselected drops and breaks ties by work",

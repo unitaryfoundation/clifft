@@ -477,7 +477,7 @@ const Program& runtime_frame_program() {
         const auto circuit = parse(runtime_frame_rounds_text(8, 4));
         auto hir = trace(circuit);
         default_hir_pass_manager().run(hir);
-        return Program::compile(circuit, hir, false, true, {}, true);
+        return Program::compile(circuit, hir, false, {}, true);
     }();
     return program;
 }
@@ -598,7 +598,7 @@ const Program& runtime_frame_cliffords_program() {
         const auto circuit = parse(runtime_frame_cliffords_text(72, 8, 0.15));
         auto hir = trace(circuit);
         default_hir_pass_manager().run(hir);
-        return Program::compile(circuit, hir, false, true, {}, true);
+        return Program::compile(circuit, hir, false, {}, true);
     }();
     return program;
 }

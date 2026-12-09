@@ -512,8 +512,15 @@ def compile(
         expected_observables: Optional noiseless reference parities for observables.
         normalize_syndromes: If True, auto-compute reference parities from a
             noiseless reference shot (mutually exclusive with explicit parities).
-        hir_passes: HirPassManager to run on the HIR before lowering.
-            Defaults to ``default_hir_pass_manager()``. Pass ``None`` to skip.
+        hir_passes: HirPassManager of optimization passes for the ordinary
+            (sequential) plan. Defaults to ``default_hir_pass_manager()``. Pass
+            ``None`` to skip. Runtime-frame and reconstructed plans start from
+            the source circuit and manage their own optimization, so
+            ``hir_passes`` is skipped when no ordinary plan is built (for
+            example, circuits with non-Pauli conditioned gates). Passes that
+            change the sampling distribution (such as ``RemoveNoisePass`` or
+            ``DropNonUnitaryPass``) raise ``ValueError``; run them on the
+            traced HIR and call ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
             ``"qasm2"`` for the supported unitary OpenQASM 2 subset.
         reconstruction: By default, ``"auto"`` selects bounded output-specific
@@ -542,21 +549,21 @@ def compile(
             original plan, so ``program.original_plan.uses_runtime_frame``
             reports the choice and ``program.runtime_frame_fallback_reason``
             explains a plan without one. The frame is planned from the circuit
-            before ``hir_passes`` run, unless a pass changes the sampling
-            distribution; such passes apply to the frame plan as well.
+            before ``hir_passes`` run; with a non-Pauli conditioned gate no
+            ordinary plan is built, so ``hir_passes`` is skipped.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.
     """
-    if isinstance(hir_passes, _DefaultPasses):
-        hir_passes = default_hir_pass_manager()
+    use_default_passes = isinstance(hir_passes, _DefaultPasses)
     return _compile_core(
         stim_text,
         postselection_mask if postselection_mask is not None else [],
         expected_detectors if expected_detectors is not None else [],
         expected_observables if expected_observables is not None else [],
         normalize_syndromes,
-        hir_passes,
+        None if use_default_passes else hir_passes,
+        use_default_passes=use_default_passes,
         reconstruction=reconstruction,
         input_format=input_format,
         runtime_frame=runtime_frame,

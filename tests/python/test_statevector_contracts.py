@@ -47,9 +47,11 @@ def test_statevector_allows_expectation_probes() -> None:
 
 
 def test_drop_non_unitary_pass_enables_unitary_skeleton() -> None:
+    hir = clifft.trace(clifft.parse("H 0\nM 0\nX_ERROR(0.1) 0"))
     passes = clifft.HirPassManager()
     passes.add(clifft.DropNonUnitaryPass())
-    program = clifft.compile("H 0\nM 0\nX_ERROR(0.1) 0", hir_passes=passes)
+    passes.run(hir)
+    program = clifft.lower(hir)
     expected = 1.0 / np.sqrt(2.0)
     assert_statevectors_equiv(
         np.asarray(clifft.get_statevector(program)),

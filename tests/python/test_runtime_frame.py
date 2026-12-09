@@ -520,16 +520,6 @@ def test_runtime_frame_is_planned_before_the_passes() -> None:
     )
 
 
-def test_passes_that_change_the_distribution_apply_to_the_runtime_frame_plan() -> None:
-    text = _signed_pairs(pairs=4, plain=0)
-    assert clifft.compile(text, runtime_frame=True).original_plan.uses_runtime_frame
-    # Without its noise the circuit has no sign that varies between shots.
-    passes = clifft.HirPassManager()
-    passes.add(clifft.RemoveNoisePass())
-    noiseless = clifft.compile(text, hir_passes=passes, runtime_frame=True)
-    assert not noiseless.original_plan.uses_runtime_frame
-
-
 def test_runtime_frame_keeps_normalized_syndromes() -> None:
     # The pair check reads one without noise; normalization makes that zero.
     text = "X 0\n" + _signed_pairs(pairs=3, plain=0, probability=0.02)

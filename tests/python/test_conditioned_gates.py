@@ -530,17 +530,42 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     )
     assert np.count_nonzero(expected > 1e-9) > 4
 
-    # A pass that changes the distribution makes the frame plan follow the
-    # optimized HIR, where the conditioned gates are barriers.
+    # Lowering plans the frame from the optimized HIR, where the conditioned
+    # gates are barriers.
     passes = clifft.default_hir_pass_manager()
     passes.add(clifft.RemoveNoisePass())
-    stripped = clifft.compile(noisy, hir_passes=passes, runtime_frame=True)
+    hir = clifft.trace(clifft.parse(noisy))
+    passes.run(hir)
+    stripped = clifft.lower(hir, runtime_frame=True)
     np.testing.assert_allclose(clifft.record_probabilities(stripped, records), expected, atol=1e-12)
 
     optimized = clifft.compile(clean, runtime_frame=True)
     np.testing.assert_allclose(
         clifft.record_probabilities(optimized, records), expected, atol=1e-12
     )
+
+
+def test_compile_skips_hir_passes_on_a_conditioned_circuit() -> None:
+    # The two T gates fuse to an S, which the peephole pass counts.
+    text = "H 0 1\nT 1\nT 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\n"
+
+    peephole = clifft.PeepholeFusionPass()
+    passes = clifft.HirPassManager()
+    passes.add(peephole)
+    passes.run(clifft.trace(clifft.parse(text)))
+    assert peephole.fusions == 1
+
+    # Conditioned circuits build only a frame plan, so ordinary-plan HIR passes
+    # are skipped and the compiled plan matches hir_passes=None.
+    peephole = clifft.PeepholeFusionPass()
+    passes = clifft.HirPassManager()
+    passes.add(peephole)
+    program = clifft.compile(text, hir_passes=passes, runtime_frame=True)
+    assert peephole.fusions == 0
+    unoptimized = clifft.compile(text, hir_passes=None, runtime_frame=True)
+    assert program.original_plan.inspect() == unoptimized.original_plan.inspect()
+    default_compiled = clifft.compile(text, runtime_frame=True)
+    assert default_compiled.original_plan.inspect() == unoptimized.original_plan.inspect()
 
 
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
@@ -555,6 +580,11 @@ def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
     program = clifft.compile(text, runtime_frame=True, normalize_syndromes=True)
     assert program.original_plan.uses_runtime_frame
     assert not clifft.sample(program, 500, seed=4).detectors.any()
+    postselected = clifft.compile(
+        text, postselection_mask=[1], runtime_frame=True, normalize_syndromes=True
+    )
+    assert postselected.original_plan.uses_runtime_frame
+    assert clifft.sample_survivors(postselected, 200, seed=4).passed_shots == 200
 
 
 def test_lower_plans_a_conditioned_circuit_on_request() -> None:
