@@ -3172,4 +3172,136 @@ TEST_CASE("Expectation probes plan compact and sample across runtime frame lifec
     }
 }
 
+TEST_CASE("T regions reduce across commuting conditioned Cliffords", "[runtime_frame][sampling]") {
+    const auto count_rotations = [](const SamplingPlan& plan) {
+        return static_cast<size_t>(std::ranges::count_if(plan.actions, [](const PlannedAction& a) {
+            return std::holds_alternative<sampling::PromoteDormantRotation>(a.action) ||
+                   std::holds_alternative<sampling::RotateActivePauli>(a.action) ||
+                   std::holds_alternative<sampling::RotateFramePauli>(a.action);
+        }));
+    };
+
+    const std::string interleaved = "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nT_DAG 5\nH 5\nM 0 5\n";
+    const std::string reordered = "H 0 5\nMX 1\nT 5\nT_DAG 5\nCS rec[-1] 0\nH 5\nM 0 5\n";
+    const Circuit interleaved_circuit = clifft::parse(interleaved);
+    const Circuit reordered_circuit = clifft::parse(reordered);
+    const SamplingPlan interleaved_plan =
+        sampling::plan_sampling(clifft::trace(interleaved_circuit), {.runtime_frame = true});
+    const SamplingPlan reordered_plan =
+        sampling::plan_sampling(clifft::trace(reordered_circuit), {.runtime_frame = true});
+    REQUIRE(interleaved_plan.peak_active_width == 0);
+    REQUIRE(reordered_plan.peak_active_width == 0);
+    REQUIRE(count_rotations(interleaved_plan) == 0);
+    REQUIRE(count_rotations(reordered_plan) == 0);
+    require_distributions_equal(compute_dense_circuit_distribution(interleaved_circuit),
+                                compute_exact_plan_distribution(interleaved_plan));
+    require_distributions_equal(compute_exact_plan_distribution(reordered_plan),
+                                compute_exact_plan_distribution(interleaved_plan));
+
+    struct ReductionCase {
+        std::string name;
+        std::string source;
+        uint32_t expected_peak;
+        size_t expected_rotations;
+        bool expect_frame;
+    };
+    const std::vector<ReductionCase> cases = {
+        // Same-qubit CS commutes with T/T_DAG, so the pair cancels before CS runs.
+        {"same-qubit commuting CS", "H 0\nMX 1\nT 0\nCS rec[-1] 0\nT_DAG 0\nH 0\nM 0\n", 0, 0,
+         true},
+        // Multi-turn CH lowers to a quarter turn plus a trailing conditional Pauli
+        // that anticommutes with the turn; both defer behind the T pair.
+        {"disjoint multi-turn CH", "H 0 5\nMX 1\nT 5\nCH rec[-1] 0\nT_DAG 5\nH 5\nM 0 5\n", 0, 0,
+         true},
+        {"disjoint two-qubit CCX", "H 0 2 5\nMX 1\nT 5\nCCX rec[-1] 0 2\nT_DAG 5\nH 5\nM 0 2 5\n",
+         0, 0, true},
+        // Commuting multi-qubit CSPP defers; anticommuting CH on the T qubit flushes.
+        {"commuting CSPP", "H 0 5\nMX 1\nT 5\nCSPP rec[-1] X0*Z5\nT_DAG 5\nH 5\nM 0 5\n", 0, 0,
+         true},
+        {"anticommuting CH flushes", "H 0 5\nMX 1\nT 5\nCH rec[-1] 5\nT_DAG 5\nH 5\nM 0 5\n", 1, 2,
+         true},
+        {"commuting CS then anticommuting CH flushes",
+         "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nCH rec[-1] 5\nT_DAG 5\nH 5\nM 0 5\n", 2, 2, true},
+        // Noise after the deferred CS must stay after CS (not be stripped as inert
+        // before CS or flip CS's sign), while T 5 and T_DAG 5 still cancel.
+        {"post-CS noise on the CS qubit stays after CS",
+         "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nX_ERROR(0.35) 0\nT_DAG 5\nH 5\nMY 0\nM 5\n", 0, 0, true},
+        // Noise after same-qubit CS flips T_DAG's sign into a conditional Clifford
+        // while keeping active width 0 and leaving the post-CS fault after CS.
+        {"same-qubit post-CS noise before T_DAG",
+         "H 0\nMX 1\nT 0\nCS rec[-1] 0\nX_ERROR(0.35) 0\nT_DAG 0\nH 0\nMY 0\n", 0, 0, true},
+        // Pre-CS and post-CS noise plus conditional Pauli feedback across a
+        // cancelling Bell-pair T region.
+        {"pre-CS and post-CS faults with Pauli feedback across a Bell T pair",
+         "H 0 2\nCX 2 3\nMX 1\nT 2\nX_ERROR(0.25) 0\nX_ERROR(0.2) 2\nCS rec[-1] 0\n"
+         "X_ERROR(0.3) 0\nCX rec[-1] 2\nT_DAG 3\nMY 0\nM 2 3\n",
+         0, 0, true},
+        // Constant-true control absorbs CS into the static frame with no runtime frame.
+        {"constant-true CS defers without starting a frame",
+         "X 1\nM 1\nH 0 5\nT 5\nCS rec[-1] 0\nX_ERROR(0.3) 0\nT_DAG 5\nH 5\nMY 0\nM 5\n", 0, 0,
+         false},
+        // Live frame already active before the T region.
+        {"commuting CS during an already-live frame",
+         "H 0 2 5\nMX 1\nCS rec[-1] 2\nT 5\nCS rec[-1] 0\nX_ERROR(0.3) 0\nT_DAG 5\nH 5\nMY 0\n"
+         "M 2 5\n",
+         0, 0, true},
+    };
+
+    for (const ReductionCase& test : cases) {
+        DYNAMIC_SECTION(test.name) {
+            const Circuit circuit = clifft::parse(test.source);
+            const HirModule hir = clifft::trace(circuit);
+            const SamplingPlan plan =
+                sampling::plan_sampling(hir, {.retain_source_map = true, .runtime_frame = true});
+            REQUIRE(plan.peak_active_width == test.expected_peak);
+            REQUIRE(count_rotations(plan) == test.expected_rotations);
+            REQUIRE((plan.frame_width != 0) == test.expect_frame);
+            REQUIRE(plan.source_map.has_value());
+            REQUIRE(plan.source_map->size() == plan.actions.size());
+            // Validate ExecutablePlan construction as well as exact distribution.
+            const sampling::ExecutablePlan executable(plan);
+            REQUIRE(executable.peak_active_width() == test.expected_peak);
+            require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                        compute_exact_plan_distribution(plan));
+        }
+    }
+
+    // Randomized check interleaving T gates, conditioned Cliffords, Pauli
+    // feedback, and Pauli noise against the dense oracle.
+    Xoshiro256PlusPlus rng(0x5EED1234ULL);
+    const auto below = [&](uint32_t bound) {
+        return static_cast<uint32_t>(rng.next_double() * bound);
+    };
+    const char* clifford_gates[] = {"CS", "CS_DAG", "CH", "CSQRT_X"};
+    const char* noise_gates[] = {"X_ERROR(0.25)", "Z_ERROR(0.25)"};
+    for (uint32_t trial = 0; trial < 40; ++trial) {
+        std::string source = "H 0 1 2 3\nCX 1 2\nMX 0\n";
+        uint32_t num_noise = 0;
+        const uint32_t steps = 8 + below(8);
+        for (uint32_t s = 0; s < steps; ++s) {
+            const uint32_t q = 1 + below(3);
+            const uint32_t kind = below(6);
+            if (kind <= 2) {
+                source += (below(2) == 0 ? "T " : "T_DAG ") + std::to_string(q) + "\n";
+            } else if (kind == 3) {
+                source += std::string(clifford_gates[below(4)]) +
+                          (below(2) == 0 ? " rec[-1] " : " !rec[-1] ") + std::to_string(q) + "\n";
+            } else if (kind == 4) {
+                source += std::string(below(2) == 0 ? "CX rec[-1] " : "CZ rec[-1] ") +
+                          std::to_string(q) + "\n";
+            } else if (num_noise < 3) {
+                source += std::string(noise_gates[below(2)]) + " " + std::to_string(q) + "\n";
+                ++num_noise;
+            }
+        }
+        source += "H 1 2 3\nM 1 2 3\n";
+        CAPTURE(trial, source);
+        const Circuit circuit = clifft::parse(source);
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(circuit), {.runtime_frame = true});
+        require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                    compute_exact_plan_distribution(plan));
+    }
+}
+
 }  // namespace clifft::test

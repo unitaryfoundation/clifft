@@ -568,6 +568,50 @@ def test_compile_skips_hir_passes_on_a_conditioned_circuit() -> None:
     assert default_compiled.original_plan.inspect() == unoptimized.original_plan.inspect()
 
 
+def test_compile_reduces_commuting_t_region_across_conditioned_cliffords() -> None:
+    """Commuting T rotations cancel across a conditioned Clifford in compile()."""
+    interleaved = "H 0 5\nMX 1\nT 5\nCS rec[-1] 0\nT_DAG 5\nH 5\nM 0 5\n"
+    reordered = "H 0 5\nMX 1\nT 5\nT_DAG 5\nCS rec[-1] 0\nH 5\nM 0 5\n"
+    records = [f"{value:03b}" for value in range(8)]
+
+    modes: tuple[bool | Literal["auto"], ...] = (True, "auto")
+    for runtime_frame in modes:
+        prog_a = clifft.compile(interleaved, runtime_frame=runtime_frame)
+        prog_b = clifft.compile(reordered, runtime_frame=runtime_frame)
+        assert prog_a.original_plan.peak_active_width == 0
+        assert prog_b.original_plan.peak_active_width == 0
+        for plan in (prog_a.original_plan, prog_b.original_plan):
+            inspected = plan.inspect()
+            assert "PROMOTE" not in inspected
+            assert "ROTATE" not in inspected
+        np.testing.assert_allclose(
+            clifft.record_probabilities(prog_a, records),
+            clifft.record_probabilities(prog_b, records),
+            atol=1e-12,
+        )
+
+    cases = [
+        ("CS rec[-1] 0", "S", [0], True),
+        ("CH rec[-1] 0", "H", [0], True),
+        ("CS rec[-1] 5", "S", [5], True),
+        ("CH rec[-1] 5", "H", [5], False),
+    ]
+    for gate_line, stim_gate, targets, cancels in cases:
+        text = f"H 0 5\nMX 1\nT 5\n{gate_line}\nT_DAG 5\nH 5\nM 0 5\n"
+        program = clifft.compile(text, runtime_frame=True)
+        assert (program.original_plan.peak_active_width == 0) == cancels
+
+        circuit = stim_to_qiskit_noiseless("H 0 1 5\nT 5\n")
+        circuit.append(_controlled(_stim_unitary(stim_gate)), [1, *targets])
+        circuit = circuit.compose(stim_to_qiskit_noiseless("T_DAG 5\nH 5\n"))
+        probs = np.abs(qiskit_statevector(circuit)) ** 2
+        expected = np.zeros(8, dtype=float)
+        for index, p in enumerate(probs):
+            bits = (((index >> 1) & 1) << 2) | (((index >> 0) & 1) << 1) | ((index >> 5) & 1)
+            expected[bits] += p
+        _assert_program_follows(program, records, expected)
+
+
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
     # Two conditioned S gates are a Z that copies the coin onto qubit 1, and
     # qubit 2 adds a fixed 1 that only normalization removes.

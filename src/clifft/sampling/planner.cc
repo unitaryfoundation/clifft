@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace clifft::sampling {
@@ -725,7 +726,11 @@ constexpr size_t kInlineEntrySignTerms = 16;
 // A conditioned gate is a quarter turn that a record bit switches on, so it
 // becomes conditional Clifford actions directly. It starts a frame when none is
 // live and adds the dormant coordinate its Pauli has X support on, as a later
-// rotation does.
+// rotation does. A conditioned Clifford whose Pauli commutes with an open T
+// region is held behind the region (along with any later symbolic-frame Pauli
+// updates) so commuting T rotations after it can still join and reduce
+// together; the deferred sequence replays in its original order once the
+// region flushes.
 //
 // A frame ends when the plan knows its state. Every frame measurement leaves a
 // stabilizer whose eigenvalue bit is the measurement's branch symbol, and it
@@ -761,8 +766,24 @@ class FrameRegions {
     // tableau then has to follow.
     [[nodiscard]] bool coordinates_changed() const { return coordinates_changed_; }
 
-    // Mirrors a symbolic-frame update made while a region is held back.
-    void note_frame_update(MaskView x, MaskView z, const AffineBool& condition) {
+    // Applies a symbolic-frame Pauli update. Once a commuting conditioned
+    // Clifford is deferred behind the open region, later updates defer behind
+    // it too so the Clifford still sees the pre-update frame while later T
+    // gates in the region still include the update in their sign.
+    void apply_frame_pauli(PauliMaskView mask, MaskView x, MaskView z,
+                           const AffineBool& condition) {
+        if (!deferred_.empty()) {
+            if (!condition.constant() && condition.terms().empty()) {
+                return;
+            }
+            if (!deferred_updates_.has_value()) {
+                deferred_updates_.emplace(hir_.num_qubits, num_hir_symbols_);
+            }
+            deferred_updates_->apply(x, z, condition);
+            deferred_.push_back(DeferredPauli{mask, condition});
+            return;
+        }
+        symbolic_frame_.apply(x, z, condition);
         if (updates_.has_value()) {
             updates_->apply(x, z, condition);
         }
@@ -773,13 +794,12 @@ class FrameRegions {
         added_.load(hir_.mask_view(hir_.ops[operation]));
         const MaskView x = added_.x();
         const MaskView z = added_.z();
-        // Commutation is linear in the Pauli and the entry rows are a basis of
-        // the pending axes, so the new axis commutes with every pending
-        // rotation exactly when it commutes with every row.
+        // Commutation is linear in the Pauli and each row list is a basis of
+        // its axes, so the new axis commutes with every pending rotation and
+        // every deferred conditioned Clifford exactly when it commutes with
+        // every row.
         const PauliCommutation axis(added_);
-        if (std::ranges::any_of(entry_rows_, [&](const EntryRow& row) {
-                return axis.anti_commutes(row.body.x(), row.body.z());
-            })) {
+        if (!commutes_with(axis, entry_rows_) || !commutes_with(axis, deferred_clifford_rows_)) {
             flush();
         }
         if (pending_.empty()) {
@@ -788,7 +808,26 @@ class FrameRegions {
             updates_.emplace(hir_.num_qubits, num_hir_symbols_);
         }
         op_sign ^= updates_->sign_for(x, z);
+        if (deferred_updates_.has_value()) {
+            op_sign ^= deferred_updates_->sign_for(x, z);
+        }
         pending_.push_back({operation, half_turns, std::move(op_sign), entry_parity(x, z)});
+    }
+
+    // Plans a CONDITIONAL_CLIFFORD operation, deferring it behind an open T
+    // region when its Pauli commutes with every pending rotation.
+    void add_conditional_clifford(size_t operation, AffineBool condition,
+                                  std::span<const uint32_t> lines) {
+        if (!pending_.empty()) {
+            scratch_.load(hir_.mask_view(hir_.ops[operation]));
+            if (commutes_with(PauliCommutation(scratch_), entry_rows_)) {
+                record_deferred_clifford_axis(scratch_.x(), scratch_.z());
+                deferred_.push_back(DeferredClifford{operation, std::move(condition)});
+                return;
+            }
+        }
+        begin_operation(lines);
+        conditional_quarter_turn(operation, std::move(condition), lines);
     }
 
     // Called before every other operation that reads or changes the quantum
@@ -801,9 +840,10 @@ class FrameRegions {
         return live_;
     }
 
-    // Emits the held-back region.
+    // Emits the held-back region and replays any deferred operations behind it.
     void flush() {
         if (pending_.empty()) {
+            assert(deferred_.empty());
             return;
         }
         const std::vector<size_t> lowered = lower_region();
@@ -822,6 +862,22 @@ class FrameRegions {
         entry_signs_.clear();
         entry_symbols_.clear();
         updates_.reset();
+        deferred_updates_.reset();
+        deferred_clifford_rows_.clear();
+        if (!deferred_.empty()) {
+            std::vector<DeferredOp> replay = std::move(deferred_);
+            deferred_.clear();
+            for (DeferredOp& op : replay) {
+                if (auto* clifford = std::get_if<DeferredClifford>(&op)) {
+                    conditional_quarter_turn(clifford->operation, std::move(clifford->condition),
+                                             source_lines(clifford->operation));
+                } else {
+                    const auto& pauli = std::get<DeferredPauli>(op);
+                    scratch_.load(pauli.mask);
+                    symbolic_frame_.apply(scratch_.x(), scratch_.z(), pauli.condition);
+                }
+            }
+        }
     }
 
     // A rotation on the runtime frame (starting the frame when not yet live).
@@ -875,7 +931,7 @@ class FrameRegions {
 
     // A conditioned gate: the quarter turn exp(-i pi/4 P) about the Pauli of
     // a CONDITIONAL_CLIFFORD operation on the shots where its record bit is 1,
-    // called after begin_operation().
+    // called once pending_ is empty and known stabilizers are settled.
     //
     // Let U be the turn with its sign s, and split the record bit m and the
     // sign into constants and symbol parities, m = c ^ m' and s = d ^ t. Where
@@ -1023,7 +1079,7 @@ class FrameRegions {
     // frame Pauli that many words. A plan whose regions left no frame action
     // needs no frame.
     void finish() {
-        assert(pending_.empty() && plan_.symbols.size() == num_hir_symbols_);
+        assert(pending_.empty() && deferred_.empty() && plan_.symbols.size() == num_hir_symbols_);
         plan_.symbols.resize(static_cast<size_t>(num_hir_symbols_) + num_derived_symbols_,
                              SymbolKind::Derived);
         max_frame_width_ = std::max(max_frame_width_, frame_width_);
@@ -1073,6 +1129,48 @@ class FrameRegions {
         // The parity of entry signs that gives this row's sign.
         AffineBool entry;
     };
+
+    // One row of the echelon basis over deferred conditioned Clifford axes.
+    struct DeferredAxisRow {
+        Pauli body;
+        uint32_t pivot = 0;
+    };
+
+    struct DeferredClifford {
+        size_t operation = 0;
+        AffineBool condition;
+    };
+
+    struct DeferredPauli {
+        PauliMaskView mask;
+        AffineBool condition;
+    };
+
+    using DeferredOp = std::variant<DeferredClifford, DeferredPauli>;
+
+    template <typename Row>
+    [[nodiscard]] static bool commutes_with(const PauliCommutation& axis,
+                                            const std::vector<Row>& rows) {
+        return std::ranges::none_of(
+            rows, [&](const Row& row) { return axis.anti_commutes(row.body.x(), row.body.z()); });
+    }
+
+    void record_deferred_clifford_axis(MaskView x, MaskView z) {
+        Pauli body(hir_.num_qubits);
+        body.mut_x().xor_with(x);
+        body.mut_z().xor_with(z);
+        for (const DeferredAxisRow& row : deferred_clifford_rows_) {
+            if (optimizer_detail::body_bit(body, row.pivot)) {
+                body.mut_x().xor_with(row.body.x());
+                body.mut_z().xor_with(row.body.z());
+            }
+        }
+        if (body.x().is_zero() && body.z().is_zero()) {
+            return;
+        }
+        const uint32_t pivot = optimizer_detail::pivot_of(body);
+        deferred_clifford_rows_.push_back({std::move(body), pivot});
+    }
 
     [[nodiscard]] std::span<const uint32_t> source_lines(size_t operation) const {
         return plan_.source_map.has_value() ? source_lines_for(hir_, operation)
@@ -1645,6 +1743,12 @@ class FrameRegions {
     std::vector<AffineBool> entry_signs_;
     std::vector<std::optional<SymbolId>> entry_symbols_;
 
+    // Commuting conditioned Cliffords and subsequent Pauli updates held behind
+    // the open region, replayed in order once pending_ flushes.
+    std::vector<DeferredOp> deferred_;
+    std::vector<DeferredAxisRow> deferred_clifford_rows_;
+    std::optional<SymbolicPauliFrame> deferred_updates_;
+
     // Stabilizers of the live frame's state that hold in every shot, as
     // physical Paulis with symbolic eigenvalue bits.
     KnownStabilizerBasis known_;
@@ -1771,10 +1875,12 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                         requirements.symbol_count);
     }
     // The symbolic frame takes every Pauli correction that depends on the shot.
-    const auto apply_frame_pauli = [&](MaskView x, MaskView z, const AffineBool& condition) {
-        symbolic_frame.apply(x, z, condition);
+    const auto apply_frame_pauli = [&](PauliMaskView mask, const AffineBool& condition) {
+        dense.load(mask);
         if (regions) {
-            regions->note_frame_update(x, z, condition);
+            regions->apply_frame_pauli(mask, dense.x(), dense.z(), condition);
+        } else {
+            symbolic_frame.apply(dense.x(), dense.z(), condition);
         }
     };
     uint32_t detector_index = 0;
@@ -1836,8 +1942,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
             }
             case OpType::CONDITIONAL_PAULI: {
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
-                dense.load(hir.mask_view(op));
-                apply_frame_pauli(dense.x(), dense.z(), require_record(controller, i));
+                apply_frame_pauli(hir.mask_view(op), require_record(controller, i));
                 break;
             }
             case OpType::CONDITIONAL_CLIFFORD: {
@@ -1855,8 +1960,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 if (condition == AffineBool(false)) {
                     break;
                 }
-                regions->begin_operation(source_lines);
-                regions->conditional_quarter_turn(i, std::move(condition), source_lines);
+                regions->add_conditional_clifford(i, std::move(condition), source_lines);
                 break;
             }
             case OpType::CONDITIONAL_ROTATION: {
@@ -1957,8 +2061,8 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                     const SymbolId symbol{static_cast<uint32_t>(plan.symbols.size())};
                     plan.symbols.push_back(SymbolKind::Presampled);
                     plan_site.outcomes.push_back(PresampledNoiseOutcome{symbol, channel.prob});
-                    dense.load(hir.noise_channel_masks.at(channel.mask));
-                    apply_frame_pauli(dense.x(), dense.z(), AffineBool::symbol(symbol));
+                    apply_frame_pauli(hir.noise_channel_masks.at(channel.mask),
+                                      AffineBool::symbol(symbol));
                 }
                 break;
             }
