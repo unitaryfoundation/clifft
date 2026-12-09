@@ -143,7 +143,8 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(&frame.sampling_plan(true) == &frame.original());
 
     // The frame plan starts from the source circuit, whatever passes ran on
-    // the given HIR, and reuses an unoptimized HIR without re-tracing.
+    // the given HIR, unless original_hir_unoptimized tells compile() to reuse
+    // original_hir without re-tracing.
     HirModule optimized = hir;
     default_hir_pass_manager().run(optimized);
     const std::string after_passes =
@@ -152,9 +153,9 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(after_passes != frame.original().inspect());
     REQUIRE(Program::compile(source, optimized, false, {}, true).original().inspect() ==
             frame.original().inspect());
-    REQUIRE(Program::compile(source, hir, false, {}, true, /*original_hir_unoptimized=*/true)
+    REQUIRE(Program::compile(source, optimized, false, {}, true, /*original_hir_unoptimized=*/true)
                 .original()
-                .inspect() == frame.original().inspect());
+                .inspect() == after_passes);
 
     // A circuit without a sign that varies keeps its ordinary plan.
     const Circuit fixed = parse("H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n");

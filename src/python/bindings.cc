@@ -354,8 +354,7 @@ PreparedCircuit prepare_circuit_for_lowering(
     const clifft::Circuit& circuit, std::span<const uint8_t> postselection_mask,
     bool normalize_syndromes, clifft::HirPassManager* hir_passes,
     std::vector<uint8_t>& expected_detectors, std::vector<uint8_t>& expected_observables,
-    bool allow_reconstruction = false, bool runtime_frame = false,
-    bool use_default_passes = false) {
+    bool allow_reconstruction = false, bool runtime_frame = false) {
     if (normalize_syndromes && (!expected_detectors.empty() || !expected_observables.empty())) {
         throw std::invalid_argument(
             "Cannot provide expected parities when normalize_syndromes=True");
@@ -385,15 +384,9 @@ PreparedCircuit prepare_circuit_for_lowering(
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // compile() builds no ordinary plan for hir_passes to optimize.
     const bool frame_plan_only = runtime_frame && hir.has_conditioned_gate();
-    bool passes_ran = false;
-    if (!frame_plan_only) {
-        if (hir_passes != nullptr) {
-            hir_passes->run(hir);
-            passes_ran = true;
-        } else if (use_default_passes) {
-            clifft::default_hir_pass_manager().run(hir);
-            passes_ran = true;
-        }
+    const bool passes_ran = hir_passes != nullptr && !frame_plan_only;
+    if (passes_ran) {
+        hir_passes->run(hir);
     }
     if (normalize_syndromes && !reference_before_passes) {
         // Re-trace from circuit for a frame reference only if HIR passes
@@ -1929,7 +1922,7 @@ NB_MODULE(_clifft_core, m) {
            std::vector<uint8_t> expected_detectors, std::vector<uint8_t> expected_observables,
            bool normalize_syndromes, clifft::HirPassManager* hir_passes,
            const BoolOrAutoOption& reconstruction_option, const std::string& input_format,
-           const BoolOrAutoOption& runtime_frame_option, bool use_default_passes) {
+           const BoolOrAutoOption& runtime_frame_option) {
             const auto reconstruction =
                 parse_bool_or_auto_option(reconstruction_option, "reconstruction");
             const auto runtime_frame =
@@ -1942,8 +1935,7 @@ NB_MODULE(_clifft_core, m) {
                                                         : clifft::parse_qasm2(stim_text).circuit;
             const auto prepared = prepare_circuit_for_lowering(
                 circuit, postselection_mask, normalize_syndromes, hir_passes, expected_detectors,
-                expected_observables, reconstruction != false, runtime_frame != false,
-                use_default_passes);
+                expected_observables, reconstruction != false, runtime_frame != false);
             return clifft::Program::compile(circuit, prepared.hir, reconstruction, {},
                                             runtime_frame, prepared.unoptimized);
         },
@@ -1953,7 +1945,7 @@ NB_MODULE(_clifft_core, m) {
         nb::arg("normalize_syndromes") = false, nb::arg("hir_passes") = nb::none(), nb::kw_only(),
         nb::arg("reconstruction") = BoolOrAutoOption(std::string("auto")),
         nb::arg("input_format") = std::string("stim"),
-        nb::arg("runtime_frame") = BoolOrAutoOption(false), nb::arg("use_default_passes") = false,
+        nb::arg("runtime_frame") = BoolOrAutoOption(false),
         "Compile a quantum circuit string to an executable program.\n\n"
         "Compilation plans optimized HIR and prepares it for Clifft's sampler.\n"
         "\n"
@@ -1984,9 +1976,7 @@ NB_MODULE(_clifft_core, m) {
         "    input_format: 'stim' (default) or 'qasm2'.\n"
         "    runtime_frame: False (default), True, or 'auto'. Plans signed T\n"
         "        regions and conditioned gates on a runtime Clifford frame; see\n"
-        "        clifft.compile().\n"
-        "    use_default_passes: Internal flag selecting default_hir_pass_manager()\n"
-        "        lazily when hir_passes is None.\n");
+        "        clifft.compile().\n");
 
     m.def(
         "sample",

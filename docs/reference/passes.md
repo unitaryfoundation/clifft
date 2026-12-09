@@ -48,11 +48,14 @@ defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
 or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
 and reconstructed plans start from the source circuit and manage their own
 optimization, so `compile()` skips `hir_passes` when no ordinary plan is built;
-use the staged `trace()` -> `passes.run(hir)` -> `lower()` pipeline in
-[Optimize the HIR](../guide/compilation.md#optimize-the-hir) when you need exact
-pass control or pass statistics on a runtime-frame plan. `clifft.compile()`
-accepts optimization passes only: a pass that changes what the circuit samples
-raises `ValueError` there and runs on the traced HIR instead.
+to inspect pass statistics directly or run a custom HIR pipeline before
+lowering, use the staged `trace()` -> `passes.run(hir)` -> `lower()` API in
+[Optimize the HIR](../guide/compilation.md#optimize-the-hir) (note that running
+HIR passes before `lower(hir, runtime_frame=True)` moves measurements earlier
+and splits the regions a frame reduces, which can produce a wider frame plan).
+`clifft.compile()` accepts optimization passes only: a pass that changes what
+the circuit samples raises `ValueError` there and runs on the traced HIR
+instead.
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
 public pass pipeline. See [Software Architecture](../theory/architecture.md)

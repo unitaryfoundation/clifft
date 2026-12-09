@@ -555,15 +555,15 @@ def compile(
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.
     """
-    use_default_passes = isinstance(hir_passes, _DefaultPasses)
+    if isinstance(hir_passes, _DefaultPasses):
+        hir_passes = default_hir_pass_manager()
     return _compile_core(
         stim_text,
         postselection_mask if postselection_mask is not None else [],
         expected_detectors if expected_detectors is not None else [],
         expected_observables if expected_observables is not None else [],
         normalize_syndromes,
-        None if use_default_passes else hir_passes,
-        use_default_passes=use_default_passes,
+        hir_passes,
         reconstruction=reconstruction,
         input_format=input_format,
         runtime_frame=runtime_frame,
