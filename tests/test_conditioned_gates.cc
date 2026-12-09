@@ -2117,6 +2117,26 @@ TEST_CASE("Signed conditioned quarter turns skip false controls and share across
             "H 0 1 2\nM 0\nZ_ERROR(0.5) 1\nZ_ERROR(0.5) 2\n"
             "CSQRT_Y rec[-1] 1\nCSQRT_Y rec[-1] 2\nM 1 2",
             9105, 256, 2, 1);
+        // Deterministic check on SharingExecutor directly (not just shared vs
+        // independent, since both take prepare_clifford_run): when control
+        // rec[0] fires, each target measurement is the complement of its sign.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2\nH 3 4\nCZ rec[-2] 3 rec[-1] 4\n"
+                "CSQRT_Y rec[-3] 3 rec[-3] 4\nM 3 4",
+                9112, 256, 2, 1);
+            uint32_t firing = 0;
+            for (uint64_t bits : rows) {
+                if ((bits & 1U) != 0) {
+                    ++firing;
+                    const uint64_t sign0 = (bits >> 1) & 1U;
+                    const uint64_t sign1 = (bits >> 2) & 1U;
+                    REQUIRE(((bits >> 3) & 1U) == (sign0 ^ 1U));
+                    REQUIRE(((bits >> 4) & 1U) == (sign1 ^ 1U));
+                }
+            }
+            REQUIRE(firing > 64);
+        }
         // Repeated signed turns on the same Pauli with independent controls and opposite bases.
         run_and_compare(
             "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\n"
@@ -2130,6 +2150,33 @@ TEST_CASE("Signed conditioned quarter turns skip false controls and share across
             "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\n"
             "CSQRT_Y rec[-2] 2\nZ_ERROR(0.5) 2\nCSQRT_Y_DAG rec[-1] 2\nM 2",
             9111, 256, 2, 1);
+        // Deterministic check for repeated signed turns on the same Pauli:
+        // when neither fires, M 4 == s1; when both fire, S_Y^dag X^s2 S_Y Z^s1 |+>
+        // = Z^(s1 ^ s2) |+>, so H 4; M 4 == s1 ^ s2.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2 3\nH 4\nCZ rec[-2] 4\nCSQRT_Y rec[-4] 4\n"
+                "CX rec[-1] 4\nCSQRT_Y_DAG rec[-3] 4\nH 4\nM 4",
+                9113, 256, 2, 1);
+            uint32_t neither = 0;
+            uint32_t both = 0;
+            for (uint64_t bits : rows) {
+                const uint64_t c1 = bits & 1U;
+                const uint64_t c2 = (bits >> 1) & 1U;
+                const uint64_t s1 = (bits >> 2) & 1U;
+                const uint64_t s2 = (bits >> 3) & 1U;
+                const uint64_t m = (bits >> 4) & 1U;
+                if (c1 == 0 && c2 == 0) {
+                    ++neither;
+                    REQUIRE(m == s1);
+                } else if (c1 == 1 && c2 == 1) {
+                    ++both;
+                    REQUIRE(m == (s1 ^ s2));
+                }
+            }
+            REQUIRE(neither > 32);
+            REQUIRE(both > 32);
+        }
     }
 
     SECTION("non-commuting signed turns combine per-shot frame signs with axis signs") {
@@ -2144,6 +2191,44 @@ TEST_CASE("Signed conditioned quarter turns skip false controls and share across
             "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\nCSQRT_Y rec[-2] 2\n"
             "X_ERROR(0.5) 2\nCSQRT_X rec[-1] 2\nT 2\nEXP_VAL X2 Y2 Z2\nH 2\nM 2";
         run_and_compare(with_t, 9109, 256, 16, 15);
+        // Deterministic check on the mapped path: when both controls fire,
+        // S_X X^s2 S_Y Z^s1 |+> = S_X |1 ^ s1 ^ s2> has MY == s1 ^ s2.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2 3\nH 4\nCZ rec[-2] 4\nCSQRT_Y rec[-4] 4\n"
+                "CX rec[-1] 4\nCSQRT_X rec[-3] 4\nMY 4",
+                9114, 256, 4, 3);
+            uint32_t both = 0;
+            for (uint64_t bits : rows) {
+                const uint64_t c1 = bits & 1U;
+                const uint64_t c2 = (bits >> 1) & 1U;
+                const uint64_t s1 = (bits >> 2) & 1U;
+                const uint64_t s2 = (bits >> 3) & 1U;
+                if (c1 == 1 && c2 == 1) {
+                    ++both;
+                    REQUIRE(((bits >> 4) & 1U) == (s1 ^ s2));
+                }
+            }
+            REQUIRE(both > 32);
+        }
+    }
+
+    SECTION("axis-sign-only faults do not inflate trajectory divergence or shrink batch capacity") {
+        const Circuit circuit = clifft::parse(
+            "MX 0\nH 1 2 3 4 5 6 7 8\nZ_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
+            "CSQRT_Y rec[-1] 1 rec[-1] 2 rec[-1] 3 rec[-1] 4 "
+            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n"
+            "M 1 2 3 4 5 6 7 8\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        const sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.trajectory_divergence().expected_sign_faults == 0.0);
+        REQUIRE(executable.frame_batch_capacity(8192) == 8192);
+        run_and_compare(
+            "MX 0\nH 1 2 3 4 5 6 7 8\nZ_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
+            "CSQRT_Y rec[-1] 1 rec[-1] 2 rec[-1] 3 rec[-1] 4 "
+            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n"
+            "M 1 2 3 4 5 6 7 8\n",
+            9115, 256, 2, 1, /*check_exact=*/false);
     }
 
     SECTION("compacting to syndrome outputs preserves signed conditional Cliffords") {

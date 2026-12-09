@@ -775,12 +775,12 @@ def test_noisy_multi_round_steane_teleportation_emits_one_turn_per_conditioned_g
     )
     circuit = "H 0\n" + _steane_encode(0) + one_round * 3 + f"MY {' '.join(map(str, data))}\n"
     program = clifft.compile(circuit, runtime_frame=True)
-    # 3 rounds * 7 transversal CS_DAG gates -> at most 21 conditional Cliffords
-    # (plus any T-region sign-flip turns; each CS_DAG lowers to one signed turn).
+    # 3 rounds * 7 transversal CS_DAG gates lower to exactly 21 signed turns.
     frame_clifford_lines = [
         line for line in program.inspect().splitlines() if "FRAME_CLIFFORD" in line
     ]
     signed_lines = [line for line in frame_clifford_lines if " sign=" in line]
+    assert len(frame_clifford_lines) == 21
     assert len(signed_lines) == 21
     shots = 20_000
     shared = clifft.sample(program, shots, seed=805, sharing=True)

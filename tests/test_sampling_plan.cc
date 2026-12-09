@@ -512,6 +512,23 @@ TEST_CASE("Sampling plan validates runtime frame actions") {
         REQUIRE(executable.inspect().find("sign=e") != std::string::npos);
     }
 
+    SECTION("lowering folds a constant conditional Clifford sign into the rotation") {
+        SamplingPlan plan = valid_frame_plan();
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign = AffineBool(true);
+        REQUIRE_NOTHROW(plan.validate());
+        const std::string folded = clifft::sampling::ExecutablePlan(plan).inspect();
+        REQUIRE(folded.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
+        REQUIRE(folded.find("FRAME_CLIFFORD X0 half_turns=1.5 condition=e0 sign=") ==
+                std::string::npos);
+
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool(true, {SymbolId{0}});
+        REQUIRE_NOTHROW(plan.validate());
+        const std::string mixed = clifft::sampling::ExecutablePlan(plan).inspect();
+        REQUIRE(mixed.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
+        REQUIRE(mixed.find(" sign=e") != std::string::npos);
+    }
+
     SECTION("frame Pauli has a bit outside the frame") {
         SamplingPlan plan = valid_frame_plan();
         std::get<RotateFramePauli>(plan.actions[1].action).pauli.z = {0b111};
