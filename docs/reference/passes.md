@@ -26,8 +26,9 @@ program = clifft.compile("H 0\nT 0\nM 0", hir_passes=pm)
 
 Each override replaces the corresponding pass in its original position,
 regardless of the order of `overrides`. The manager retains the supplied
-instances, so pass statistics such as `phase.output_t_count` remain accessible.
-Duplicate pass types and passes outside the default pipeline raise `ValueError`.
+instances, so pass statistics such as `phase.output_t_count` remain accessible
+when `compile()` builds an ordinary plan. Duplicate pass types and passes
+outside the default pipeline raise `ValueError`.
 
 For other pass choices or ordering, build a custom pipeline:
 
@@ -43,8 +44,18 @@ pm.add(clifft.ActiveWidthSchedulePass())
 ```
 
 Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
-defaults. Omit any pass you want to disable, or use `hir_passes=None` to skip
-all HIR optimization.
+defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
+or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
+and reconstructed plans start from the source circuit and manage their own
+optimization, so `compile()` skips `hir_passes` when no ordinary plan is built;
+to inspect pass statistics directly or run a custom HIR pipeline before
+lowering, use the staged `trace()` -> `passes.run(hir)` -> `lower()` API in
+[Optimize the HIR](../guide/compilation.md#optimize-the-hir) (note that running
+HIR passes before `lower(hir, runtime_frame=True)` moves measurements earlier
+and splits the regions a frame reduces, which can produce a wider frame plan).
+`clifft.compile()` accepts optimization passes only: a pass that changes what
+the circuit samples raises `ValueError` there and runs on the traced HIR
+instead.
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
 public pass pipeline. See [Software Architecture](../theory/architecture.md)

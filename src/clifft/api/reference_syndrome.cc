@@ -52,24 +52,27 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
         return {};
     }
 
-    // Make a clean copy and strip all noise
+    // Make a clean copy and strip all noise.
     HirModule clean_hir = source_hir;
     clean_hir.postselection.clear();
     RemoveNoisePass strip;
     strip.run(clean_hir);
-    const bool has_non_clifford = std::ranges::any_of(clean_hir.ops, [](const HeisenbergOp& op) {
-        return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
-               op.op_type() == OpType::CONDITIONAL_ROTATION;
-    });
-    if (has_non_clifford) {
-        default_hir_pass_manager(/*include_schedule=*/false).run(clean_hir);
-    }
 
     // Compile without postselection or expected parities. Only a frame plan
-    // applies a conditioned gate other than a Pauli.
+    // applies a conditioned gate other than a Pauli, so sequential planning
+    // and its HIR passes run only when a sequential plan is viable.
     std::optional<sampling::ExecutablePlan> clean_program;
     std::string overflow_reason;
-    if (!runtime_frame || !clean_hir.has_conditioned_gate()) {
+    const bool try_sequential = !runtime_frame || !clean_hir.has_conditioned_gate();
+    if (try_sequential) {
+        const bool has_non_clifford =
+            std::ranges::any_of(clean_hir.ops, [](const HeisenbergOp& op) {
+                return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
+                       op.op_type() == OpType::CONDITIONAL_ROTATION;
+            });
+        if (has_non_clifford) {
+            default_hir_pass_manager(/*include_schedule=*/false).run(clean_hir);
+        }
         try {
             clean_program.emplace(sampling::plan_sampling(clean_hir));
         } catch (const std::overflow_error& overflow) {
@@ -81,13 +84,26 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
         // Measurement outcomes still sign the T regions of a noiseless
         // circuit, and the frame planner reduces them where the sequential
         // plan cannot. It reads the circuit without the optimizations above,
-        // and from before the caller's passes where the source is given.
-        HirModule frame_hir = frame_source != nullptr ? trace(*frame_source) : source_hir;
-        frame_hir.postselection.clear();
-        strip.run(frame_hir);
+        // and from before the caller's passes where frame_source is given.
+        std::optional<HirModule> fresh_frame_hir;
+        const HirModule* frame_hir = nullptr;
+        if (frame_source != nullptr) {
+            fresh_frame_hir.emplace(trace(*frame_source));
+            fresh_frame_hir->postselection.clear();
+            strip.run(*fresh_frame_hir);
+            frame_hir = &*fresh_frame_hir;
+        } else if (!try_sequential) {
+            // clean_hir already holds the unoptimized noiseless copy of source_hir.
+            frame_hir = &clean_hir;
+        } else {
+            fresh_frame_hir.emplace(source_hir);
+            fresh_frame_hir->postselection.clear();
+            strip.run(*fresh_frame_hir);
+            frame_hir = &*fresh_frame_hir;
+        }
         try {
             sampling::ExecutablePlan frame(
-                sampling::plan_sampling(frame_hir, {.runtime_frame = true}));
+                sampling::plan_sampling(*frame_hir, {.runtime_frame = true}));
             // At an equal bound the frame plan still starts narrower, and
             // its one state grows only as far as the shot goes.
             if (!clean_program || frame.peak_active_width() < clean_program->peak_active_width() ||

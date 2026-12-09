@@ -344,9 +344,10 @@ def define_env(env: Any) -> None:
             "detail": (
                 "Removes all stochastic noise and readout noise ops, and clears "
                 "the noise_sites, readout_noise side-tables and source_map. "
-                "Not included in the default pipeline. Used internally by "
-                "compute_reference_syndrome() to produce a noiseless circuit copy "
-                "for reference-shot extraction."
+                "Not included in the default pipeline, and not accepted by "
+                "compile(): run it on the traced HIR and lower the result. Used "
+                "internally by compute_reference_syndrome() to produce a noiseless "
+                "circuit copy for reference-shot extraction."
             ),
         },
         {
@@ -361,7 +362,8 @@ def define_env(env: Any) -> None:
                 "Removes every op except T gates and phase rotations and clears "
                 "the matching metadata. Not included in the default pipeline and not "
                 "semantics-preserving; use only when intentionally querying a "
-                "unitary-only circuit skeleton."
+                "unitary-only circuit skeleton. Not accepted by compile(): run it "
+                "on the traced HIR and lower the result."
             ),
         },
     ]

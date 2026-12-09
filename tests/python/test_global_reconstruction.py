@@ -445,17 +445,6 @@ def test_general_angle_and_three_qubit_noise_select_with_default_passes():
         )
 
 
-@pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
-def test_intentional_hir_transformations_are_not_undone(pass_type):
-    passes = clifft.HirPassManager()
-    passes.add(pass_type())
-    original = clifft.compile(NOISY, hir_passes=passes)
-    fallback = clifft.compile(NOISY, hir_passes=passes, reconstruction=True)
-    assert not fallback.sampling_plan(keep_records=True).reconstruction_selected
-    assert "HIR passes" in fallback.sampling_plan(keep_records=True).fallback_reason
-    assert_same_result(clifft.sample(original, 65, seed=9), clifft.sample(fallback, 65, seed=9))
-
-
 def test_reconstruction_does_not_suppress_invalid_source_errors():
     for source in ("M 0\nDETECTOR rec[-2]", "X_ERROR(1.1) 0", "UNKNOWN 0"):
         with pytest.raises(clifft.ParseError):
