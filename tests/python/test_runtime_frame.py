@@ -281,16 +281,20 @@ def test_calibration_drops_noise_groups_that_keep_frame_shots_apart() -> None:
             max_worker_state_bytes=64 * 4096,
         )
     # Calibration times the grouped batch where every lane can hold a state,
-    # so the trial is slow and loses instead of failing.
+    # so the trial is slow and loses instead of failing. The budget grows until
+    # the capacities timed first leave the grouped trial a probe. One grouped
+    # probe can outlast the budget, so the trials after it may go untimed.
     for budget in (0.2, 0.8, 3.2):
         tuned = clifft.sample(
             frame, shots, seed=4, sharing=True, execution="tune", tuning_budget_seconds=budget
         )
-        if tuned.batch_tuning.stop_reason == "completed":
+        report = tuned.batch_tuning
+        grouped = [trial for trial in report.trials if trial.group_by_noise]
+        if report.sufficient_measurements and any(trial.shots_per_second for trial in grouped):
             break
-    report = tuned.batch_tuning
-    assert report.stop_reason == "completed"
-    assert sum(trial.group_by_noise for trial in report.trials) == 1
+    assert report.sufficient_measurements
+    (trial,) = grouped
+    assert 0 < trial.shots_per_second < max(other.shots_per_second for other in report.trials)
     assert not tuned.execution.group_by_noise
     again = clifft.sample(frame, shots, seed=4, execution=tuned.execution)
     np.testing.assert_array_equal(tuned.measurements, again.measurements)
