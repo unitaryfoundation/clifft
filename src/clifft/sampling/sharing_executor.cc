@@ -542,9 +542,20 @@ void SharingExecutor::run_batch(const SeedRoot& root, uint32_t first_shot, uint3
     initialize_groups(root, first_shot, shots);
     std::fill_n(shot_signs_.begin(), size_t{shots} * sign_stride_, uint64_t{0});
     const auto run = [&]<ExecutorBackend Backend>() {
-        while (const uint32_t required = dispatch_until_storage_boundary<Backend>()) {
+        for (;;) {
+            const auto [required, width] = dispatch_until_storage_boundary<Backend>();
+            if (required == 0) {
+                break;
+            }
             ++storage_boundaries_;
-            grow_state_pool(required);
+            if (width > plan_->peak_active_width()) {
+                throw std::overflow_error("frame promotion exceeds the planned peak active width");
+            }
+            if (width > state_width_) {
+                lay_out_states(width, true);
+            } else {
+                grow_state_pool(required);
+            }
         }
 #ifndef NDEBUG
         // Every listed group holds one reference to its tableau, and nothing
@@ -706,7 +717,7 @@ void SharingExecutor::initialize_groups(const SeedRoot& root, uint32_t first_sho
 }
 
 template <ExecutorBackend Backend>
-uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
+std::pair<uint32_t, uint32_t> SharingExecutor::dispatch_until_storage_boundary() noexcept {
     while (action_index_ < plan_->actions_.size() && live_count_ != 0) {
         const auto plan_index = checks_->action_order()[action_index_];
         const auto& action = plan_->actions_[plan_index];
@@ -729,7 +740,7 @@ uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
             run != 0) {
             const uint32_t groups = group_count_ + prepare_clifford_run(run);
             if (groups > states_.size()) {
-                return groups;
+                return {groups, state_width_};
             }
             execute_clifford_run(run);
             action_index_ += run;
@@ -738,12 +749,11 @@ uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
         const uint32_t required = static_cast<uint32_t>(
             std::min<uint64_t>(live_count_, uint64_t{group_count_} * split_factors_[plan_index]));
         if (required > states_.size()) {
-            return required;
+            return {required, state_width_};
         }
         if (const auto* rotation = std::get_if<ExecutablePlan::ExecuteFrameRotation>(&action);
             rotation != nullptr && frame_rotation_needs_width(*rotation)) {
-            // The storage is already reserved, so this allocates nothing.
-            lay_out_states(state_width_ + 1, true);
+            return {required, state_width_ + 1};
         }
         std::visit(
             [&](const auto& typed) noexcept {
@@ -758,7 +768,7 @@ uint32_t SharingExecutor::dispatch_until_storage_boundary() noexcept {
             action);
         ++action_index_;
     }
-    return 0;
+    return {0, 0};
 }
 
 void SharingExecutor::copy_state(uint32_t to, uint32_t from) noexcept {

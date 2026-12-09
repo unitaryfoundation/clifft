@@ -2,6 +2,7 @@
 
 #include "clifft/optimizer/phase_region.h"
 #include "clifft/optimizer/stabilizer_basis.h"
+#include "clifft/sampling/frame_width_bound.h"
 #include "clifft/sampling/planner_frame.h"
 #include "clifft/util/hir_introspection.h"
 #include "clifft/util/numeric.h"
@@ -846,21 +847,9 @@ class FrameRegions {
             return;
         }
         disturb(resolved.body);
-        live_ = true;
-        // Each shot decides whether this rotation promotes a coordinate, so
-        // the bound is loose. The executor allocates for the width at frame
-        // entry and grows when a shot needs more, which is also where the
-        // dense-state limit applies.
-        const uint32_t after =
-            std::min({active_width_ + 1, frame_width_, kDenseActiveWidthLimit - 1});
-        append_action(
-            plan_,
-            PlannedAction{active_width_, after,
-                          RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
-                                           std::move(condition)}},
-            lines);
-        active_width_ = after;
-        plan_.peak_active_width = std::max(plan_.peak_active_width, active_width_);
+        append_frame_action(RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
+                                             std::move(condition)},
+                            lines);
     }
 
     // Resolves a conditioned gate's Pauli after releasing any frame
@@ -932,11 +921,7 @@ class FrameRegions {
             if (on.terms().empty()) {
                 return;
             }
-            append_action(plan_,
-                          PlannedAction{active_width_, active_width_,
-                                        ApplyConditionalClifford{pauli, rotation, std::move(on)}},
-                          lines);
-            live_ = true;
+            append_frame_action(ApplyConditionalClifford{pauli, rotation, std::move(on)}, lines);
         };
         const AffineBool sign_symbols =
             AffineBool::from_canonical_terms(false, resolved.sign.terms());
@@ -1002,10 +987,7 @@ class FrameRegions {
         learn(inside, AffineBool::symbol(branch));
         define_symbol(plan_, branch, SymbolKind::Branch);
         AffineBool outcome = resolved.sign ^ AffineBool::symbol(branch);
-        append_action(plan_,
-                      PlannedAction{active_width_, active_width_,
-                                    MeasureFramePauli{std::move(pauli), branch, outcome, record}},
-                      lines);
+        append_frame_action(MeasureFramePauli{std::move(pauli), branch, outcome, record}, lines);
         return outcome;
     }
 
@@ -1033,11 +1015,8 @@ class FrameRegions {
                 lines);
             return;
         }
-        append_action(plan_,
-                      PlannedAction{active_width_, active_width_,
-                                    WriteFrameExpectationValue{std::move(pauli),
-                                                               std::move(resolved.sign), slot}},
-                      lines);
+        append_frame_action(
+            WriteFrameExpectationValue{std::move(pauli), std::move(resolved.sign), slot}, lines);
     }
 
     // Records the derived symbols and the final frame width, and gives every
@@ -1065,6 +1044,15 @@ class FrameRegions {
     }
 
   private:
+    template <FrameAction T>
+    void append_frame_action(T action, std::span<const uint32_t> lines) {
+        const uint32_t after = width_bound_.after(action, active_width_, frame_width_, !live_);
+        append_action(plan_, PlannedAction{active_width_, after, std::move(action)}, lines);
+        active_width_ = after;
+        plan_.peak_active_width = std::max(plan_.peak_active_width, after);
+        live_ = true;
+    }
+
     using KnownStabilizerBasis = optimizer_detail::StabilizerBasis<AffineBool>;
 
     struct PendingRotation {
@@ -1356,14 +1344,7 @@ class FrameRegions {
             } else {
                 FramePauli pauli = frame_projection(body);
                 coordinates_.release_active(body, width, *pivot);
-                // The released coordinate is dormant in every shot.
-                const uint32_t active_after = std::min(active_width_, width - 1);
-                append_action(
-                    plan_,
-                    PlannedAction{active_width_, active_after,
-                                  ReleaseFrameCoordinate{std::move(pauli), *pivot, width}},
-                    lines);
-                active_width_ = active_after;
+                append_frame_action(ReleaseFrameCoordinate{std::move(pauli), *pivot, width}, lines);
             }
             coordinates_changed_ = true;
             max_frame_width_ = std::max(max_frame_width_, width);
@@ -1631,15 +1612,12 @@ class FrameRegions {
                 const auto duplicates = std::ranges::unique(lines);
                 lines.erase(duplicates.begin(), duplicates.end());
             }
-            append_action(plan_,
-                          PlannedAction{active_width_, active_width_,
-                                        ApplyConditionalClifford{std::move(turn.pauli),
-                                                                 turn.quarter_turns == 1
-                                                                     ? CliffordRotation::SQRT
-                                                                     : CliffordRotation::SQRT_DAG,
-                                                                 std::move(turn.condition)}},
-                          lines);
-            live_ = true;
+            append_frame_action(
+                ApplyConditionalClifford{
+                    std::move(turn.pauli),
+                    turn.quarter_turns == 1 ? CliffordRotation::SQRT : CliffordRotation::SQRT_DAG,
+                    std::move(turn.condition)},
+                lines);
         }
         if (!live_) {
             frame_width_ = 0;
@@ -1671,6 +1649,7 @@ class FrameRegions {
     // physical Paulis with symbolic eigenvalue bits.
     KnownStabilizerBasis known_;
 
+    FrameWidthBound width_bound_;
     uint32_t frame_width_ = 0;
     // Widest frame the plan has used, across retirements.
     uint32_t max_frame_width_ = 0;

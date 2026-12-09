@@ -96,6 +96,9 @@ class ExecutablePlan {
         // does not determine. Later active measurements split no coefficient
         // work.
         uint32_t mid_circuit_active_measurements = 0;
+        // Sign-controlling frame measurements preceding a rotation in the
+        // same live frame, maximized over its rotations.
+        uint32_t frame_branches_before_rotation = 0;
     };
 
     [[nodiscard]] uint32_t num_qubits() const { return num_qubits_; }
@@ -110,10 +113,8 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t initial_capacity_width() const {
         return uses_runtime_frame() ? frame_entry_peak_width_ : peak_active_width_;
     }
-    // True when most shots of a frame plan are expected to end on a tableau
-    // of their own, so that a large shared batch holds about as many tableaus
-    // as lanes.
-    [[nodiscard]] bool frame_trajectories_diverge() const noexcept;
+    // Caps shared batch size for the working set of divergent frame trajectories.
+    [[nodiscard]] uint32_t frame_batch_capacity(uint32_t capacity) const noexcept;
     [[nodiscard]] uint32_t num_visible_records() const { return num_visible_records_; }
     [[nodiscard]] uint32_t num_hidden_records() const { return num_hidden_records_; }
     [[nodiscard]] uint32_t num_detectors() const { return num_detectors_; }

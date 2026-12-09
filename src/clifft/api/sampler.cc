@@ -310,14 +310,11 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             execution.group_by_noise = options.group_by_noise.value_or(false);
         }
         execution.noise_preparation = shared_noise_mode;
-        // Where most shots of a frame plan end on their own tableau, a small
-        // batch keeps the tableaus it walks in the cache. Postselection discards
-        // shots as they diverge, so those plans keep full batches.
-        constexpr uint32_t kDivergentFrameLanes = 256;
-        const bool small_batches = !compiled.has_postselection() &&
-                                   shared_preparation->plan().frame_trajectories_diverge();
-        policy = resolve_shared_execution_policy(
-            small_batches ? std::min(safe, kDivergentFrameLanes) : safe, shots, workers);
+        // Postselection discards lanes as they diverge, so it keeps full batches.
+        const uint32_t capacity = compiled.has_postselection()
+                                      ? safe
+                                      : shared_preparation->plan().frame_batch_capacity(safe);
+        policy = resolve_shared_execution_policy(capacity, shots, workers);
         if (options.batch_size) {
             if (shots == 0) {
                 policy.lane_capacity = *options.batch_size;
@@ -634,9 +631,7 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
     if (state_capacity < kMinSharedStates) {
         return false;
     }
-    // Shots of a frame plan share tableau work, and with every shot on its own
-    // tableau a shared batch still matches the scalar executor, the only
-    // other one that runs a frame.
+    // Shots of a frame plan can share both tableau and coefficient work.
     if (compiled.has_postselection() || compiled.uses_runtime_frame()) {
         return shots >= kDefaultMinAutoBatchShots;
     }

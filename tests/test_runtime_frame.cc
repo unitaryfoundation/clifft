@@ -2500,6 +2500,77 @@ TEST_CASE("Shared frame execution follows random rounds that release coordinates
     REQUIRE(merges > 0);
 }
 
+TEST_CASE("Frame validation rejects a width that misses a second coefficient direction",
+          "[runtime_frame][sampling]") {
+    FrameProgram program;
+    program.num_qubits = 2;
+    SamplingPlan plan;
+    SECTION("an X product release transfers the pivot direction") {
+        program.steps = {rotate(1, 0, 0.25), measure(3, 0), rotate(2, 0, 0.25)};
+        plan = build_frame_plan(program);
+        plan.actions.insert(plan.actions.begin() + 2,
+                            {1, 1, sampling::ReleaseFrameCoordinate{FramePauli{{3}, {0}}, 0, 2}});
+    }
+    SECTION("a noncommuting quarter turn changes the next rotation axis") {
+        program.steps = {rotate(1, 0, 0.25), rotate(2, 1, 0.5), rotate(1, 0, 0.25)};
+        plan = build_frame_plan(program);
+    }
+    const sampling::ExecutablePlan executable(plan);
+    sampling::Executor scalar(executable, 342);
+    scalar.run_frame_shot();
+    REQUIRE(scalar.state().max_active_width() == 2);
+    plan.actions.back().active_after = 1;
+    plan.peak_active_width = 1;
+    REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+}
+
+TEST_CASE("The planned frame width bounds random shots through X product releases",
+          "[runtime_frame][sampling]") {
+    Xoshiro256PlusPlus rng(0x790);
+    uint32_t tighter = 0;
+    uint32_t product_releases = 0;
+    for (uint32_t trial = 0; trial < 80; ++trial) {
+        constexpr uint32_t data = 6;
+        std::string source = "H 0 1 2 3 4 5 6\nM 6\n";
+        for (uint32_t q = 0; q < data; ++q) {
+            source += "CS rec[-1] " + std::to_string(q) + "\n";
+        }
+        // All six coordinates enter the frame, but these rotations reuse a
+        // random subset of their X directions. Counting one promotion per
+        // rotation reaches six in the first round.
+        const uint32_t used = 2 + rng() % (data - 1);
+        for (uint32_t round = 0; round < 3; ++round) {
+            for (uint32_t i = 0; i < data; ++i) {
+                const uint32_t a = rng() % used;
+                const uint32_t b = (a + 1 + rng() % (used - 1)) % used;
+                const std::string parity =
+                    "CX " + std::to_string(a) + " " + std::to_string(b) + "\n";
+                source += parity + "CT rec[-1] " + std::to_string(b) + "\n" + parity;
+            }
+            const uint32_t a = rng() % data;
+            const uint32_t b = (a + 1 + rng() % (data - 1)) % data;
+            source += "MPP Z" + std::to_string(a) + "*Z" + std::to_string(b) + "\n";
+        }
+        CAPTURE(trial, source);
+        const SamplingPlan plan =
+            sampling::plan_sampling(clifft::trace(clifft::parse(source)), {.runtime_frame = true});
+        REQUIRE(plan.frame_width == data);
+        tighter += plan.peak_active_width < data;
+        for (const auto& planned : plan.actions) {
+            const auto* release = std::get_if<sampling::ReleaseFrameCoordinate>(&planned.action);
+            product_releases += release && clifft::MaskView{release->pauli.x}.popcount() > 1;
+        }
+        const sampling::ExecutablePlan executable(plan);
+        sampling::Executor scalar(executable, rng());
+        for (uint32_t shot = 0; shot < 64; ++shot) {
+            scalar.run_frame_shot();
+            REQUIRE(scalar.state().max_active_width() <= plan.peak_active_width);
+        }
+    }
+    REQUIRE(tighter > 0);
+    REQUIRE(product_releases > 0);
+}
+
 TEST_CASE("Shared frame states are allocated for the width bound of the plan",
           "[runtime_frame][sampling]") {
     // One fault decides whether ten qubits each add an active coordinate, so a
@@ -2606,7 +2677,7 @@ TEST_CASE("Shared frame states are allocated for the width bound of the plan",
             sampling::SharingExecutor growing = with_states(1);
             growing.run_batch(root, batch * kLanes, kLanes);
             reserved.run_batch(root, batch * kLanes, kLanes);
-            REQUIRE(reserved.storage_boundaries() == 0);
+            REQUIRE(reserved.storage_boundaries() == reserved.state_layout_width());
             REQUIRE(shared_record_patterns(growing, late_plan.num_visible_records) ==
                     shared_record_patterns(reserved, late_plan.num_visible_records));
             grown_wide += growing.state_layout_width() == kWide && growing.state_capacity() > 2;

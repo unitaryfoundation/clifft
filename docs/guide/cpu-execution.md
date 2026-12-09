@@ -241,9 +241,12 @@ at any width:
   scalar (`sharing=False`). The condition of each conditional Clifford or
   conditioned frame rotation counts as a rotation sign here. When a plan
   without postselection expects more than three sign faults per shot, or more
-  than 12 measurements that decide signs by a fair coin, automatic batches hold
-  256 shots so the frames walked by a batch fit in cache; postselected plans
-  discard shots as they diverge and keep full batches.
+  than 12 potentially branching measurements, automatic batches hold at most
+  256 shots. When more than 12 sign-controlling measurements precede another
+  rotation within one live frame, Clifft also targets 4 MiB of coefficient
+  storage across the batch. Smaller batches help when each shot carries its
+  own wide state through later rotations. Postselected plans discard shots as
+  they diverge and keep full batches.
 
 The third case cannot tell whether a measurement of the active state is random.
 Circuits with many of them before the last rotation therefore run ordinary

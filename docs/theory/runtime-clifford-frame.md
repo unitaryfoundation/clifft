@@ -209,9 +209,15 @@ reused ancilla carries no sign from its reset.
   plans whichever `HirModule` it is given. Transition instruments are not
   supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
-  varies by shot, so `peak_active_width` reports a cross-shot upper bound (with
-  the scalar executor growing its coefficient buffer lazily only if a shot
-  promotes that far).
+  varies by shot. During a prefix of X products, the planner tracks the
+  coordinates supporting the entry coefficients and subsequent rotations.
+  Conditional X quarter turns commute with these directions. Measuring an X
+  product fixes its value, so releasing its pivot substitutes the other
+  factors of the product for that coordinate. The number of coordinates still
+  supporting the directions bounds their rank. After a non-X frame
+  operation, each rotation can add at most one active coordinate. Shared
+  sampling budgets for `peak_active_width` across all shots, while the scalar
+  executor grows its coefficient buffer as a shot needs it.
 - **Tableau overhead vs. dense-state savings:** Updating a $2r$-row tableau
   costs $O(r^2)$ bit operations per frame action. On narrow circuits, that
   overhead exceeds the cost of updating a small dense vector; on wide noisy $T$

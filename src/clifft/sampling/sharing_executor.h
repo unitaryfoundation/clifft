@@ -10,6 +10,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace clifft::sampling {
@@ -105,9 +106,8 @@ class SharingKey {
 // Shares coefficient states across shots with identical prepared evolution.
 // Dormant measurements and sparse symmetric readout use packed draws;
 // active measurements and all other readout retain per-shot RNG streams. A pool
-// growth boundary suspends dispatch before an action can require more states.
-// The states of a frame plan widen without one, inside storage reserved for
-// the plan's peak width.
+// storage boundary suspends dispatch before an action needs more states or
+// a wider layout inside storage reserved for the plan's peak width.
 class SharingExecutor : public BatchClassicalState {
   public:
     SharingExecutor(const ExecutablePlan& plan, const PreparedBatchNoise& noise,
@@ -192,9 +192,9 @@ class SharingExecutor : public BatchClassicalState {
     // chunk, so narrow states share pages. With keep_coefficients the live
     // coefficients move with their states, which requires a wider layout.
     void lay_out_states(uint32_t width, bool keep_coefficients) noexcept;
-    // Returns zero on completion, otherwise the state capacity required to resume.
+    // Returns the group count and width required to resume, or zero groups on completion.
     template <ExecutorBackend Backend>
-    [[nodiscard]] uint32_t dispatch_until_storage_boundary() noexcept;
+    [[nodiscard]] std::pair<uint32_t, uint32_t> dispatch_until_storage_boundary() noexcept;
     void copy_state(uint32_t to, uint32_t from) noexcept;
     [[nodiscard]] std::span<const uint32_t> lanes(uint32_t group) const noexcept {
         return {order_.data() + begin_[group], end_[group] - begin_[group]};
