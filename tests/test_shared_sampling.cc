@@ -554,12 +554,12 @@ TEST_CASE("Safe shared capacity gives every lane a state within one worker budge
     const ExecutablePlan plan = parallel_t_plan(width);
     const PreparedBatchNoise noise(plan, BatchNoiseMode::SiteSparse);
     const uint32_t capacity =
-        max_shared_batch_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
+        max_safe_shared_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
     REQUIRE(capacity == expected);
     const uint64_t state_bytes = State::storage_bytes(width);
     REQUIRE(capacity * state_bytes <= kDefaultSharedWorkerStateBudget);
-    REQUIRE(max_shared_batch_capacity(plan, noise, nullptr, 3 * state_bytes) == 3);
-    REQUIRE(max_shared_batch_capacity(plan, noise, nullptr, state_bytes - 1) == 0);
+    REQUIRE(max_safe_shared_capacity(plan, noise, nullptr, 3 * state_bytes) == 3);
+    REQUIRE(max_safe_shared_capacity(plan, noise, nullptr, state_bytes - 1) == 0);
 }
 
 TEST_CASE("Safe shared capacity halves until classical buffers fit their bound") {
@@ -571,7 +571,7 @@ TEST_CASE("Safe shared capacity halves until classical buffers fit their bound")
     const ExecutablePlan plan(plan_sampling(trace(parse(text))));
     const PreparedBatchNoise noise(plan, BatchNoiseMode::SiteSparse);
     const uint32_t capacity =
-        max_shared_batch_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
+        max_safe_shared_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
     REQUIRE(capacity == kMaxAutoSharedBatchShots / 2);
     REQUIRE(SharingExecutor::classical_storage_bytes(plan, noise, nullptr, capacity) <=
             kMaxAutoSharedWorkerClassicalBytes);
@@ -603,7 +603,7 @@ TEST_CASE("Safe shared capacity sizes a width-zero worker as a packed executor")
         SharingExecutor::classical_storage_bytes(plan, noise, nullptr, kMaxAutoSharedBatchShots) +
             counter_bytes >
         kMaxAutoSharedWorkerClassicalBytes);
-    REQUIRE(max_shared_batch_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget) ==
+    REQUIRE(max_safe_shared_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget) ==
             kMaxAutoSharedBatchShots);
 }
 
@@ -616,7 +616,7 @@ TEST_CASE("Safe shared capacity includes the worker observable counters") {
         SharingExecutor::classical_storage_bytes(plan, noise, nullptr, kMaxAutoSharedBatchShots) <=
         kMaxAutoSharedWorkerClassicalBytes);
     const uint32_t capacity =
-        max_shared_batch_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
+        max_safe_shared_capacity(plan, noise, nullptr, kDefaultSharedWorkerStateBudget);
     REQUIRE(capacity == kMaxAutoSharedBatchShots / 2);
 }
 

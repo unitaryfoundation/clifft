@@ -661,15 +661,15 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
         REQUIRE(std::abs(rare.trajectory_divergence().expected_sign_faults - 0.08) < 1e-9);
         REQUIRE(shares(rare, 64));
         REQUIRE_FALSE(shares(rare, 63));
-        REQUIRE_FALSE(rare.frame_trajectories_diverge());
+        REQUIRE(rare.frame_batch_capacity(4096) == 4096);
         // Twelve faults of probability a quarter are exactly three expected.
         const ExecutablePlan frequent = pairs_plan(12, "X_ERROR(0.25)", false);
         REQUIRE(frequent.trajectory_divergence().expected_sign_faults == 3.0);
         REQUIRE(shares(frequent, 4096));
-        REQUIRE_FALSE(frequent.frame_trajectories_diverge());
+        REQUIRE(frequent.frame_batch_capacity(4096) == 4096);
         const ExecutablePlan divergent = pairs_plan(13, "X_ERROR(0.25)", false);
         REQUIRE(shares(divergent, 4096));
-        REQUIRE(divergent.frame_trajectories_diverge());
+        REQUIRE(divergent.frame_batch_capacity(4096) == 256);
         // A measurement that decides a sign by a fair coin doubles the frames
         // of a batch. Twelve are within the limit.
         const auto coins_plan = [](uint32_t pairs) {
@@ -684,8 +684,8 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
         };
         REQUIRE(coins_plan(12).uses_runtime_frame());
         REQUIRE(coins_plan(12).trajectory_divergence().expected_sign_faults == 0.0);
-        REQUIRE_FALSE(coins_plan(12).frame_trajectories_diverge());
-        REQUIRE(coins_plan(13).frame_trajectories_diverge());
+        REQUIRE(coins_plan(12).frame_batch_capacity(4096) == 4096);
+        REQUIRE(coins_plan(13).frame_batch_capacity(4096) == 256);
 
         const Program level{pairs_plan(12, "X_ERROR(0.25)", false)};
         const auto full = clifft::sample(level, 4096, 7, true, {.threads = 1});
@@ -783,7 +783,7 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
         REQUIRE(plan.uses_runtime_frame());
         REQUIRE(plan.initial_capacity_width() == 0);
         REQUIRE(plan.peak_active_width() == kPairs);
-        // Automatic sharing budgets for two states at the bound before drawing shots.
+        // Sharing needs two states at the bound, although they start narrower.
         const uint64_t at_start = SharingExecutor::group_storage_bytes(plan, 0);
         const uint64_t at_bound = SharingExecutor::group_storage_bytes(plan, kPairs);
         REQUIRE(2 * at_start < at_bound);
@@ -795,9 +795,7 @@ TEST_CASE("Native automatic selection shares runtime Clifford frame plans") {
                 SamplingExecutor::Scalar);
         SamplingOptions insisting = below;
         insisting.sharing = true;
-        // Forced sharing admits the narrow entry states. This batch outgrows
-        // the budget at a promotion.
-        REQUIRE_THROWS_AS(clifft::sample(narrow, 64, 7, true, insisting), std::runtime_error);
+        REQUIRE_THROWS_AS(clifft::sample(narrow, 64, 7, true, insisting), std::invalid_argument);
 
         constexpr uint32_t kShots = 3000;
         constexpr uint32_t kWideStates = 8;

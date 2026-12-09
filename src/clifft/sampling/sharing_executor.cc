@@ -106,25 +106,16 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             key_hash_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
         }
     }
+    // Storage is reserved for every state at the plan's peak width, so the
+    // pool cannot outgrow the budget. A frame plan's peak is a bound its
+    // shots may not reach: its states are laid out for the width the frame
+    // starts with and move apart inside that storage when a shot needs more.
     state_width_ = plan.initial_capacity_width();
-    max_states_ = static_cast<uint32_t>(
-        std::min<uint64_t>(lane_capacity, initial_group_capacity(plan, max_worker_state_bytes)));
+    max_states_ = static_cast<uint32_t>(std::min<uint64_t>(
+        lane_capacity,
+        max_worker_state_bytes / group_storage_bytes(plan, plan.peak_active_width())));
     if (max_states_ == 0) {
         throw std::invalid_argument("max_worker_state_bytes cannot hold one shared state");
-    }
-    if (max_states_ >
-        max_worker_state_bytes / group_storage_bytes(plan, plan.coefficient_width_bound())) {
-        // Leave room for a tableau per slot. The rest is a single slab where
-        // wider coefficients and additional groups use the same pages.
-        states_.reserve(max_states_);
-        frames_.reserve(max_states_);
-        const uint64_t available = max_worker_state_bytes - sizeof(PageAlignedAllocation) -
-                                   sizeof(uint32_t) -
-                                   max_states_ * (frame_storage_bytes(plan) + sizeof(State));
-        const auto bytes = std::min<uint64_t>(available, std::numeric_limits<size_t>::max());
-        frame_slab_bytes_ = bytes - bytes % PageAlignedAllocation::kBaseAlignment;
-        state_chunks_.emplace_back(frame_slab_bytes_, PageAlignedAllocation::Alignment::BasePage);
-        chunk_states_.push_back(0);
     }
     if (plan.uses_runtime_frame()) {
         sign_stride_ = size_t{2} * plan.frame_words();
@@ -188,9 +179,8 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             }
         }
     }
-    if (frame_slab_bytes_ == 0) {
-        grow_state_pool(std::min(initial_states, max_states_));
-    }
+    initial_states = std::min(initial_states, max_states_);
+    grow_state_pool(initial_states);
     split_factors_.reserve(plan.actions_.size());
     for (const auto& action : plan.actions_) {
         split_factors_.push_back(std::visit(
@@ -265,24 +255,6 @@ uint64_t SharingExecutor::group_storage_bytes(const ExecutablePlan& plan, uint32
     return saturating_add_u64(State::storage_bytes(width), frame_storage_bytes(plan));
 }
 
-uint64_t SharingExecutor::initial_group_capacity(const ExecutablePlan& plan, uint64_t budget) {
-    const uint64_t at_bound = budget / group_storage_bytes(plan, plan.coefficient_width_bound());
-    if (at_bound >= 2 || !plan.uses_runtime_frame() ||
-        plan.initial_capacity_width() == plan.coefficient_width_bound()) {
-        return at_bound;
-    }
-    // The single slab has one allocation and one slot count. Each group
-    // holds a State view in addition to its coefficients and tableau.
-    constexpr uint64_t slab_metadata = sizeof(PageAlignedAllocation) + sizeof(uint32_t);
-    const uint64_t at_entry =
-        budget > slab_metadata
-            ? (budget - slab_metadata) /
-                  saturating_add_u64(group_storage_bytes(plan, plan.initial_capacity_width()),
-                                     sizeof(State))
-            : 0;
-    return std::max(at_bound, at_entry);
-}
-
 uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
                                                   const PreparedBatchNoise& noise,
                                                   const SharingKey* key, uint32_t lane_capacity,
@@ -344,17 +316,18 @@ uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
     return bytes;
 }
 
-uint32_t max_shared_batch_capacity(const ExecutablePlan& plan, const PreparedBatchNoise& noise,
-                                   const SharingKey* key, uint64_t max_worker_state_bytes,
-                                   BatchOutputMode output_mode) {
+uint32_t max_safe_shared_capacity(const ExecutablePlan& plan, const PreparedBatchNoise& noise,
+                                  const SharingKey* key, uint64_t max_worker_state_bytes,
+                                  BatchOutputMode output_mode) {
     // Width-zero plans keep no coefficient states, unless a runtime Clifford
     // frame gives every group a tableau.
     const bool grouped = shares_groups(plan);
-    uint32_t capacity =
-        !grouped ? kMaxAutoSharedBatchShots
-                 : static_cast<uint32_t>(std::min<uint64_t>(
-                       kMaxAutoSharedBatchShots,
-                       SharingExecutor::initial_group_capacity(plan, max_worker_state_bytes)));
+    uint32_t capacity = !grouped
+                            ? kMaxAutoSharedBatchShots
+                            : static_cast<uint32_t>(std::min<uint64_t>(
+                                  kMaxAutoSharedBatchShots,
+                                  max_worker_state_bytes / SharingExecutor::group_storage_bytes(
+                                                               plan, plan.peak_active_width())));
     // The sampler retains one observable counter per output alongside the executor.
     const uint64_t counter_bytes =
         saturating_multiply_u64(plan.num_observables(), sizeof(uint64_t));
@@ -372,10 +345,10 @@ uint32_t max_shared_batch_capacity(const ExecutablePlan& plan, const PreparedBat
     return capacity;
 }
 
-BatchExecutionPolicy resolve_shared_execution_policy(uint32_t capacity_limit, uint32_t shots,
+BatchExecutionPolicy resolve_shared_execution_policy(uint32_t safe_capacity, uint32_t shots,
                                                      uint32_t workers) noexcept {
-    assert(capacity_limit != 0 && workers != 0 && "shared policy needs a capacity and a worker");
-    const uint32_t min_capacity = std::min(capacity_limit, uint32_t{2});
+    assert(safe_capacity != 0 && workers != 0 && "shared policy needs a capacity and a worker");
+    const uint32_t min_capacity = std::min(safe_capacity, uint32_t{2});
     if (shots == 0) {
         return {.lane_capacity = min_capacity, .worker_count = 0};
     }
@@ -383,7 +356,7 @@ BatchExecutionPolicy resolve_shared_execution_policy(uint32_t capacity_limit, ui
     // fewer workers with fuller batches share more states per coefficient update.
     const uint64_t share = (uint64_t{shots} + workers - 1) / workers;
     const uint32_t capacity = static_cast<uint32_t>(
-        std::min<uint64_t>({capacity_limit, std::max(shots, min_capacity),
+        std::min<uint64_t>({safe_capacity, std::max(shots, min_capacity),
                             std::max<uint64_t>(share, kMinAutoSharedLanesPerWorker)}));
     const uint64_t batches = (uint64_t{shots} + capacity - 1) / capacity;
     return {.lane_capacity = capacity,
@@ -391,7 +364,7 @@ BatchExecutionPolicy resolve_shared_execution_policy(uint32_t capacity_limit, ui
 }
 
 std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
-    uint32_t capacity_limit, uint32_t shots, uint32_t workers, uint64_t output_row_bytes,
+    uint32_t safe_capacity, uint32_t shots, uint32_t workers, uint64_t output_row_bytes,
     std::optional<uint32_t> baseline_capacity) {
     std::vector<batch_detail::BatchTuningCandidate> candidates;
     if (shots == 0) {
@@ -400,8 +373,8 @@ std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
     // Cheap probes grow toward this target. A full batch per production worker
     // may need more shots; retained output bytes impose a separate hard limit.
     constexpr uint32_t kTargetProbeShots = 65536;
-    const uint32_t min_capacity = std::min(capacity_limit, uint32_t{2});
-    const uint32_t max_capacity = std::min(capacity_limit, std::max(shots, min_capacity));
+    const uint32_t min_capacity = std::min(safe_capacity, uint32_t{2});
+    const uint32_t max_capacity = std::min(safe_capacity, std::max(shots, min_capacity));
     const uint32_t output_limit =
         output_row_bytes == 0 ? shots
                               : batch_detail::max_batch_probe_shots(shots, output_row_bytes);
@@ -426,7 +399,7 @@ std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
         }
     };
     append(baseline_capacity.value_or(
-        resolve_shared_execution_policy(capacity_limit, shots, workers).lane_capacity));
+        resolve_shared_execution_policy(safe_capacity, shots, workers).lane_capacity));
     if (candidates.empty()) {
         return candidates;
     }
@@ -444,8 +417,6 @@ uint64_t SharingExecutor::state_pool_bytes() const noexcept {
     for (const auto& chunk : state_chunks_) {
         bytes = saturating_add_u64(bytes, chunk.size());
     }
-    bytes = saturating_add_u64(
-        bytes, saturating_multiply_u64(frames_.capacity() - frames_.size(), sizeof(SharedFrame)));
     return saturating_add_u64(bytes,
                               saturating_multiply_u64(frames_.size(), frame_storage_bytes(*plan_)));
 }
@@ -473,9 +444,7 @@ namespace {
 
 void SharingExecutor::grow_state_pool(uint32_t required) {
     assert(required <= lane_capacity_ && "shared states cannot outnumber classical lanes");
-    if (required > max_states_ ||
-        (frame_slab_bytes_ != 0 &&
-         required > frame_slab_bytes_ / State::slot_bytes_unchecked(state_width_))) {
+    if (required > max_states_) {
         throw std::runtime_error(
             "shared state pool exceeds max_worker_state_bytes; increase the budget or reduce "
             "batch_size");
@@ -486,10 +455,10 @@ void SharingExecutor::grow_state_pool(uint32_t required) {
     }
     // This is an explicit suspension boundary. Live coefficients and sampled
     // outcomes remain intact while storage grows, then the same action resumes.
-    // Separate slabs grow geometrically. Slots in the bounded frame slab grow
-    // exactly as required to leave the remaining pages available for widening.
+    // Keep initial_states exact on construction, then grow geometrically so
+    // splitting batches allocate O(log n) contiguous slabs instead of tiny chunks.
     const uint32_t target =
-        old_count == 0 || frame_slab_bytes_ != 0
+        old_count == 0
             ? required
             : static_cast<uint32_t>(std::min<uint64_t>(
                   max_states_,
@@ -500,46 +469,37 @@ void SharingExecutor::grow_state_pool(uint32_t required) {
     // fails to allocate takes the ones before it back, so a failed growth
     // leaves the executor as it was.
     states_.reserve(target);
-    PageAlignedAllocation slab;
-    if (frame_slab_bytes_ == 0) {
-        state_chunks_.reserve(state_chunks_.size() + 1);
-        chunk_states_.reserve(chunk_states_.size() + 1);
-        slab = allocate_state_slab(add, plan_->coefficient_width_bound());
-    }
-    const auto old_frames = static_cast<uint32_t>(frames_.size());
-    if (sign_stride_ != 0 && target > old_frames) {
+    state_chunks_.reserve(state_chunks_.size() + 1);
+    chunk_states_.reserve(chunk_states_.size() + 1);
+    PageAlignedAllocation slab = allocate_state_slab(add, plan_->peak_active_width());
+    if (sign_stride_ != 0) {
         frames_.reserve(target);
         try {
-            while (frames_.size() < target) {
+            for (uint32_t i = 0; i < add; ++i) {
                 frames_.emplace_back(plan_->frame_width_, sign_stride_);
             }
         } catch (...) {
-            while (frames_.size() > old_frames) {
+            while (frames_.size() > old_count) {
                 frames_.pop_back();
             }
             throw;
         }
-        for (uint32_t frame = old_frames; frame < target; ++frame) {
-            free_frames_[free_frame_count_++] = frame;
+    }
+    state_chunks_.push_back(std::move(slab));
+    chunk_states_.push_back(add);
+    for (uint32_t i = 0; i < add; ++i) {
+        const uint32_t slot = old_count + i;
+        if (sign_stride_ != 0) {
+            free_frames_[free_frame_count_++] = slot;
         }
-    }
-    if (frame_slab_bytes_ == 0) {
-        state_chunks_.push_back(std::move(slab));
-        chunk_states_.push_back(add);
-    } else {
-        chunk_states_.front() = target;
-    }
-    for (uint32_t slot = old_count; slot < target; ++slot) {
-        const auto offset = frame_slab_bytes_ == 0 ? slot - old_count : slot;
-        states_.push_back(State::borrowed(slab_slot(state_chunks_.back(), offset, state_width_),
+        states_.push_back(State::borrowed(slab_slot(state_chunks_.back(), i, state_width_),
                                           state_width_, plan_->initial_active_width()));
         free_[free_count_++] = slot;
     }
 }
 
 void SharingExecutor::lay_out_states(uint32_t width, bool keep_coefficients) noexcept {
-    assert(width <= plan_->coefficient_width_bound() &&
-           (!keep_coefficients || width > state_width_) &&
+    assert(width <= plan_->peak_active_width() && (!keep_coefficients || width > state_width_) &&
            "states stay inside their storage, and coefficients move only apart");
     // A wider layout puts every array at or above its old address, so the
     // last state of a chunk moves first.
@@ -576,13 +536,7 @@ void SharingExecutor::run_batch(const SeedRoot& root, uint32_t first_shot, uint3
     }
     // A batch that widened its states leaves them apart. They hold nothing
     // now, so they pack again for the width a batch starts with.
-    if (frame_slab_bytes_ != 0) {
-        // Slot numbers start afresh so earlier batches cannot consume room for
-        // a wide group. The worker keeps the slab and the allocated tableaus.
-        states_.clear();
-        chunk_states_.front() = 0;
-        state_width_ = plan_->initial_capacity_width();
-    } else if (state_width_ != plan_->initial_capacity_width()) {
+    if (state_width_ != plan_->initial_capacity_width()) {
         lay_out_states(plan_->initial_capacity_width(), false);
     }
     initialize_groups(root, first_shot, shots);
@@ -594,10 +548,10 @@ void SharingExecutor::run_batch(const SeedRoot& root, uint32_t first_shot, uint3
                 break;
             }
             ++storage_boundaries_;
+            if (width > plan_->peak_active_width()) {
+                throw std::overflow_error("frame promotion exceeds the planned peak active width");
+            }
             if (width > state_width_) {
-                if (states_.size() > frame_slab_bytes_ / State::slot_bytes(width)) {
-                    throw std::runtime_error("frame promotion exceeds max_worker_state_bytes");
-                }
                 lay_out_states(width, true);
             } else {
                 grow_state_pool(required);
@@ -799,10 +753,7 @@ std::pair<uint32_t, uint32_t> SharingExecutor::dispatch_until_storage_boundary()
         }
         if (const auto* rotation = std::get_if<ExecutablePlan::ExecuteFrameRotation>(&action);
             rotation != nullptr && frame_rotation_needs_width(*rotation)) {
-            if (frame_slab_bytes_ != 0) {
-                return {required, state_width_ + 1};
-            }
-            lay_out_states(state_width_ + 1, true);
+            return {required, state_width_ + 1};
         }
         std::visit(
             [&](const auto& typed) noexcept {
@@ -817,7 +768,7 @@ std::pair<uint32_t, uint32_t> SharingExecutor::dispatch_until_storage_boundary()
             action);
         ++action_index_;
     }
-    return {};
+    return {0, 0};
 }
 
 void SharingExecutor::copy_state(uint32_t to, uint32_t from) noexcept {

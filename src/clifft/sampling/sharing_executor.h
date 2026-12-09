@@ -58,27 +58,29 @@ class SharingKey;
     return plan.peak_active_width() != 0 || plan.uses_runtime_frame();
 }
 
-// Largest batch admitted by the quantum and classical storage limits, up to
-// kMaxAutoSharedBatchShots. Forced sharing may also need space to widen groups.
-[[nodiscard]] uint32_t max_shared_batch_capacity(
+// Largest lane capacity, up to kMaxAutoSharedBatchShots, that one worker can
+// run within max_worker_state_bytes when every lane keeps its own state and
+// within the classical buffer bound. Zero when the budget cannot hold a state.
+// A frame plan is sized for its width bound, which its shots may not reach.
+[[nodiscard]] uint32_t max_safe_shared_capacity(
     const ExecutablePlan& plan, const PreparedBatchNoise& noise, const SharingKey* key,
     uint64_t max_worker_state_bytes,
     BatchOutputMode output_mode = BatchOutputMode::AggregateSurvivors);
 
-// Automatic capacity and worker count for one call. Depends only on the capacity
-// limit and the call, so a seeded call replays independently of earlier
+// Automatic capacity and worker count for one call. Depends only on the safe
+// capacity and the call, so a seeded call replays independently of earlier
 // calls. Short calls shrink the capacity to the call and to each worker's share.
-[[nodiscard]] BatchExecutionPolicy resolve_shared_execution_policy(uint32_t capacity_limit,
+[[nodiscard]] BatchExecutionPolicy resolve_shared_execution_policy(uint32_t safe_capacity,
                                                                    uint32_t shots,
                                                                    uint32_t workers) noexcept;
 
 // Capacities calibration compares for one call: the automatic baseline first,
-// then a fixed ladder up to the capacity limit. Each candidate uses as many of
+// then a fixed ladder up to the safe capacity. Each candidate uses as many of
 // the requested workers as it has batches for.
 // The first candidate is the baseline a tuned call falls back to: the capacity
-// given, or the automatic one for capacity_limit.
+// given, or the automatic one for safe_capacity.
 [[nodiscard]] std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
-    uint32_t capacity_limit, uint32_t shots, uint32_t workers, uint64_t output_row_bytes = 0,
+    uint32_t safe_capacity, uint32_t shots, uint32_t workers, uint64_t output_row_bytes = 0,
     std::optional<uint32_t> baseline_capacity = std::nullopt);
 
 // Immutable noise-sign basis shared by workers. Branches affecting this basis
@@ -104,8 +106,8 @@ class SharingKey {
 // Shares coefficient states across shots with identical prepared evolution.
 // Dormant measurements and sparse symmetric readout use packed draws;
 // active measurements and all other readout retain per-shot RNG streams. A pool
-// growth boundary suspends dispatch before an action can require more states.
-// Frame states spread apart inside their slab when a shot needs more width.
+// storage boundary suspends dispatch before an action needs more states or
+// a wider layout inside storage reserved for the plan's peak width.
 class SharingExecutor : public BatchClassicalState {
   public:
     SharingExecutor(const ExecutablePlan& plan, const PreparedBatchNoise& noise,
@@ -119,18 +121,14 @@ class SharingExecutor : public BatchClassicalState {
     // tableau.
     [[nodiscard]] static uint64_t group_storage_bytes(const ExecutablePlan& plan, uint32_t width);
 
-    // Number of groups admitted at construction. Forced sharing can start at
-    // frame entry width when two groups at the coefficient bound do not fit.
-    [[nodiscard]] static uint64_t initial_group_capacity(const ExecutablePlan& plan,
-                                                         uint64_t budget);
-
     // Classical buffers retained by one worker, excluding its state pool.
     [[nodiscard]] static uint64_t classical_storage_bytes(
         const ExecutablePlan& plan, const PreparedBatchNoise& noise, const SharingKey* key,
         uint32_t lane_capacity, BatchOutputMode output_mode = BatchOutputMode::AggregateSurvivors);
 
-    // Throws std::runtime_error at a storage boundary if splitting or widening
-    // could exceed the worker's quantum state budget.
+    // Throws std::runtime_error at a storage boundary when an action could
+    // split the batch into more groups than max_worker_state_bytes holds
+    // states for.
     void run_batch(const SeedRoot& root, uint32_t first_shot, uint32_t shots);
     [[nodiscard]] uint32_t state_capacity() const noexcept {
         return static_cast<uint32_t>(states_.size());
@@ -189,9 +187,12 @@ class SharingExecutor : public BatchClassicalState {
 
     void initialize_groups(const SeedRoot& root, uint32_t first_shot, uint32_t shots);
     void grow_state_pool(uint32_t required);
-    // Spread the states apart as the frame widens, or pack them again at reset.
+    // Lays every pooled state out for `width` inside its chunk, which is
+    // reserved for the plan's peak width. States pack from the start of a
+    // chunk, so narrow states share pages. With keep_coefficients the live
+    // coefficients move with their states, which requires a wider layout.
     void lay_out_states(uint32_t width, bool keep_coefficients) noexcept;
-    // Returns zero on completion, otherwise the required slots and layout width.
+    // Returns the group count and width required to resume, or zero groups on completion.
     template <ExecutorBackend Backend>
     [[nodiscard]] std::pair<uint32_t, uint32_t> dispatch_until_storage_boundary() noexcept;
     void copy_state(uint32_t to, uint32_t from) noexcept;
@@ -269,8 +270,6 @@ class SharingExecutor : public BatchClassicalState {
     std::vector<uint32_t> key_hash_;
     std::vector<uint32_t> split_factors_;
     uint32_t max_states_ = 0;
-    // Wide frame plans share one bounded coefficient slab among their groups.
-    size_t frame_slab_bytes_ = 0;
     // Width the pooled states are laid out for, and the states in each chunk.
     uint32_t state_width_ = 0;
     std::vector<uint32_t> chunk_states_;

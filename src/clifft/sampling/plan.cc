@@ -1,5 +1,6 @@
 #include "clifft/sampling/plan.h"
 
+#include "clifft/sampling/frame_width_bound.h"
 #include "clifft/util/numeric.h"
 
 #include <algorithm>
@@ -629,6 +630,7 @@ void SamplingPlan::validate() const {
     // each shot's frame decides where they are.
     bool frame_live = false;
     bool frame_used = false;
+    FrameWidthBound width_bound;
     // Leading coordinates the frame has used so far: the active ones when it
     // started and every coordinate a frame Pauli has named. A shot's active
     // coordinates stay inside this set.
@@ -680,6 +682,7 @@ void SamplingPlan::validate() const {
             !std::holds_alternative<WriteExpectationValue>(planned.action)) {
             invalid_plan("final tableau is retained for a nonunitary action stream");
         }
+        const bool entering_frame = !frame_live;
         std::visit(
             [&](const auto& typed) {
                 using T = std::decay_t<decltype(typed)>;
@@ -896,12 +899,7 @@ void SamplingPlan::validate() const {
                     validate_expression(*this, actual_definitions, typed.condition, action_index);
                 } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
                     enter_frame(typed.pauli, planned.active_before, action_index);
-                    // The rotation can promote one coordinate the frame already
-                    // uses. The bound stops below the dense-state limit, which
-                    // the executor enforces on the widths shots reach.
-                    if (planned.active_after < std::min({planned.active_before + 1, frame_extent,
-                                                         kDenseActiveWidthLimit - 1}) ||
-                        planned.active_after > frame_width) {
+                    if (planned.active_after > frame_width) {
                         invalid_plan("frame rotation has an invalid width bound");
                     }
                     if (!is_finite_robust(typed.half_turns)) {
@@ -962,12 +960,18 @@ void SamplingPlan::validate() const {
                         invalid_plan("frame release has an invalid stabilizer, pivot, or width");
                     }
                     // The released coordinate is dormant in every shot.
-                    if (planned.active_after != std::min(planned.active_before, typed.width - 1)) {
+                    if (planned.active_after > std::min(planned.active_before, typed.width - 1)) {
                         invalid_plan("frame release has an invalid width bound");
                     }
                     frame_extent = typed.width - 1;
                 } else {
                     static_assert(kAlwaysFalse<T>, "Unhandled SamplingAction alternative");
+                }
+                if constexpr (FrameAction<T>) {
+                    if (planned.active_after < width_bound.after(typed, planned.active_before,
+                                                                 frame_extent, entering_frame)) {
+                        invalid_plan("frame action understates its active width");
+                    }
                 }
             },
             planned.action);

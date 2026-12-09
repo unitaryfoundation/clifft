@@ -1,6 +1,7 @@
 #include "clifft/sampling/executable_plan.h"
 
 #include "clifft/sampling/executable_plan_builder.h"
+#include "clifft/sampling/state.h"
 #include "clifft/util/numeric.h"
 
 #include <algorithm>
@@ -141,70 +142,22 @@ ExecutablePlan::ExecutablePlan(const SamplingPlan& plan)
       final_tableau_(plan.final_tableau),
       instrument_distributions_(plan.instrument_distributions),
       frame_width_(plan.frame_width) {
-    ExecutablePlanBuilder::build(*this, plan);
-    if (!uses_runtime_frame()) {
-        coefficient_width_bound_ = peak_active_width_;
-        return;
-    }
-
+    // Widths are exact outside a live frame and upper bounds inside one.
     frame_entry_peak_width_ = initial_active_width_;
-    coefficient_width_bound_ = initial_active_width_;
-    uint32_t width = initial_active_width_;
     bool frame_live = false;
-    bool commuting_x = false;
-    // In an X-only frame prefix, the non-Clifford rotations add X directions
-    // to the entry coefficients. Clifford turns commute with every such X.
-    // Measuring an X product fixes it up to a sign, so coefficient directions
-    // are counted modulo the measured products. Track their combined support,
-    // which bounds their rank even when different shots take different turns.
-    std::vector<uint64_t> x_words(frame_words());
-    MutableMaskView support{x_words};
     for (const PlannedAction& planned : plan.actions) {
-        std::visit(
-            [&](const auto& action) {
-                using T = std::decay_t<decltype(action)>;
-                if constexpr (FrameAction<T>) {
-                    if (!frame_live) {
-                        frame_live = true;
-                        commuting_x = true;
-                        std::ranges::fill(x_words, uint64_t{0});
-                        for (uint32_t q = 0; q < width; ++q) {
-                            support.bit_set(q, true);
-                        }
-                    }
-                    if constexpr (!std::is_same_v<T, WriteFrameExpectationValue>) {
-                        commuting_x = commuting_x && MaskView{action.pauli.z}.is_zero();
-                    }
-                    if constexpr (std::is_same_v<T, RotateFramePauli>) {
-                        ++width;
-                        if (commuting_x) {
-                            support.or_with(MaskView{action.pauli.x});
-                            width = std::min(width, static_cast<uint32_t>(support.popcount()));
-                        }
-                    } else if constexpr (std::is_same_v<T, ReleaseFrameCoordinate>) {
-                        if (commuting_x) {
-                            // The released X product is fixed. In a coefficient direction,
-                            // its pivot can be replaced by the product's other factors.
-                            if (support.bit_get(action.pivot)) {
-                                support.or_with(MaskView{action.pauli.x});
-                            }
-                            support.bit_set(action.pivot, false);
-                            support.bit_swap(action.pivot, action.width - 1);
-                            width = std::min(width, static_cast<uint32_t>(support.popcount()));
-                        }
-                    }
-                } else if constexpr (std::is_same_v<T, RetireFrame>) {
-                    frame_live = false;
-                }
-            },
-            planned.action);
-        if (!frame_live) {
-            width = planned.active_after;
-            frame_entry_peak_width_ = std::max(frame_entry_peak_width_, width);
+        if (std::visit([](const auto& typed) { return FrameAction<decltype(typed)>; },
+                       planned.action)) {
+            frame_live = true;
+        } else if (std::holds_alternative<RetireFrame>(planned.action)) {
+            frame_live = false;
         }
-        width = std::min(width, planned.active_after);
-        coefficient_width_bound_ = std::max(coefficient_width_bound_, width);
+        if (!frame_live) {
+            frame_entry_peak_width_ = std::max(frame_entry_peak_width_, planned.active_after);
+        }
     }
+    // Keep construction-only lowering state out of the immutable executable.
+    ExecutablePlanBuilder::build(*this, plan);
 }
 
 ExecutablePlan ExecutablePlan::compact_outputs(SamplingOutputs outputs, bool early_postselection,
@@ -299,6 +252,7 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
                actions_[coefficient_work_end - 1])) {
         --coefficient_work_end;
     }
+    uint32_t frame_branches = 0;
     for (size_t index = 0; index < actions_.size(); ++index) {
         const auto& action = actions_[index];
         if (const auto* dormant = std::get_if<ExecuteDormantMeasurement>(&action)) {
@@ -313,7 +267,15 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
                    index < coefficient_work_end) {
             ++divergence.mid_circuit_active_measurements;
         } else if (const auto* frame = std::get_if<ExecuteFrameMeasurement>(&action)) {
-            divergence.mid_circuit_active_measurements += feeds_sign(frame->branch) ? 1 : 0;
+            if (feeds_sign(frame->branch)) {
+                ++divergence.mid_circuit_active_measurements;
+                ++frame_branches;
+            }
+        } else if (std::holds_alternative<ExecuteFrameRotation>(action)) {
+            divergence.frame_branches_before_rotation =
+                std::max(divergence.frame_branches_before_rotation, frame_branches);
+        } else if (std::holds_alternative<ExecuteFrameRetirement>(action)) {
+            frame_branches = 0;
         } else if (const auto* table = std::get_if<ExecuteControlTable>(&action)) {
             uint32_t splits = 0;
             for (uint32_t j = 0; j < table->num_outputs; ++j) {
@@ -353,20 +315,27 @@ bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noe
            (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
 }
 
-bool ExecutablePlan::frame_trajectories_diverge() const noexcept {
-    // Sharing still matches the scalar executor when every shot has its own
-    // tableau, but each frame action then walks one tableau per lane, and a
-    // large batch of them leaves the cache. On five factory circuits with
-    // their noise scaled, a 256-lane batch is level with a full one at two
-    // expected sign faults and 3 to 22% faster from three.
+uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
     constexpr double kMaxExpectedSignFaults = 3.0;
-    // Each such measurement doubles the tableaus a batch holds.
-    constexpr uint64_t kMaxBranchingMeasurements = 12;
-    const TrajectoryDivergence& divergence = trajectory_divergence_;
-    return uses_runtime_frame() && (divergence.expected_sign_faults > kMaxExpectedSignFaults ||
-                                    uint64_t{divergence.sign_dormant_measurements} +
-                                            divergence.mid_circuit_active_measurements >
-                                        kMaxBranchingMeasurements);
+    constexpr uint32_t kMaxBranchingMeasurements = 12;
+    const auto& divergence = trajectory_divergence_;
+    const uint64_t branches =
+        uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
+    if (!uses_runtime_frame() || (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
+                                  branches <= kMaxBranchingMeasurements)) {
+        return capacity;
+    }
+    // Divergent shots can each carry a tableau. If one frame also accumulates
+    // branching measurements before further rotations, its wide coefficients
+    // can dominate the batch's working set.
+    constexpr uint32_t kDivergentFrameLanes = 256;
+    capacity = std::min(capacity, kDivergentFrameLanes);
+    if (divergence.frame_branches_before_rotation > kMaxBranchingMeasurements) {
+        constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
+        const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(peak_active_width_);
+        capacity = std::min(capacity, static_cast<uint32_t>(std::max<size_t>(2, slots)));
+    }
+    return capacity;
 }
 
 void ExecutablePlan::ExpressionDependencies::validate(uint32_t num_symbols,
