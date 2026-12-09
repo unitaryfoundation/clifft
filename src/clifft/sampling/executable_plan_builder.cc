@@ -389,6 +389,17 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
                         append(typed);
                     } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
                         typed.condition = prepare(expand(typed.condition));
+                        if (typed.sign) {
+                            const AffineBool expanded = expand(*typed.sign);
+                            if (expanded.constant()) {
+                                typed.rotation = invert_clifford_rotation(typed.rotation);
+                            }
+                            typed.sign =
+                                expanded.terms().empty()
+                                    ? std::nullopt
+                                    : std::optional{prepare(AffineBool::from_canonical_terms(
+                                          false, expanded.terms()))};
+                        }
                         append(typed);
                     } else if constexpr (std::is_same_v<
                                              T, ExecutablePlan::ExecuteDynamicFusedRotation>) {
@@ -635,7 +646,7 @@ ExecutablePlanBuilder::estimate_program_storage() const {
                 } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
                     num_terms += typed.sign.terms().size() + typed.condition.terms().size();
                 } else if constexpr (std::is_same_v<T, ApplyConditionalClifford>) {
-                    num_terms += typed.condition.terms().size();
+                    num_terms += typed.condition.terms().size() + typed.sign.terms().size();
                 } else if constexpr (std::is_same_v<T, MeasureActivePauli> ||
                                      std::is_same_v<T, MeasureDormantRandom> ||
                                      std::is_same_v<T, MeasureFramePauli>) {
@@ -939,9 +950,20 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::lower_action(const Plann
                 ++boundary_index;
             } else if constexpr (std::is_same_v<T, ApplyConditionalClifford>) {
                 const bool fixed = frame_prefix_.extend(typed.pauli);
+                CliffordRotation rotation = typed.rotation;
+                std::optional<ExecutablePlan::PreparedExpression> sign;
+                if (rotation == CliffordRotation::SQRT || rotation == CliffordRotation::SQRT_DAG) {
+                    if (typed.sign.constant()) {
+                        rotation = invert_clifford_rotation(rotation);
+                    }
+                    if (!typed.sign.terms().empty()) {
+                        sign = prepare_expression(
+                            AffineBool::from_canonical_terms(false, typed.sign.terms()));
+                    }
+                }
                 output_.actions_.emplace_back(ExecutablePlan::ExecuteFrameClifford{
-                    prepare_expression(typed.condition), store_frame_pauli(typed.pauli),
-                    typed.rotation, fixed, fixed && frame_prefix_.x_only});
+                    prepare_expression(typed.condition), sign, store_frame_pauli(typed.pauli),
+                    rotation, fixed, fixed && frame_prefix_.x_only});
             } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
                 frame_prefix_.open = false;
                 output_.actions_.emplace_back(ExecutablePlan::ExecuteFrameRotation{
@@ -1310,6 +1332,9 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::validate_executable_plan
                            "instrument boundary site is out of range");
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameClifford>) {
                     validate_expression(typed.condition);
+                    if (typed.sign) {
+                        validate_expression(*typed.sign);
+                    }
                     validate_frame_pauli(typed.pauli);
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameRotation>) {
                     validate_expression(typed.sign);

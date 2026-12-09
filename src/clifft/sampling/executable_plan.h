@@ -320,6 +320,8 @@ class ExecutablePlan {
     // then chooses the frame update or coefficient kernel for the shot.
     struct ExecuteFrameClifford {
         PreparedExpression condition;
+        // Present when a quarter turn's axis sign varies per shot.
+        std::optional<PreparedExpression> sign;
         uint32_t pauli = 0;
         CliffordRotation rotation = CliffordRotation::IDENTITY;
         // True when every earlier frame action is a conditional Clifford that

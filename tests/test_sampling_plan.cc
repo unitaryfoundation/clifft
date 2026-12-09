@@ -494,6 +494,24 @@ TEST_CASE("Sampling plan validates runtime frame actions") {
         REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
     }
 
+    SECTION("conditional Clifford sign references an unknown symbol") {
+        SamplingPlan plan = valid_frame_plan();
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool::symbol(SymbolId{99});
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+
+    SECTION("conditional Clifford inspection includes sign only when non-false") {
+        SamplingPlan plan = valid_frame_plan();
+        REQUIRE(plan.inspect_action(0).find("sign=") == std::string::npos);
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool::symbol(SymbolId{0});
+        REQUIRE_NOTHROW(plan.validate());
+        REQUIRE(plan.inspect_action(0).find("sign=s0") != std::string::npos);
+        const clifft::sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.inspect().find("sign=e") != std::string::npos);
+    }
+
     SECTION("frame Pauli has a bit outside the frame") {
         SamplingPlan plan = valid_frame_plan();
         std::get<RotateFramePauli>(plan.actions[1].action).pauli.z = {0b111};

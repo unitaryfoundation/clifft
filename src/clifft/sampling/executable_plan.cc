@@ -195,8 +195,12 @@ std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) c
                         required[typed.condition->register_id] |= frame_signs;
                     }
                 } else if constexpr (std::is_same_v<T, ExecuteFrameClifford>) {
-                    required[typed.condition.register_id] |=
+                    const uint8_t include =
                         frame_signs && typed.rotation != CliffordRotation::IDENTITY;
+                    required[typed.condition.register_id] |= include;
+                    if (typed.sign) {
+                        required[typed.sign->register_id] |= include;
+                    }
                 } else if constexpr (std::is_same_v<T, ExecuteDynamicFusedRotation>) {
                     for (const auto& sign :
                          dynamic_fused_rotations_[typed.rotation_index].sign_basis) {

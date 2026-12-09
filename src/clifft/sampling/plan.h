@@ -197,15 +197,19 @@ struct FramePauli {
     friend bool operator==(const FramePauli&, const FramePauli&) = default;
 };
 
-// Applies a Clifford rotation exp(-i * pi * half_turns * P / 2) to the frame on
-// shots where condition is true; SQRT, PAULI, and SQRT_DAG name half_turns of
-// 1/2, 1, and 3/2. A sign flip t on a T gate leaves this kind of correction:
-// exp(-i pi/8 (-1)^t P) = exp(+i pi/4 t P) exp(-i pi/8 P). Coefficients and
-// active width are unchanged.
+// Applies a Clifford rotation exp(-i * pi * half_turns * (-1)^sign * P / 2)
+// to the frame on shots where condition is true; SQRT, PAULI, and SQRT_DAG
+// name half_turns of 1/2, 1, and 3/2. A sign flip t on a T gate leaves this
+// kind of correction: exp(-i pi/8 (-1)^t P) = exp(+i pi/4 t P) exp(-i pi/8 P).
+// When sign is true for a shot, a quarter turn reverses direction (SQRT <->
+// SQRT_DAG); a Pauli turn is unchanged. Coefficients and active width are
+// unchanged.
 struct ApplyConditionalClifford {
     FramePauli pauli;
     CliffordRotation rotation = CliffordRotation::IDENTITY;
     AffineBool condition;
+    // When true for a shot, use -P, reversing a quarter turn's direction.
+    AffineBool sign{};
 };
 
 // Applies exp(-i * pi * half_turns * P / 2) to a Pauli on frame coordinates on
