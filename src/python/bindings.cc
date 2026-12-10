@@ -25,7 +25,6 @@
 #include "clifft/optimizer/rotation_simplification_pass.h"
 #include "clifft/optimizer/statevector_squeeze_pass.h"
 #include "clifft/sampling/executor.h"
-#include "clifft/sampling/planner.h"
 #include "clifft/sampling/sampler.h"
 #include "clifft/sampling/state_queries.h"
 #include "clifft/util/config.h"
@@ -359,11 +358,8 @@ PreparedCircuit prepare_circuit_for_lowering(
         throw std::invalid_argument(
             "Cannot provide expected parities when normalize_syndromes=True");
     }
-    if (hir_passes != nullptr && !hir_passes->preserves_sampling_distribution()) {
-        throw std::invalid_argument(
-            "hir_passes contains a pass that changes the sampling distribution; "
-            "compile() runs optimization passes only. Run the pass on the traced HIR "
-            "and call lower() instead");
+    if (hir_passes != nullptr) {
+        hir_passes->require_optimizations();
     }
     clifft::HirModule hir = clifft::trace(circuit);
     const clifft::Circuit* reconstruction_source = allow_reconstruction ? &circuit : nullptr;
@@ -1851,7 +1847,8 @@ NB_MODULE(_clifft_core, m) {
         "lower",
         [](const clifft::HirModule& hir, std::optional<std::vector<uint8_t>> postselection_mask,
            std::optional<std::vector<uint8_t>> expected_detectors,
-           std::optional<std::vector<uint8_t>> expected_observables, bool runtime_frame) {
+           std::optional<std::vector<uint8_t>> expected_observables, bool runtime_frame,
+           clifft::HirPassManager* hir_passes) {
             nb::gil_scoped_release release;
             static constexpr uint8_t kZeroFlag = 0;
             auto to_span = [&](const std::optional<std::vector<uint8_t>>& opt) {
@@ -1863,25 +1860,16 @@ NB_MODULE(_clifft_core, m) {
                 }
                 return std::span<const uint8_t>(*opt);
             };
-            clifft::sampling::ExecutablePlan plan(clifft::sampling::plan_sampling(
-                hir, {.postselection_mask = to_span(postselection_mask),
-                      .expected_detectors = to_span(expected_detectors),
-                      .expected_observables = to_span(expected_observables),
-                      .runtime_frame = runtime_frame}));
-            if (!runtime_frame) {
-                return clifft::Program(std::move(plan));
-            }
-            const std::string_view unsupported =
-                clifft::sampling::runtime_frame_unsupported_reason(hir);
-            return clifft::Program(
-                std::move(plan),
-                std::string(unsupported.empty()
-                                ? "no T region or conditioned gate needs a runtime Clifford frame"
-                                : unsupported));
+            return clifft::Program::lower(hir,
+                                          {.postselection_mask = to_span(postselection_mask),
+                                           .expected_detectors = to_span(expected_detectors),
+                                           .expected_observables = to_span(expected_observables),
+                                           .runtime_frame = runtime_frame},
+                                          hir_passes);
         },
         nb::arg("hir"), nb::arg("postselection_mask") = nb::none(),
         nb::arg("expected_detectors") = nb::none(), nb::arg("expected_observables") = nb::none(),
-        nb::kw_only(), nb::arg("runtime_frame") = false,
+        nb::kw_only(), nb::arg("runtime_frame") = false, nb::arg("hir_passes") = nb::none(),
         "Lower a Heisenberg IR module to an executable sampling program.\n\n"
         "Args:\n"
         "    hir: The Heisenberg IR module to lower.\n"
@@ -1894,7 +1882,12 @@ NB_MODULE(_clifft_core, m) {
         "    runtime_frame: If True, plan shot-dependent T regions and conditioned\n"
         "        Clifford gates on a runtime Clifford frame (required for non-Pauli\n"
         "        conditioned gates). When the resulting plan does not use a runtime\n"
-        "        frame, program.runtime_frame_fallback_reason explains why.\n");
+        "        frame, program.runtime_frame_fallback_reason explains why.\n"
+        "    hir_passes: Optional optimization passes to try on a copy of hir.\n"
+        "        Keep the optimized plan if its peak active width is no larger\n"
+        "        than the input plan's. This can require planning twice. Pass\n"
+        "        statistics describe the attempted optimization even when the\n"
+        "        input plan wins. Defaults to None, which plans hir as supplied.\n");
 
     m.def(
         "_prepare_hir_for_lowering",

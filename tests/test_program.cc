@@ -124,6 +124,38 @@ Circuit signed_pairs(uint32_t pairs, uint32_t plain) {
     return parse(prepare + rotate + measure);
 }
 
+TEST_CASE("Staged lowering keeps the plan that fits the dense width limit") {
+    const sampling::SamplingPlanOptions frame{.runtime_frame = true};
+    auto passes = default_hir_pass_manager();
+    SECTION("squeezing makes the input fit") {
+        const auto hir = trace(signed_pairs(0, kDenseActiveWidthLimit));
+        REQUIRE_THROWS_AS(Program::lower(hir, frame), std::overflow_error);
+        REQUIRE(Program::lower(hir, frame, &passes).original().peak_active_width() == 1);
+        HirPassManager empty;
+        REQUIRE_THROWS_AS(Program::lower(hir, frame, &empty), std::overflow_error);
+    }
+    SECTION("a fused general rotation separates the two halves of a signed region") {
+        std::string prepare = "H 0\nM 0\n";
+        std::string first, second;
+        for (uint32_t i = 0; i < kDenseActiveWidthLimit; ++i) {
+            const auto a = std::to_string(2 * i + 1);
+            const auto b = std::to_string(2 * i + 2);
+            prepare += "H " + a + " " + b + "\nMPP Z" + a + "*Z" + b + "\n";
+            first += "T " + a + "\n";
+            second += "T_DAG " + b + "\n";
+        }
+        auto hir = trace(parse(prepare + first + "T 0\n" + second + "R_Z(0.1) 0\n"));
+        PeepholeFusionPass fusion;
+        HirPassManager peephole;
+        peephole.add_pass(fusion);
+        const auto selected = Program::lower(hir, frame, &peephole);
+        REQUIRE(fusion.fusions() == 1);
+        REQUIRE(selected.original().peak_active_width() == 0);
+        peephole.run(hir);
+        REQUIRE_THROWS_AS(Program::lower(hir, frame), std::overflow_error);
+    }
+}
+
 TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     const Circuit source = signed_pairs(4, 1);
     const HirModule hir = trace(source);

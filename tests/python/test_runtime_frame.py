@@ -459,6 +459,73 @@ def test_lower_plans_on_a_frame_on_request() -> None:
     assert requested.original_plan.inspect() == clifft.lower(plain).original_plan.inspect()
 
 
+@pytest.mark.parametrize(
+    ("text", "pass_type"),
+    [
+        (RANDOM_OUTCOME, None),
+        (
+            "H 0 1 2\nM 2\nMPP Z0*Z1\nT 0 2\nT_DAG 1\nCS rec[-1] 0\nR_Z(0.1) 2\nMX 0 1 2",
+            clifft.PeepholeFusionPass,
+        ),
+        (
+            "H 0 1 2\nM 2\nMPP Z0*Z1\nT 0 2\nT_DAG 1\nR_ZZ(0.1) 2 3\nMX 0 1 2",
+            clifft.RotationSimplificationPass,
+        ),
+        (
+            "H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nT 2\nCS rec[-1] 0\nMX 0 1",
+            clifft.PhasePolynomialPass,
+        ),
+    ],
+    ids=["default", "mixed-angle-fusion", "stabilizer-fusion", "early-frame"],
+)
+def test_lower_keeps_a_narrower_input_frame_plan(
+    text: str, pass_type: type[clifft.HirPass] | None
+) -> None:
+    hir = clifft.trace(clifft.parse(text))
+    before = hir.as_dict()
+    baseline = clifft.lower(hir, runtime_frame=True)
+    assert baseline.original_plan.peak_active_width == 0
+    if pass_type is None:
+        passes = clifft.default_hir_pass_manager()
+    else:
+        passes = clifft.HirPassManager()
+        passes.add(pass_type())
+
+    selected = clifft.lower(hir, runtime_frame=True, hir_passes=passes)
+    assert hir.as_dict() == before
+    assert selected.original_plan.peak_active_width == 0
+    assert selected.original_plan.uses_runtime_frame
+    records = [f"{i:0{hir.num_measurements}b}" for i in range(1 << hir.num_measurements)]
+    np.testing.assert_allclose(
+        clifft.record_probabilities(selected, records),
+        clifft.record_probabilities(baseline, records),
+        atol=1e-12,
+    )
+
+    # Each rewrite by itself makes the frame plan wider.
+    passes.run(hir)
+    assert clifft.lower(hir, runtime_frame=True).original_plan.peak_active_width == 1
+
+
+def test_lower_uses_a_narrower_optimized_frame_plan() -> None:
+    text = "H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nT_DAG 1\nMX 1 2"
+    hir = clifft.trace(clifft.parse(text))
+    before = clifft.lower(hir, runtime_frame=True)
+    assert before.original_plan.peak_active_width == 1
+    fusion = clifft.PeepholeFusionPass()
+    passes = clifft.default_hir_pass_manager(overrides=[fusion])
+    selected = clifft.lower(hir, runtime_frame=True, hir_passes=passes)
+    assert fusion.cancellations == 1
+    assert hir.num_t_gates == 2
+    assert selected.original_plan.peak_active_width == 0
+    records = [f"{i:03b}" for i in range(8)]
+    np.testing.assert_allclose(
+        clifft.record_probabilities(selected, records),
+        clifft.record_probabilities(before, records),
+        atol=1e-12,
+    )
+
+
 def test_runtime_frame_true_keeps_the_ordinary_plan_where_no_sign_varies() -> None:
     text = "H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n"
     ordinary = clifft.compile(text)

@@ -3,6 +3,7 @@
 #include "clifft/optimizer/active_width_schedule_pass.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace clifft {
 
@@ -28,9 +29,12 @@ void HirPassManager::run(HirModule& hir) {
     }
 }
 
-bool HirPassManager::preserves_sampling_distribution() const {
-    return std::ranges::all_of(
-        passes_, [](const auto& pass) { return pass->preserves_sampling_distribution(); });
+void HirPassManager::require_optimizations() const {
+    if (!std::ranges::all_of(passes_, &HirPass::preserves_sampling_distribution)) {
+        throw std::invalid_argument(
+            "hir_passes contains a pass that changes the sampling distribution. "
+            "Run the pass directly on the traced HIR before calling lower().");
+    }
 }
 
 }  // namespace clifft

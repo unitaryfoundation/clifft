@@ -11,6 +11,7 @@
 
 #include "clifft/optimizer/global_reconstruction.h"
 #include "clifft/sampling/executable_plan.h"
+#include "clifft/sampling/planner.h"
 
 #include <cstdint>
 #include <memory>
@@ -19,7 +20,7 @@
 
 namespace clifft {
 
-struct HirModule;
+class HirPassManager;
 class SamplingPreparation;
 
 // Selects execution requirements independently of the retained output rows.
@@ -35,6 +36,13 @@ class Program {
     // runtime_frame_fallback_reason when original does not use a runtime frame.
     explicit Program(sampling::ExecutablePlan original,
                      std::string runtime_frame_fallback_reason = "runtime_frame is disabled");
+
+    // Optionally try optimization passes on a copy of the supplied HIR. Use
+    // the same planning options for both versions and prefer the optimized
+    // version when the peak active widths tie.
+    [[nodiscard]] static Program lower(const HirModule& hir,
+                                       sampling::SamplingPlanOptions options = {},
+                                       HirPassManager* hir_passes = nullptr);
 
     // original_hir is the trace of source, optionally rewritten by HIR passes
     // that keep the sampling distribution: reconstruction and the frame plan

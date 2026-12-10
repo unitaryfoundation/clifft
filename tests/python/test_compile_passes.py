@@ -1,4 +1,4 @@
-"""Tests for compile() with configurable HIR optimization passes."""
+"""Tests for compile() and lower() with configurable HIR optimization passes."""
 
 import gc
 
@@ -136,16 +136,28 @@ def test_duplicate_overrides_are_rejected() -> None:
 
 
 @pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
-def test_compile_rejects_a_pass_that_changes_the_distribution(pass_type: type) -> None:
+def test_plan_selection_rejects_a_pass_that_changes_the_distribution(pass_type: type) -> None:
     passes = clifft.default_hir_pass_manager()
     passes.add(pass_type())
     text = "H 0\nX_ERROR(0.25) 0\nM 0"
     with pytest.raises(ValueError, match="changes the sampling distribution"):
         clifft.compile(text, hir_passes=passes)
+    with pytest.raises(ValueError, match="changes the sampling distribution"):
+        clifft.lower(clifft.trace(clifft.parse(text)), runtime_frame=True, hir_passes=passes)
     # GPU compile() entry points share _prepare_hir_for_lowering and enforce
     # the same optimization-passes-only rule.
     with pytest.raises(ValueError, match="changes the sampling distribution"):
         clifft._prepare_hir_for_lowering(text, hir_passes=passes)
+
+
+def test_lower_prefers_the_optimized_plan_on_a_width_tie() -> None:
+    hir = clifft.trace(clifft.parse("H 0\nR_Z(0.1) 0\nR_Z(0.2) 0\nMX 0\nDETECTOR rec[-1]"))
+    before = clifft.lower(hir)
+    passes = clifft.default_hir_pass_manager()
+    optimized = clifft.lower(hir, postselection_mask=[1], hir_passes=passes)
+    assert optimized.has_postselection
+    assert before.peak_active_width == optimized.peak_active_width == 1
+    assert optimized.num_actions < before.num_actions
 
 
 @pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
