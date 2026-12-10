@@ -49,16 +49,33 @@ struct InstrumentPrefixStability {
 inline constexpr InstrumentPrefixStability kPreservesInstrumentPrefix{true};
 inline constexpr InstrumentPrefixStability kMayChangeInstrumentPrefix{false};
 
+// Whether a pass preserves commuting T regions without moving measurements or
+// other operations across them. Passes that reorder measurements to shrink
+// ordinary sequential width can split a commuting T region that runtime
+// Clifford-frame planning would otherwise reduce as one phase polynomial.
+struct RuntimeFrameRegions {
+    bool preserved;
+    constexpr explicit RuntimeFrameRegions(bool preserved_in) : preserved(preserved_in) {}
+};
+
+inline constexpr RuntimeFrameRegions kPreservesRuntimeFrameRegions{true};
+inline constexpr RuntimeFrameRegions kMaySplitRuntimeFrameRegions{false};
+
 struct PassInfo {
     std::string_view name;
     bool default_enabled;
     RecordOrder record_order;
     InstrumentPrefixStability instrument_prefix;
+    RuntimeFrameRegions runtime_frame_regions;
     HirPassFactory make;
 };
 
 [[nodiscard]] constexpr bool is_trajectory_compatible(const PassInfo& info) {
     return info.record_order.preserved && info.instrument_prefix.preserved;
+}
+
+[[nodiscard]] constexpr bool is_runtime_frame_compatible(const PassInfo& info) {
+    return info.runtime_frame_regions.preserved;
 }
 
 template <typename T>
@@ -74,36 +91,43 @@ inline const PassInfo kRegisteredPasses[] = {
      .default_enabled = true,
      .record_order = kPreservesRecordOrder,
      .instrument_prefix = kPreservesInstrumentPrefix,
+     .runtime_frame_regions = kPreservesRuntimeFrameRegions,
      .make = make_hir<PeepholeFusionPass>},
     {.name = "PhasePolynomialPass",
      .default_enabled = true,
      .record_order = kPreservesRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kPreservesRuntimeFrameRegions,
      .make = make_hir<PhasePolynomialPass>},
     {.name = "RotationSimplificationPass",
      .default_enabled = true,
      .record_order = kPreservesRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kPreservesRuntimeFrameRegions,
      .make = make_hir<RotationSimplificationPass>},
     {.name = "StatevectorSqueezePass",
      .default_enabled = true,
      .record_order = kBreaksRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kMaySplitRuntimeFrameRegions,
      .make = make_hir<StatevectorSqueezePass>},
     {.name = "ActiveWidthSchedulePass",
      .default_enabled = true,
      .record_order = kBreaksRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kMaySplitRuntimeFrameRegions,
      .make = make_hir<ActiveWidthSchedulePass>},
     {.name = "RemoveNoisePass",
      .default_enabled = false,
      .record_order = kBreaksRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kMaySplitRuntimeFrameRegions,
      .make = make_hir<RemoveNoisePass>},
     {.name = "DropNonUnitaryPass",
      .default_enabled = false,
      .record_order = kBreaksRecordOrder,
      .instrument_prefix = kMayChangeInstrumentPrefix,
+     .runtime_frame_regions = kMaySplitRuntimeFrameRegions,
      .make = make_hir<DropNonUnitaryPass>},
 };
 

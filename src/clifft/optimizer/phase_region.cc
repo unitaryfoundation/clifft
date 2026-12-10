@@ -111,6 +111,7 @@ bool PhaseRegion<N>::extend(const HirModule& hir, const KnownStabilizers& fixed,
             }
         }
     } else if (type == OpType::MEASURE || type == OpType::CONDITIONAL_PAULI ||
+               type == OpType::CONDITIONAL_CLIFFORD || type == OpType::CONDITIONAL_ROTATION ||
                type == OpType::EXP_VAL) {
         work.charge((hir.num_qubits + 2 * axes.size() + 1) * words);
         const auto axis = frame.read(hir.mask_view(op), hir.num_qubits);
@@ -303,6 +304,7 @@ std::optional<WideRewrite> try_wide_region(const HirModule& hir, size_t start,
                 synthesize_prefix(false);
             }
             if ((type == OpType::MEASURE || type == OpType::CONDITIONAL_PAULI ||
+                 type == OpType::CONDITIONAL_CLIFFORD || type == OpType::CONDITIONAL_ROTATION ||
                  type == OpType::EXP_VAL) &&
                 intermediate && first_search_rotations &&
                 rotations.size() > first_search_rotations &&

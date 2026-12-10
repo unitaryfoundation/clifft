@@ -13,8 +13,10 @@ The default HIR pipeline:
 
 These passes are complementary; the default manager runs them in the order shown.
 
-Use `clifft.default_hir_pass_manager()` to get these defaults. To customize a
-pass configuration while retaining the rest of the pipeline:
+Use `clifft.default_hir_pass_manager()` to get these defaults. Pass
+`runtime_frame=True` to keep only passes that preserve commuting $T$ regions
+before staged `lower(hir, runtime_frame=True)`. To customize a pass
+configuration while retaining the rest of the pipeline:
 
 ```python
 import clifft
@@ -50,9 +52,10 @@ and reconstructed plans start from the source circuit and manage their own
 optimization, so `compile()` skips `hir_passes` when no ordinary plan is built;
 to inspect pass statistics directly or run a custom HIR pipeline before
 lowering, use the staged `trace()` -> `passes.run(hir)` -> `lower()` API in
-[Optimize the HIR](../guide/compilation.md#optimize-the-hir) (note that running
-HIR passes before `lower(hir, runtime_frame=True)` moves measurements earlier
-and splits the regions a frame reduces, which can produce a wider frame plan).
+[Optimize the HIR](../guide/compilation.md#optimize-the-hir) (use
+`default_hir_pass_manager(runtime_frame=True)` before
+`lower(hir, runtime_frame=True)` so reordering passes do not split commuting $T$
+regions).
 `clifft.compile()` accepts optimization passes only: a pass that changes what
 the circuit samples raises `ValueError` there and runs on the traced HIR
 instead.
@@ -115,13 +118,14 @@ output distributions but do not guarantee historical fixed-seed samples.
 | **Default** | {{ '✅ Enabled' if p['default_enabled'] else '❌ Disabled' }} |
 | **Preserves measurement-record order** | {{ 'Yes' if p['preserves_record_order'] else 'No' }} |
 | **Preserves instrument prefix** | {{ 'Yes' if p['preserves_instrument_prefix'] else 'No' }} |
+| **Preserves runtime-frame T regions** | {{ 'Yes' if p['preserves_runtime_frame_regions'] else 'No' }} |
 | **Python** | `clifft.{{ p['python_name'] }}()` |
 
 {{ p['detail'] }}
 
 {% if p['name'] == 'PhasePolynomialPass' %}
-Pauli measurements, expectation-value probes and classically controlled Pauli
-gates can move before a phase prefix only when their conjugated axes remain
+Pauli measurements, expectation-value probes, and classically controlled gates
+can move before a phase prefix only when their conjugated axes remain
 Paulis and all required constraints survive. Pauli noise can cross only when
 its nonzero-probability channels commute with that prefix and preserve those
 constraints. Forward constraints must hold on every trajectory and the noiseless

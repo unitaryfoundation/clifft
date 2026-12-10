@@ -1612,10 +1612,16 @@ NB_MODULE(_clifft_core, m) {
 
     m.def(
         "default_hir_pass_manager",
-        [](nb::sequence overrides) {
+        [](nb::sequence overrides, bool runtime_frame) {
             if (nb::len(overrides) == 0) {
-                return nb::cast(clifft::default_hir_pass_manager(), nb::rv_policy::move);
+                return nb::cast(
+                    clifft::default_hir_pass_manager(/*include_schedule=*/true, runtime_frame),
+                    nb::rv_policy::move);
             }
+            const auto enabled = [runtime_frame](const clifft::PassInfo& info) {
+                return info.default_enabled &&
+                       (!runtime_frame || clifft::is_runtime_frame_compatible(info));
+            };
             std::array<nb::object, clifft::kNumRegisteredPasses> replacements;
             const auto module = nb::module_::import_("clifft._clifft_core");
             for (nb::handle pass : overrides) {
@@ -1628,9 +1634,12 @@ NB_MODULE(_clifft_core, m) {
                     if (!nb::isinstance(pass, module.attr(info.name.data()))) {
                         continue;
                     }
-                    if (!info.default_enabled) {
-                        throw std::invalid_argument(std::string(info.name) +
-                                                    " is not a default HIR pass");
+                    if (!enabled(info)) {
+                        throw std::invalid_argument(
+                            std::string(info.name) +
+                            (runtime_frame && info.default_enabled
+                                 ? " is not in the runtime-frame default HIR pipeline"
+                                 : " is not a default HIR pass"));
                     }
                     if (replacements[i].is_valid()) {
                         throw std::invalid_argument("Duplicate override for " +
@@ -1651,18 +1660,21 @@ NB_MODULE(_clifft_core, m) {
                 if (replacements[i].is_valid()) {
                     // add() retains each pass even if the caller clears the overrides list.
                     result.attr("add")(replacements[i]);
-                } else if (info.default_enabled) {
+                } else if (enabled(info)) {
                     manager.add_pass(info.make());
                 }
             }
             return result;
         },
-        nb::kw_only(), nb::arg("overrides") = nb::tuple(),
+        nb::kw_only(), nb::arg("overrides") = nb::tuple(), nb::arg("runtime_frame") = false,
         nb::sig("def default_hir_pass_manager(*, overrides: collections.abc.Sequence[HirPass] = "
-                "()) -> HirPassManager"),
+                "(), runtime_frame: bool = False) -> HirPassManager"),
         "Return the default pipeline, replacing selected passes in their original slots.\n\n"
-        "Overrides must be instances of distinct default-enabled pass types. The manager\n"
-        "retains these instances; their statistics remain available after a run.");
+        "Pass runtime_frame=True to omit passes that reorder measurements across\n"
+        "commuting T regions, matching staged runtime Clifford-frame lowering.\n"
+        "Overrides must be instances of distinct pass types enabled in the selected\n"
+        "pipeline. The manager retains these instances; their statistics remain\n"
+        "available after a run.");
 
     m.def(
         "active_width_trace",

@@ -14,7 +14,9 @@ std::unique_ptr<HirPass> make_hir_pass(std::string_view name);
 
 /// Build an HirPassManager with default-enabled HIR passes.
 /// Set include_schedule=false for pipelines whose HIR is already scheduled.
-HirPassManager default_hir_pass_manager(bool include_schedule = true);
+/// Set runtime_frame=true to keep only passes that preserve commuting T
+/// regions for runtime Clifford-frame lowering.
+HirPassManager default_hir_pass_manager(bool include_schedule = true, bool runtime_frame = false);
 
 /// Serialize the pass registry to a JSON string.
 /// Format: [{"name":"...","kind":"hir","default":true|false}, ...]

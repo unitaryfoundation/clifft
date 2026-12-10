@@ -882,6 +882,7 @@ TEST_CASE("Pass registry: trajectory compatibility requires both guarantees") {
         .default_enabled = true,
         .record_order = clifft::kPreservesRecordOrder,
         .instrument_prefix = clifft::kMayChangeInstrumentPrefix,
+        .runtime_frame_regions = clifft::kPreservesRuntimeFrameRegions,
         .make = nullptr,
     };
     constexpr clifft::PassInfo prefix_only{
@@ -889,15 +890,23 @@ TEST_CASE("Pass registry: trajectory compatibility requires both guarantees") {
         .default_enabled = true,
         .record_order = clifft::kBreaksRecordOrder,
         .instrument_prefix = clifft::kPreservesInstrumentPrefix,
+        .runtime_frame_regions = clifft::kMaySplitRuntimeFrameRegions,
         .make = nullptr,
     };
     static_assert(!clifft::is_trajectory_compatible(record_only));
     static_assert(!clifft::is_trajectory_compatible(prefix_only));
+    static_assert(clifft::is_runtime_frame_compatible(record_only));
+    static_assert(!clifft::is_runtime_frame_compatible(prefix_only));
 
     const std::vector<std::string_view> prefix_stable = {"PeepholeFusionPass"};
     const std::vector<std::string_view> may_change_prefix = {
         "StatevectorSqueezePass", "ActiveWidthSchedulePass", "RemoveNoisePass",
         "DropNonUnitaryPass",     "PhasePolynomialPass",     "RotationSimplificationPass"};
+    const std::vector<std::string_view> preserves_frame_regions = {
+        "PeepholeFusionPass", "PhasePolynomialPass", "RotationSimplificationPass"};
+    const std::vector<std::string_view> may_split_frame_regions = {
+        "StatevectorSqueezePass", "ActiveWidthSchedulePass", "RemoveNoisePass",
+        "DropNonUnitaryPass"};
 
     for (const auto& info : clifft::kRegisteredPasses) {
         const bool expected_stable =
@@ -908,6 +917,15 @@ TEST_CASE("Pass registry: trajectory compatibility requires both guarantees") {
         CHECK(info.instrument_prefix.preserved == expected_stable);
         CHECK(clifft::is_trajectory_compatible(info) ==
               (info.record_order.preserved && expected_stable));
+
+        const bool expected_frame_ok =
+            std::find(preserves_frame_regions.begin(), preserves_frame_regions.end(), info.name) !=
+            preserves_frame_regions.end();
+        const bool expected_frame_split =
+            std::find(may_split_frame_regions.begin(), may_split_frame_regions.end(), info.name) !=
+            may_split_frame_regions.end();
+        REQUIRE(expected_frame_ok != expected_frame_split);
+        CHECK(clifft::is_runtime_frame_compatible(info) == expected_frame_ok);
     }
 }
 
@@ -921,6 +939,7 @@ TEST_CASE("Pass registry: JSON round-trip is valid") {
     REQUIRE(json.find("RemoveNoisePass") != std::string::npos);
     REQUIRE(json.find("DropNonUnitaryPass") != std::string::npos);
     REQUIRE(json.find("preserves_instrument_prefix") != std::string::npos);
+    REQUIRE(json.find("preserves_runtime_frame_regions") != std::string::npos);
 }
 
 // =============================================================================

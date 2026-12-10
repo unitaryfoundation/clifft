@@ -213,6 +213,8 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
         case OpType::PHASE_ROTATION:
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
             return anti_commute(axis, hir.mask_view(op_j));
 
         case OpType::NOISE: {
@@ -224,13 +226,7 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
         }
 
         case OpType::EXP_VAL:
-            return true;
-
-        // Positional barriers: nothing commutes past an instrument site or
-        // a conditioned gate regardless of mask commutation (see can_swap).
         case OpType::INSTRUMENT:
-        case OpType::CONDITIONAL_CLIFFORD:
-        case OpType::CONDITIONAL_ROTATION:
             return true;
 
         case OpType::DETECTOR:

@@ -464,9 +464,11 @@ Pass `runtime_frame=True` to `clifft.lower()` to plan on a
 (required when `hir` contains non-Pauli
 [conditioned gates](#conditioned-gates)). `HirModule` does not store this
 setting, and `lower()` builds a single plan rather than supporting
-`runtime_frame="auto"`. Because HIR passes can reorder measurements across a
-commuting T region that frame planning would otherwise reduce, pass the
-unoptimized `HirModule` from `clifft.trace()` when you want the same frame
+`runtime_frame="auto"`. When running staged passes before
+`lower(hir, runtime_frame=True)`, pass `runtime_frame=True` to
+`clifft.default_hir_pass_manager()` so squeezing and scheduling do not move
+measurements across commuting $T$ regions that frame planning reduces; pass the
+unoptimized `HirModule` from `clifft.trace()` when you want the exact same frame
 plan as `clifft.compile()`. `clifft.trace(..., normalize_syndromes=True)` and
 `clifft.compute_reference_syndrome()` also accept `runtime_frame=True` for
 their noiseless reference shot.
@@ -475,7 +477,7 @@ their noiseless reference shot.
 import clifft
 
 hir = clifft.trace(clifft.parse("H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1"))
-clifft.default_hir_pass_manager().run(hir)
+clifft.default_hir_pass_manager(runtime_frame=True).run(hir)
 program = clifft.lower(hir, runtime_frame=True)
 assert program.original_plan.uses_runtime_frame
 ```

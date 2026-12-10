@@ -364,6 +364,29 @@ TEST_CASE("Schedule dependence closure matches can_swap across wide registers an
             check_closure_matches_can_swap(hir, noise_transparent, evicted);
         }
     }
+
+    SECTION("conditioned gates with parity and control table records") {
+        const std::string source = R"(
+            CONTROL_TABLE[lut](0, 1, 1, 0)
+            H 0 1 2 3 4 5
+            T 2 3
+            DEPOLARIZE1(0.05) 2 4
+            M(0.02) 0 1
+            MPARITY rec[-2] rec[-1]
+            MCONTROL[lut](1) rec[-3] rec[-2]
+            CS rec[-2] 2
+            CH rec[-1] 4
+            CR_X(0.3) rec[-2] 3
+            T 2 3 5
+            H 2 3 4 5
+            M 2 3 4 5
+        )";
+        const HirModule hir = clifft::trace(clifft::parse(source));
+        for (const bool noise_transparent : {false, true}) {
+            CAPTURE(noise_transparent);
+            check_closure_matches_can_swap(hir, noise_transparent);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -252,6 +252,7 @@ def define_env(env: Any) -> None:
             "default_enabled": True,
             "preserves_record_order": True,
             "preserves_instrument_prefix": True,
+            "preserves_runtime_frame_regions": True,
             "python_name": "PeepholeFusionPass",
             "summary": "Fuse same-axis T gates and remove terminal phases.",
             "detail": (
@@ -271,6 +272,7 @@ def define_env(env: Any) -> None:
             "default_enabled": True,
             "preserves_record_order": True,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": True,
             "python_name": "PhasePolynomialPass",
             "summary": "Reduce T count using identities among commuting rotations.",
             "detail": (
@@ -289,6 +291,7 @@ def define_env(env: Any) -> None:
             "default_enabled": True,
             "preserves_record_order": True,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": True,
             "python_name": "RotationSimplificationPass",
             "summary": "Simplify arbitrary-angle Pauli rotations using known stabilizers.",
             "detail": (
@@ -304,6 +307,7 @@ def define_env(env: Any) -> None:
             "default_enabled": True,
             "preserves_record_order": False,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": False,
             "python_name": "StatevectorSqueezePass",
             "summary": "Minimizes peak active width by reordering HIR operations.",
             "detail": (
@@ -323,6 +327,7 @@ def define_env(env: Any) -> None:
             "default_enabled": True,
             "preserves_record_order": False,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": False,
             "python_name": "ActiveWidthSchedulePass",
             "summary": "State-aware scheduling that reduces peak active width, then dense work.",
             "detail": (
@@ -339,6 +344,7 @@ def define_env(env: Any) -> None:
             "default_enabled": False,
             "preserves_record_order": False,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": False,
             "python_name": "RemoveNoisePass",
             "summary": "Strips all noise from the HIR.",
             "detail": (
@@ -356,6 +362,7 @@ def define_env(env: Any) -> None:
             "default_enabled": False,
             "preserves_record_order": False,
             "preserves_instrument_prefix": False,
+            "preserves_runtime_frame_regions": False,
             "python_name": "DropNonUnitaryPass",
             "summary": "Drops non-evolution operations from the HIR.",
             "detail": (

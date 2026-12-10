@@ -30,17 +30,22 @@ def _extract_cpp_passes() -> dict[str, dict[str, object]]:
         prefix_match = re.search(
             r"\.instrument_prefix\s*=\s*k(Preserves|MayChange)InstrumentPrefix", entry
         )
+        frame_regions_match = re.search(
+            r"\.runtime_frame_regions\s*=\s*k(Preserves|MaySplit)RuntimeFrameRegions", entry
+        )
 
         assert name_match, f"Registered pass entry missing .name: {entry}"
         assert default_match, f"Registered pass entry missing .default_enabled: {entry}"
         assert record_order_match, f"Registered pass entry missing .record_order: {entry}"
         assert prefix_match, f"Registered pass entry missing .instrument_prefix: {entry}"
+        assert frame_regions_match, f"Registered pass entry missing .runtime_frame_regions: {entry}"
 
         passes[name_match.group(1)] = {
             "kind": "HIR",
             "default_enabled": default_match.group(1) == "true",
             "preserves_record_order": record_order_match.group(1) == "Preserves",
             "preserves_instrument_prefix": prefix_match.group(1) == "Preserves",
+            "preserves_runtime_frame_regions": frame_regions_match.group(1) == "Preserves",
         }
 
     assert passes, f"No passes extracted from {PASS_REGISTRY}"
@@ -117,6 +122,14 @@ class TestOptimizationPassDocCompleteness:
                 f"{docs_metadata['preserves_instrument_prefix']!r} in docs/macros.py but "
                 f"{cpp_metadata['preserves_instrument_prefix']!r} in pass_registry.h."
             )
+            assert (
+                docs_metadata["preserves_runtime_frame_regions"]
+                == cpp_metadata["preserves_runtime_frame_regions"]
+            ), (
+                f"{name} has preserves_runtime_frame_regions="
+                f"{docs_metadata['preserves_runtime_frame_regions']!r} in docs/macros.py but "
+                f"{cpp_metadata['preserves_runtime_frame_regions']!r} in pass_registry.h."
+            )
 
 
 class TestOptimizationPassDocStructure:
@@ -129,6 +142,7 @@ class TestOptimizationPassDocStructure:
             "default_enabled",
             "preserves_record_order",
             "preserves_instrument_prefix",
+            "preserves_runtime_frame_regions",
             "python_name",
             "summary",
             "detail",

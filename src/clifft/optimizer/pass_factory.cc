@@ -16,10 +16,13 @@ std::unique_ptr<HirPass> make_hir_pass(std::string_view name) {
     throw std::invalid_argument("Unknown HIR pass: " + std::string(name));
 }
 
-HirPassManager default_hir_pass_manager(bool include_schedule) {
+HirPassManager default_hir_pass_manager(bool include_schedule, bool runtime_frame) {
     HirPassManager pm;
     for (const auto& info : kRegisteredPasses) {
         if (!info.default_enabled) {
+            continue;
+        }
+        if (runtime_frame && !is_runtime_frame_compatible(info)) {
             continue;
         }
         if (!include_schedule && info.make == make_hir<ActiveWidthSchedulePass>) {
@@ -46,6 +49,8 @@ std::string pass_registry_json() {
         out += p.record_order.preserved ? "true" : "false";
         out += ",\"preserves_instrument_prefix\":";
         out += p.instrument_prefix.preserved ? "true" : "false";
+        out += ",\"preserves_runtime_frame_regions\":";
+        out += p.runtime_frame_regions.preserved ? "true" : "false";
         out += "}";
     }
     out += ']';

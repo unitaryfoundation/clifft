@@ -85,7 +85,7 @@
     "CONDITIONAL_CLIFFORD": {
       "category": "Feedback",
       "summary": "Classical feedback: apply a Pauli-product quarter turn conditioned on a measurement.",
-      "detail": "When the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) for the rewound signed Pauli product P (negating P gives the inverse rotation). The parser decomposes non-Pauli conditioned Clifford gates such as CS or CCZ into these quarter turns plus Pauli feedback. Because a shot-dependent Clifford cannot be absorbed into the static Clifford frame, HIR passes treat this op as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
+      "detail": "When the referenced measurement record entry is 1, applies exp(-i*pi/4 * P) for the rewound signed Pauli product P (negating P gives the inverse rotation). The parser decomposes non-Pauli conditioned Clifford gates such as CS or CCZ into these quarter turns plus Pauli feedback. A shot-dependent Clifford cannot be absorbed into the static Clifford frame, so the planner lowers it onto a runtime Clifford frame; HIR passes allow independent commuting operations to cross it while preserving its control-record dependency.",
       "display": [
         "CSPP"
       ]
@@ -109,7 +109,7 @@
     "CONDITIONAL_ROTATION": {
       "category": "Feedback",
       "summary": "Classical feedback: apply a general-angle Pauli-product rotation conditioned on a measurement.",
-      "detail": "With rec[k], the rotation runs if the recorded bit is 1. With !rec[k], it runs if the bit is 0. When it runs, it applies exp(-i*alpha*pi/2 * P), where P is the rewound signed Pauli product and alpha is in half-turns. Clifft rounds angles close to T or T_DAG to the exact angle and stores alpha modulo four half-turns, with the same tolerance and range as for ordinary rotations. Tracing emits this operation for non-Clifford conditioned gates. Clifford angles become identity, Pauli feedback, or CONDITIONAL_CLIFFORD. HIR passes treat this operation as a positional barrier and the planner lowers it onto a runtime Clifford frame.",
+      "detail": "With rec[k], the rotation runs if the recorded bit is 1. With !rec[k], it runs if the bit is 0. When it runs, it applies exp(-i*alpha*pi/2 * P), where P is the rewound signed Pauli product and alpha is in half-turns. Clifft rounds angles close to T or T_DAG to the exact angle and stores alpha modulo four half-turns, with the same tolerance and range as for ordinary rotations. Tracing emits this operation for non-Clifford conditioned gates. Clifford angles become identity, Pauli feedback, or CONDITIONAL_CLIFFORD. The planner lowers it onto a runtime Clifford frame; HIR passes allow independent commuting operations to cross it while preserving its control-record dependency.",
       "display": [
         "CR_PAULI"
       ]

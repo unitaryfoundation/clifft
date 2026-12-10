@@ -14,13 +14,13 @@ namespace clifft {
     switch (type) {
         case OpType::EXP_VAL:
         case OpType::INSTRUMENT:
-        case OpType::CONDITIONAL_CLIFFORD:
-        case OpType::CONDITIONAL_ROTATION:
             return true;
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
         case OpType::MEASURE:
         case OpType::CONDITIONAL_PAULI:
+        case OpType::CONDITIONAL_CLIFFORD:
+        case OpType::CONDITIONAL_ROTATION:
         case OpType::NOISE:
         case OpType::READOUT_NOISE:
         case OpType::DETECTOR:
