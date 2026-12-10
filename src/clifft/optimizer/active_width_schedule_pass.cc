@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -21,13 +22,10 @@ namespace {
 
 // Search branches only on ready operations that increase active width.
 // Closure eagerly runs the remaining ready ops in original-index order.
-// Moving a ready non-expanding op ahead of independent ops cannot worsen the
-// attainable peak: measurements cannot raise width, and neutral rotations stay
-// neutral across independent updates. This does not guarantee minimum dense work.
-//
-// Legal prefixes with the same executed-op set reach the same dormant subspace:
-// updates for independent operations commute. Their peak and dense-work histories
-// can differ, so candidate deduplication must retain both costs.
+// A conditioned Clifford can change which rotations expand, so this greedy
+// step can miss a better order. Speculative steps apply each turn immediately
+// so undo needs only the subspace and frame count. The final comparison uses
+// the full width analysis for both orders.
 
 // Swept executions control beam narrowing; exceeding either the swept-op budget
 // or the classification-probe backstop switches remaining search to greedy mode.
@@ -57,9 +55,8 @@ struct UndoStep {
 // Tracks executed and ready ops for speculative execute/undo steps. Bitsets
 // avoid per-update allocations; scan hints skip prefixes already known to be empty.
 //
-// Within a closure sweep, an expanding rotation stays expanding while S only
-// grows. A dormant-random measurement replaces a generator and can invalidate
-// that result, so run_closure clears the expansion memo after such measurements.
+// Within a closure sweep, a rotation anticommuting with S stays expanding
+// while S only grows. Frame activations also depend on the frame count.
 class SearchFrontier {
   public:
     explicit SearchFrontier(const detail::ScheduleDependence& dependence);
@@ -274,8 +271,8 @@ std::optional<uint32_t> find_ready_non_expanding(const HirModule& hir, SearchFro
     return std::nullopt;
 }
 
-// Log executions for speculative undo. Reset the expansion memo on entry
-// and after generator replacement, when an earlier verdict may no longer hold.
+// Log executions for speculative undo. Recheck expansions when a measurement
+// replaces a generator or the number of dormant frame coordinates changes.
 void run_closure(const HirModule& hir, SearchFrontier& frontier, DormantSubspace& subspace,
                  std::vector<uint32_t>& order, std::vector<UndoStep>& log,
                  std::vector<uint32_t>& newly_ready_log, SearchWork& work, uint32_t& peak,
@@ -287,11 +284,13 @@ void run_closure(const HirModule& hir, SearchFrontier& frontier, DormantSubspace
         log.push_back(UndoStep{*op, newly_ready_count});
         order.push_back(*op);
         ++work.swept_ops;
+        const uint32_t frame_before = subspace.frame_coordinates();
         const WidthTransition transition =
             detail::apply_non_expanding(hir, hir.ops[*op], subspace, subspace_undo);
-        assert(!is_expanding_effect(transition.effect) &&
+        assert(!transition.expands() &&
                "find_ready_non_expanding chose an op classify_and_apply treats as expanding");
-        if (transition.effect == WidthEffect::MeasureDormantRandom) {
+        if (transition.effect == WidthEffect::MeasureDormantRandom ||
+            subspace.frame_coordinates() != frame_before) {
             frontier.reset_expanding_memo();
         }
         peak = std::max(peak, transition.after);
@@ -432,7 +431,7 @@ std::vector<ScoredCandidate> score_candidates(const HirModule& hir, BeamState& p
 
         const WidthTransition first_transition =
             classify_and_apply(hir, hir.ops[op], subspace, &subspace_undo);
-        assert(is_expanding_effect(first_transition.effect) &&
+        assert(first_transition.expands() &&
                "score_candidates chose a ready op is_expanding did not classify as expanding");
         candidate.peak = std::max(parent.peak, first_transition.after);
         candidate.dense_work =
@@ -638,17 +637,18 @@ std::vector<uint32_t> run_beam_search(const HirModule& hir,
             break;
         }
 
-        // Equal executed sets have the same subspace but may have different costs.
-        // Keep their Pareto front: a shared suffix can erase a lower-peak advantage,
-        // making the candidate with lower accumulated dense work preferable.
-        std::ranges::sort(generation, [](const ScoredCandidate& a, const ScoredCandidate& b) {
-            return a.executed_bits < b.executed_bits;
-        });
+        // Independent updates commute on S, but the same executed set can leave
+        // different numbers of dormant frame coordinates. Group by current width
+        // as well so only candidates with the same suffix costs compete.
+        const auto key = [](const ScoredCandidate& candidate) {
+            return std::tie(candidate.width_after_closure, candidate.executed_bits);
+        };
+        std::ranges::sort(generation, {}, key);
         std::vector<ScoredCandidate> deduped;
         for (size_t group_begin = 0; group_begin < generation.size();) {
             size_t group_end = group_begin + 1;
             while (group_end < generation.size() &&
-                   generation[group_end].executed_bits == generation[group_begin].executed_bits) {
+                   key(generation[group_end]) == key(generation[group_begin])) {
                 ++group_end;
             }
             append_pareto_front(beam, generation, group_begin, group_end, deduped);
@@ -718,10 +718,9 @@ std::vector<uint32_t> run_beam_search(const HirModule& hir,
 // scan test adjacency in O(1) without repeated CSR lookups.
 void sink_neutral_rotations(const HirModule& hir, const detail::ScheduleDependence& dependence,
                             std::vector<uint32_t>& order) {
-    // Sinking a neutral rotation does not change S, so expanding classifications
-    // stay fixed across permutations. Mark expanding ops with kExpandingStamp so
-    // any stamp <= to_sink.size() treats both expanding and adjacent ops as stops.
-    constexpr uint32_t kExpandingStamp = ~uint32_t{0};
+    // A conditioned Clifford can turn a neutral rotation into an expansion
+    // by adding a dormant frame coordinate. Stop at either kind of growth.
+    constexpr uint32_t kStop = ~uint32_t{0};
     std::vector<uint32_t> to_sink;
     std::vector<uint32_t> blocked_stamp(hir.ops.size(), 0);
     std::vector<uint32_t> position(hir.ops.size());
@@ -730,29 +729,29 @@ void sink_neutral_rotations(const HirModule& hir, const detail::ScheduleDependen
         for (size_t i = 0; i < order.size(); ++i) {
             const uint32_t op = order[i];
             position[op] = static_cast<uint32_t>(i);
-            const WidthEffect effect = classify_and_apply(hir, hir.ops[op], subspace).effect;
-            if (effect == WidthEffect::RotationNeutral) {
+            const WidthTransition step = classify_and_apply(hir, hir.ops[op], subspace);
+            if (step.expands() || step.effect == WidthEffect::ConditionalClifford) {
+                blocked_stamp[op] = kStop;
+            } else if (step.effect == WidthEffect::RotationNeutral) {
                 to_sink.push_back(op);
-            } else if (is_expanding_effect(effect)) {
-                blocked_stamp[op] = kExpandingStamp;
             }
         }
     }
     if (to_sink.empty()) {
         return;
     }
-    assert(to_sink.size() < kExpandingStamp);
+    assert(to_sink.size() < kStop);
 
     for (size_t s = 0; s < to_sink.size(); ++s) {
         const uint32_t op = to_sink[s];
         const auto stamp = static_cast<uint32_t>(s + 1);
         for (uint32_t pred : dependence.predecessors(op)) {
-            if (blocked_stamp[pred] != kExpandingStamp) {
+            if (blocked_stamp[pred] != kStop) {
                 blocked_stamp[pred] = stamp;
             }
         }
         for (uint32_t succ : dependence.successors(op)) {
-            if (blocked_stamp[succ] != kExpandingStamp) {
+            if (blocked_stamp[succ] != kStop) {
                 blocked_stamp[succ] = stamp;
             }
         }
@@ -780,7 +779,7 @@ void sink_neutral_rotations(const HirModule& hir, const detail::ScheduleDependen
 // barrier and is always the sole ready op.
 bool has_rotation_op(const HirModule& hir) {
     return std::ranges::any_of(hir.ops, [](const HeisenbergOp& op) {
-        return op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION;
+        return op.is_rotation() || op.op_type() == OpType::CONDITIONAL_ROTATION;
     });
 }
 
@@ -806,12 +805,7 @@ void ActiveWidthSchedulePass::run(HirModule& hir) {
     incumbent_dense_work_ = incumbent.dense_work;
 
     // Avoid graph construction when no rotation can benefit from scheduling.
-    // A conditioned gate other than a Pauli also keeps the input order: it
-    // moves a coordinate to the runtime Clifford frame, and from there on the
-    // width after a set of independent operations depends on their order and
-    // a neutral rotation can raise it, neither of which the search allows
-    // for. The incumbent statistics still describe the input.
-    if (incumbent_peak_ == 0 || !has_rotation_op(hir) || hir.has_conditioned_gate()) {
+    if (incumbent_peak_ == 0 || !has_rotation_op(hir)) {
         result_peak_ = incumbent_peak_;
         result_dense_work_ = incumbent_dense_work_;
         applied_ = false;

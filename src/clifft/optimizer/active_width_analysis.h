@@ -2,15 +2,13 @@
 
 // Structural active-width analysis for the Heisenberg IR.
 //
-// Active width is num_qubits - dim(S), where S is the unsigned subspace of
-// dormant stabilizers. Tracking S in the initial HIR frame lets a scheduler
-// score candidate orders without building a sampling plan or evolving amplitudes.
+// Tracking the unsigned dormant stabilizers and the number of dormant frame
+// coordinates lets a scheduler score orders without building a sampling plan.
 
 #include "clifft/frontend/hir.h"
 #include "clifft/tableau/pauli_string.h"
 #include "clifft/util/mask_view.h"
 
-#include <cassert>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -234,15 +232,13 @@ enum class WidthEffect : uint8_t {
     ConditionalClifford,
 };
 
-// Schedulers branch on expansions; other effects can be applied eagerly.
-[[nodiscard]] constexpr bool is_expanding_effect(WidthEffect effect) {
-    return effect == WidthEffect::RotationPromote || effect == WidthEffect::InstrumentActivate;
-}
-
 struct WidthTransition {
     uint32_t before = 0;
     uint32_t after = 0;
     WidthEffect effect = WidthEffect::None;
+
+    // Even a RotationNeutral can activate a dormant frame coordinate.
+    [[nodiscard]] bool expands() const { return after > before; }
 };
 
 struct ActiveWidthTrace {
@@ -252,7 +248,8 @@ struct ActiveWidthTrace {
     std::vector<WidthTransition> transitions;
 };
 
-// Shared transition logic for full traces and incremental scheduler scoring.
+// Apply one operation immediately. Complete traces and summaries can defer
+// conditioned Clifford updates while their axes commute with subsequent ops.
 [[nodiscard]] WidthTransition classify_and_apply(const HirModule& hir, const HeisenbergOp& op,
                                                  DormantSubspace& subspace,
                                                  DormantSubspace::UndoLog* undo = nullptr);
@@ -272,8 +269,15 @@ inline bool is_expanding(const HirModule& hir, const HeisenbergOp& op,
     switch (op.op_type()) {
         case OpType::T_GATE:
         case OpType::PHASE_ROTATION:
-        case OpType::CONDITIONAL_ROTATION:
-            return !subspace.commutes_with_all(hir.mask_view(op), &anticommuting_row);
+        case OpType::CONDITIONAL_ROTATION: {
+            const PauliMaskView axis = hir.mask_view(op);
+            // With a dormant frame coordinate, only stabilizer rotations
+            // are guaranteed to leave the width unchanged.
+            if (subspace.frame_coordinates() != 0) {
+                return !subspace.contains(axis);
+            }
+            return !subspace.commutes_with_all(axis, &anticommuting_row);
+        }
         case OpType::INSTRUMENT: {
             if (subspace.commutes_with_all(hir.mask_view(op), &anticommuting_row)) {
                 return false;  // Classical or Active: non-expanding.
@@ -285,18 +289,15 @@ inline bool is_expanding(const HirModule& hir, const HeisenbergOp& op,
     }
 }
 
-// Requires a non-expanding verdict for this op and the current subspace, and
-// a subspace without frame coordinates, which a neutral rotation would
-// activate. For rotations, only the stabilizer-versus-active membership test
-// remains.
+// Requires a non-expanding verdict for this op and the current subspace.
+// With a dormant frame coordinate the probe already established membership.
 inline WidthTransition apply_non_expanding(const HirModule& hir, const HeisenbergOp& op,
                                            DormantSubspace& subspace,
                                            DormantSubspace::UndoLog* undo = nullptr) {
-    assert(subspace.frame_coordinates() == 0);
-    if (op.op_type() == OpType::T_GATE || op.op_type() == OpType::PHASE_ROTATION ||
-        op.op_type() == OpType::CONDITIONAL_ROTATION) {
+    if (op.is_rotation() || op.op_type() == OpType::CONDITIONAL_ROTATION) {
         const uint32_t width = subspace.active_width();
-        const bool stabilizer = subspace.contains(hir.mask_view(op));
+        const bool stabilizer =
+            subspace.frame_coordinates() != 0 || subspace.contains(hir.mask_view(op));
         return {width, width,
                 stabilizer ? WidthEffect::RotationStabilizer : WidthEffect::RotationNeutral};
     }
