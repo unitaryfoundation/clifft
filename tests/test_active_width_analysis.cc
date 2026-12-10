@@ -838,6 +838,30 @@ TEST_CASE("DormantSubspace snapshots restore the exact basis into any subspace o
     }
 }
 
+TEST_CASE("Active width defers a conditioned Clifford until a conflicting rotation",
+          "[active_width][conditioned]") {
+    // The Pauli correction only changes signs and the probe leaves the state
+    // untouched. Applying the pending Z turn too early would charge the second
+    // rotation on qubit 2 for activating an unrelated frame coordinate.
+    const HirModule hir =
+        trace(parse("MX 0 1\nCS rec[-2] 1\nCX rec[-2] 1\nEXP_VAL X1\n"
+                    "R_X(0.3) 2\nMX 3\nR_Y(0.2) 2\nM 2"));
+    const ActiveWidthTrace deferred = analyze_active_width(hir);
+    REQUIRE(deferred.transitions.at(2).effect == WidthEffect::ConditionalClifford);
+    REQUIRE(deferred.transitions.at(7).effect == WidthEffect::RotationNeutral);
+    REQUIRE(deferred.peak_width == 1);
+    REQUIRE(deferred.final_width == 0);
+
+    // When S fires, the X eigenstate becomes a Y eigenstate. The next X
+    // rotation can activate that frame coordinate.
+    const ActiveWidthTrace conflict =
+        analyze_active_width(trace(parse("MX 0 1\nCS rec[-2] 1\nR_X(0.3) 1\nM 1")));
+    REQUIRE(conflict.transitions.at(3).effect == WidthEffect::RotationNeutral);
+    REQUIRE(conflict.transitions.at(3).expands());
+    REQUIRE(conflict.peak_width == 1);
+    REQUIRE(conflict.final_width == 0);
+}
+
 TEST_CASE("summarize_active_width agrees with full trace and dense work across circuits and orders",
           "[active_width]") {
     auto require_summary_matches = [](const HirModule& hir) {
@@ -855,6 +879,23 @@ TEST_CASE("summarize_active_width agrees with full trace and dense work across c
         REQUIRE(summary.peak_width == 0);
         REQUIRE(summary.dense_work == 0.0);
         require_summary_matches(clifford);
+    }
+
+    SECTION("both orders defer a commuting conditioned Clifford") {
+        HirModule hir =
+            trace(parse("MX 0\nCSQRT_X rec[-1] 1\nR_X(0.3) 2\nR_Y(0.2) 2\n"
+                        "R_X(0.3) 3\nM 2"));
+        require_summary_matches(hir);
+        REQUIRE(analyze_active_width(hir).peak_width == 2);
+
+        // Measuring qubit 2 first frees its coordinate for qubit 3.
+        const uint32_t order[] = {0, 1, 2, 3, 5, 4};
+        const ActiveWidthCost summary = summarize_active_width(hir, order);
+        std::swap(hir.ops[4], hir.ops[5]);
+        const ActiveWidthTrace reordered = analyze_active_width(hir);
+        REQUIRE(reordered.peak_width == 1);
+        REQUIRE(summary.peak_width == reordered.peak_width);
+        REQUIRE(summary.dense_work == estimate_dense_work(reordered));
     }
 
     SECTION("random noisy circuits and permuted op orders") {

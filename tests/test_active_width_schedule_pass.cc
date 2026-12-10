@@ -304,6 +304,39 @@ TEST_CASE("Schedule pass reuses a dense coordinate across feedback",
                                 compute_exact_plan_distribution(after));
 }
 
+TEST_CASE("A neutral rotation sinks past a measurement but stops at frame growth",
+          "[schedule_pass][conditioned]") {
+    // R_Y commutes with both the parity measurement and its correction.
+    // Sinking it past the correction would risk activating a frame coordinate.
+    HirModule hir =
+        trace(parse("R_X(0.3) 0\nR_Y(0.2) 0\nMPP Y0*X1\nCSPP rec[-1] Y0*X2\n"
+                    "R_X(0.3) 3\nM 3"));
+    ActiveWidthSchedulePass pass;
+    pass.run(hir);
+    REQUIRE(pass.applied());
+    REQUIRE(pass.result_peak() == 1);
+    const ActiveWidthTrace scheduled = analyze_active_width(hir);
+    REQUIRE(scheduled.transitions.at(3).effect == WidthEffect::MeasureDormantRandom);
+    REQUIRE(scheduled.transitions.at(4).effect == WidthEffect::RotationNeutral);
+    REQUIRE(scheduled.transitions.at(5).effect == WidthEffect::ConditionalClifford);
+}
+
+TEST_CASE("Scheduling across noise preserves the distribution under feedback",
+          "[schedule_pass][conditioned]") {
+    // Moving T past the X error changes its sign on shots where the error fires.
+    HirModule hir =
+        trace(parse("MX 0\nCH rec[-1] 1\nT 1\nX_ERROR(0.2) 1\n"
+                    "R_X(0.3) 2\nM 2\nMY 1"));
+    const SamplingPlan before = sampling::plan_sampling(hir, {.runtime_frame = true});
+    ActiveWidthSchedulePass pass({.noise_transparent = true});
+    pass.run(hir);
+    REQUIRE(pass.applied());
+    REQUIRE(crossed_noise(hir));
+    const SamplingPlan after = sampling::plan_sampling(hir, {.runtime_frame = true});
+    require_distributions_equal(compute_exact_plan_distribution(before),
+                                compute_exact_plan_distribution(after));
+}
+
 // This circuit has rotations and nonzero peak width, so search must run.
 TEST_CASE("Schedule pass builds the dependence relation when something can move",
           "[schedule_pass]") {

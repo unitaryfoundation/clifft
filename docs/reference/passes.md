@@ -230,20 +230,27 @@ construction and final analysis. For per-operation widths, use
 [`clifft.active_width_trace`](python-api.md#clifft.active_width_trace).
 
 On circuits with [conditioned gates](gates.md#conditioned-gates), the scheduler
-can move independent rotations and measurements while preserving the records
-that control each gate. It treats a rotation that can activate a dormant frame
-coordinate as a possible width increase.
+can move commuting measurements and unconditioned rotations around conditioned
+gates. Conditioned gates keep their relative order, and each follows the
+operation that produces its control record. The scheduler treats a rotation
+that can activate a dormant coordinate in the
+[runtime Clifford frame](../theory/runtime-clifford-frame.md) as a possible
+width increase.
 
-The trace and pass statistics bound the width of the HIR order. A conditioned
-Clifford costs no dense width, so the analysis can keep using the stabilizers
-from before the gate while subsequent operations commute with it. For example,
-repeated T teleportation on one Steane block needs at most two active
-coordinates, one for the data and one for the next magic state.
+`active_width_trace` and the pass statistics bound the active width of the HIR
+order. A conditioned Clifford costs no dense width, so the analysis can keep
+using the stabilizers from before the gate while subsequent operations commute
+with it. For example, the analysis bounds repeated T teleportation on one
+Steane block at width 2, one coordinate for the data and one for the next
+magic state.
 
-The [runtime frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
-bounds the lowered actions separately. A smaller HIR peak can still give a
-larger plan bound. Use `clifft.lower(hir, runtime_frame=True, hir_passes=pm)`
-to compare both plans before choosing an order.
+The [runtime-frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
+bounds the lowered actions separately. A plan's `peak_active_width` can exceed
+the trace's peak for the same order. Reordering can also lower the HIR peak
+while raising the plan bound. Pass the unmodified HIR to
+`clifft.lower(hir, runtime_frame=True, hir_passes=pm)` to
+[compare both plans](../guide/compilation.md#plan-and-prepare-execution).
+Running `pm.run(hir)` first overwrites the original order.
 {% endif %}
 
 {% endfor %}

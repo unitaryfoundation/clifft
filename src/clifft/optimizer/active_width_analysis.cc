@@ -105,6 +105,11 @@ class WidthSweep {
     }
 
   private:
+    struct SupportWord {
+        uint64_t x = 0;
+        uint64_t z = 0;
+    };
+
     void flush() {
         for (PauliMaskHandle handle : pending_) {
             const PauliMaskView axis = hir_.pauli_masks.at(handle);
@@ -119,7 +124,7 @@ class WidthSweep {
     const HirModule& hir_;
     DormantSubspace subspace_;
     std::vector<PauliMaskHandle> pending_;
-    std::vector<PauliWord> support_;
+    std::vector<SupportWord> support_;
 };
 
 template <typename VisitOps>
