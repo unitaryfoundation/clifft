@@ -503,11 +503,37 @@ TEST_CASE("A conditioned gate becomes conditional Cliffords on a runtime frame",
         check("H 0 1\nM !0\nCS rec[-1] 1\nH 1\nM 1", 1, 1);
         check("H 0 1\nM 0\nCS !rec[-1] 1\nH 1\nM 1", 1, 1);
     }
-    SECTION("a fault that flips the axis adds the inverse turn on the fault") {
-        check("H 0 1\nM 0\nZ_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1", 2, 1);
-        // A fault that the target's state absorbs does not.
+    SECTION("a fault that flips the axis records the sign on one conditional Clifford") {
+        const auto single_turn = [](const std::string& source) {
+            const SamplingPlan plan = frame_plan(clifft::parse(source));
+            REQUIRE(count_actions<ApplyConditionalClifford>(plan) == 1);
+            for (const auto& planned : plan.actions) {
+                if (const auto* turn = std::get_if<ApplyConditionalClifford>(&planned.action)) {
+                    return *turn;
+                }
+            }
+            FAIL("expected one ApplyConditionalClifford");
+            return ApplyConditionalClifford{};
+        };
+        check("H 0 1\nM 0\nZ_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1", 1, 1);
+        const ApplyConditionalClifford signed_turn =
+            single_turn("H 0 1\nM 0\nZ_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1");
+        REQUIRE(signed_turn.condition.terms().size() == 1);
+        REQUIRE(signed_turn.sign.terms().size() == 1);
+        REQUIRE(signed_turn.condition != signed_turn.sign);
+        // A fault that the target's state absorbs leaves no sign symbol.
         check("H 0 1\nM 0\nX_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1", 1, 1);
+        REQUIRE(single_turn("H 0 1\nM 0\nX_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1")
+                    .sign.terms()
+                    .empty());
         check("H 0\nM 0\nZ_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1", 1, 1);
+        REQUIRE(
+            single_turn("H 0\nM 0\nZ_ERROR(0.25) 1\nCSQRT_Y rec[-1] 1\nM 1").sign.terms().empty());
+        // When the sign parity equals the condition, it folds into the turn direction.
+        check("H 0\nM 0\nCH rec[-1] 0\nM 0", 1, 1);
+        REQUIRE(single_turn("H 0\nM 0\nCH rec[-1] 0\nM 0").sign.terms().empty());
+        check("H 0\nM 0\nCH !rec[-1] 0\nM 0", 1, 1);
+        REQUIRE(single_turn("H 0\nM 0\nCH !rec[-1] 0\nM 0").sign.terms().empty());
     }
     SECTION("a parity record conditions like any other") {
         check("H 0 1 2\nM 0 1\nMPARITY rec[-1] rec[-2]\nCS rec[-1] 2\nH 2\nM 2", 1, 1);
@@ -1990,6 +2016,252 @@ TEST_CASE(
         const SeedRoot root = seed_root_from_seed(8600);
         for (uint32_t batch = 0; batch < kBatches; ++batch) {
             shared.run_batch(root, batch * kCapacity, kCapacity);
+            for (uint32_t lane = 0; lane < kCapacity; ++lane) {
+                const size_t key = uint32_t{shared.detector(lane, 0)} |
+                                   (uint32_t{shared.observable(lane, 0)} << 1);
+                ++counts[key];
+            }
+        }
+        for (size_t key = 0; key < 4; ++key) {
+            CAPTURE(key, expected[key], counts[key]);
+            const double sigma = std::sqrt(expected[key] * (1.0 - expected[key]) / kShots);
+            REQUIRE(std::abs(double(counts[key]) / kShots - expected[key]) <= 6.0 * sigma + 1e-9);
+        }
+    }
+}
+
+TEST_CASE("Signed conditioned quarter turns skip false controls and share across axis signs",
+          "[conditioned][sampling]") {
+    const auto record_patterns = [](const sampling::SharingExecutor& executor,
+                                    uint32_t num_records) {
+        std::vector<uint64_t> rows(executor.surviving_shots(), 0);
+        for (uint32_t lane = 0; lane < rows.size(); ++lane) {
+            uint64_t bits = 0;
+            for (uint32_t col = 0; col < num_records; ++col) {
+                bits |= uint64_t{executor.measurement(lane, col)} << col;
+            }
+            rows[lane] = bits;
+        }
+        return rows;
+    };
+
+    const auto run_and_compare = [&](const std::string& source, uint64_t seed, uint32_t lanes,
+                                     uint32_t max_expected_groups, uint64_t max_expected_splits,
+                                     bool check_exact = true) {
+        CAPTURE(source);
+        const Circuit circuit = clifft::parse(source);
+        const SamplingPlan plan = frame_plan(circuit);
+        if (check_exact) {
+            require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                        compute_exact_plan_distribution(plan));
+        }
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(executable);
+        sampling::SharingExecutor shared(executable, noise, checks, lanes, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        sampling::SharingExecutor independent(executable, noise, checks, lanes, lanes, false,
+                                              nullptr, sampling::kDefaultSharedWorkerStateBudget,
+                                              sampling::BatchOutputMode::Rows);
+        const SeedRoot root = seed_root_from_seed(seed);
+        shared.run_batch(root, 0, lanes);
+        independent.run_batch(root, 0, lanes);
+        REQUIRE(shared.peak_groups() <= max_expected_groups);
+        REQUIRE(shared.num_splits() <= max_expected_splits);
+        REQUIRE(record_patterns(shared, plan.num_visible_records) ==
+                record_patterns(independent, plan.num_visible_records));
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+            for (uint32_t col = 0; col < plan.num_exp_vals; ++col) {
+                REQUIRE(std::abs(shared.exp_val(lane, col) - independent.exp_val(lane, col)) <=
+                        1e-12);
+            }
+        }
+        return record_patterns(shared, plan.num_visible_records);
+    };
+
+    SECTION("false control keeps shots in one group across both axis signs") {
+        // Control is symbolic with probability 1e-9 (always false in this batch),
+        // while the axis sign flips on ~half the shots.
+        const auto rows = run_and_compare(
+            "X_ERROR(1e-9) 0\nM 0\nH 1\nZ_ERROR(0.5) 1\nCSQRT_Y rec[-1] 1\nM 1", 9101, 256, 1, 0);
+        REQUIRE(std::ranges::all_of(rows, [](uint64_t bits) { return (bits & 1U) == 0; }));
+    }
+
+    SECTION("true control keeps shots in one group across both axis signs") {
+        // Control is symbolic with probability 1 - 1e-9 (always true in this batch),
+        // while Z_ERROR(0.5) selects SQRT_Y (M 1 = 1) vs SQRT_Y_DAG (M 1 = 0).
+        const auto rows = run_and_compare(
+            "X_ERROR(0.999999999) 0\nM 0\nH 1\nZ_ERROR(0.5) 1\nCSQRT_Y rec[-1] 1\nM 1", 9102, 256,
+            1, 0);
+        uint32_t ones = 0;
+        for (uint64_t bits : rows) {
+            REQUIRE((bits & 1U) == 1);
+            ones += static_cast<uint32_t>((bits >> 1) & 1U);
+        }
+        // Both signs were exercised and produced opposite measurement outcomes.
+        REQUIRE(ones > 64);
+        REQUIRE(ones < 192);
+    }
+
+    SECTION("mixed control and axis sign split only on the control") {
+        const std::string source = "H 0 1\nM 0\nZ_ERROR(0.5) 1\nCSQRT_Y rec[-1] 1\nM 1";
+        run_and_compare(source, 9103, 256, 2, 1);
+        run_and_compare("H 0 1\nM 0\nZ_ERROR(0.5) 1\nCSQRT_Y !rec[-1] 1\nM 1", 9104, 256, 2, 1);
+    }
+
+    SECTION("commuting runs compose signed turns on distinct and repeated Paulis") {
+        // Two distinct commuting signed turns sharing one control: 8 (control, sign1, sign2)
+        // combinations stay in at most 2 groups.
+        run_and_compare(
+            "H 0 1 2\nM 0\nZ_ERROR(0.5) 1\nZ_ERROR(0.5) 2\n"
+            "CSQRT_Y rec[-1] 1\nCSQRT_Y rec[-1] 2\nM 1 2",
+            9105, 256, 2, 1);
+        // Deterministic check on SharingExecutor directly (not just shared vs
+        // independent, since both take prepare_clifford_run): when control
+        // rec[0] fires, each target measurement is the complement of its sign.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2\nH 3 4\nCZ rec[-2] 3 rec[-1] 4\n"
+                "CSQRT_Y rec[-3] 3 rec[-3] 4\nM 3 4",
+                9112, 256, 2, 1);
+            uint32_t firing = 0;
+            for (uint64_t bits : rows) {
+                if ((bits & 1U) != 0) {
+                    ++firing;
+                    const uint64_t sign0 = (bits >> 1) & 1U;
+                    const uint64_t sign1 = (bits >> 2) & 1U;
+                    REQUIRE(((bits >> 3) & 1U) == (sign0 ^ 1U));
+                    REQUIRE(((bits >> 4) & 1U) == (sign1 ^ 1U));
+                }
+            }
+            REQUIRE(firing > 64);
+        }
+        // Repeated signed turns on the same Pauli with independent controls and opposite bases.
+        run_and_compare(
+            "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\n"
+            "CSQRT_Y rec[-2] 2\nCSQRT_Y rec[-1] 2\nM 2",
+            9106, 256, 2, 1);
+        run_and_compare(
+            "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\n"
+            "CSQRT_Y rec[-2] 2\nCSQRT_Y_DAG rec[-1] 2\nM 2",
+            9107, 256, 2, 1);
+        run_and_compare(
+            "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\n"
+            "CSQRT_Y rec[-2] 2\nZ_ERROR(0.5) 2\nCSQRT_Y_DAG rec[-1] 2\nM 2",
+            9111, 256, 2, 1);
+        // Deterministic check for repeated signed turns on the same Pauli:
+        // when neither fires, M 4 == s1; when both fire, S_Y^dag X^s2 S_Y Z^s1 |+>
+        // = Z^(s1 ^ s2) |+>, so H 4; M 4 == s1 ^ s2.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2 3\nH 4\nCZ rec[-2] 4\nCSQRT_Y rec[-4] 4\n"
+                "CX rec[-1] 4\nCSQRT_Y_DAG rec[-3] 4\nH 4\nM 4",
+                9113, 256, 2, 1);
+            uint32_t neither = 0;
+            uint32_t both = 0;
+            for (uint64_t bits : rows) {
+                const uint64_t c1 = bits & 1U;
+                const uint64_t c2 = (bits >> 1) & 1U;
+                const uint64_t s1 = (bits >> 2) & 1U;
+                const uint64_t s2 = (bits >> 3) & 1U;
+                const uint64_t m = (bits >> 4) & 1U;
+                if (c1 == 0 && c2 == 0) {
+                    ++neither;
+                    REQUIRE(m == s1);
+                } else if (c1 == 1 && c2 == 1) {
+                    ++both;
+                    REQUIRE(m == (s1 ^ s2));
+                }
+            }
+            REQUIRE(neither > 32);
+            REQUIRE(both > 32);
+        }
+    }
+
+    SECTION("non-commuting signed turns combine per-shot frame signs with axis signs") {
+        // The second turn does not commute with the first, so it uses the mapped
+        // path where shot_flips interacts with action.sign, followed by active T
+        // and expectation probes.
+        const std::string source =
+            "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\nCSQRT_Y rec[-2] 2\n"
+            "X_ERROR(0.5) 2\nCSQRT_X rec[-1] 2\nEXP_VAL X2 Y2 Z2\nH 2\nM 2";
+        run_and_compare(source, 9108, 256, 4, 3);
+        const std::string with_t =
+            "H 0 1 2\nM 0 1\nZ_ERROR(0.5) 2\nCSQRT_Y rec[-2] 2\n"
+            "X_ERROR(0.5) 2\nCSQRT_X rec[-1] 2\nT 2\nEXP_VAL X2 Y2 Z2\nH 2\nM 2";
+        run_and_compare(with_t, 9109, 256, 16, 15);
+        // Deterministic check on the mapped path: when both controls fire,
+        // S_X X^s2 S_Y Z^s1 |+> = S_X |1 ^ s1 ^ s2> has MY == s1 ^ s2.
+        {
+            const auto rows = run_and_compare(
+                "MX 0 1 2 3\nH 4\nCZ rec[-2] 4\nCSQRT_Y rec[-4] 4\n"
+                "CX rec[-1] 4\nCSQRT_X rec[-3] 4\nMY 4",
+                9114, 256, 4, 3);
+            uint32_t both = 0;
+            for (uint64_t bits : rows) {
+                const uint64_t c1 = bits & 1U;
+                const uint64_t c2 = (bits >> 1) & 1U;
+                const uint64_t s1 = (bits >> 2) & 1U;
+                const uint64_t s2 = (bits >> 3) & 1U;
+                if (c1 == 1 && c2 == 1) {
+                    ++both;
+                    REQUIRE(((bits >> 4) & 1U) == (s1 ^ s2));
+                }
+            }
+            REQUIRE(both > 32);
+        }
+    }
+
+    SECTION("axis-sign faults count toward divergence only when a frame rotation follows") {
+        const std::string base =
+            "MX 0\nH 1 2 3 4 5 6 7 8\nT 1 2 3 4 5 6 7 8\n"
+            "Z_ERROR(0.5) 1 2 3 4 5 6 7 8\n"
+            "CSQRT_Y rec[-1] 1 rec[-1] 2 rec[-1] 3 rec[-1] 4 "
+            "rec[-1] 5 rec[-1] 6 rec[-1] 7 rec[-1] 8\n";
+        const std::string without_later_t = base + "EXP_VAL Y1\n";
+        const sampling::ExecutablePlan no_later(frame_plan(clifft::parse(without_later_t)));
+        REQUIRE(no_later.trajectory_divergence().expected_sign_faults == 0.0);
+        REQUIRE(no_later.frame_batch_capacity(8192) == 8192);
+        run_and_compare(without_later_t, 9115, 256, 2, 1, /*check_exact=*/false);
+
+        const std::string with_later_t = base + "T 1 2 3 4 5 6 7 8\nEXP_VAL Y1\n";
+        const sampling::ExecutablePlan has_later(frame_plan(clifft::parse(with_later_t)));
+        REQUIRE_THAT(has_later.trajectory_divergence().expected_sign_faults,
+                     Catch::Matchers::WithinAbs(4.0, 1e-12));
+        REQUIRE(has_later.frame_batch_capacity(8192) == 256);
+    }
+
+    SECTION("compacting to syndrome outputs preserves signed conditional Cliffords") {
+        const Circuit circuit = clifft::parse(
+            "H 0 1\nM 0\nZ_ERROR(0.5) 1\nCSQRT_Y rec[-1] 1\nM 1\n"
+            "DETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]\n");
+        const SamplingPlan plan = frame_plan(circuit);
+        const ExactPlanDistribution exact = compute_exact_plan_distribution(plan);
+        require_distributions_equal(compute_dense_circuit_distribution(circuit), exact);
+        std::array<double, 4> expected{};
+        for (const ExactOutcomeEntry& entry : exact.kept_outcomes) {
+            const size_t key =
+                (entry.outcome.detectors & 1U) | ((entry.outcome.observables & 1U) << 1);
+            expected[key] += entry.probability;
+        }
+        const sampling::ExecutablePlan executable(plan);
+        const sampling::ExecutablePlan compact = executable.compact_outputs(
+            sampling::SamplingOutputs{sampling::RecordOutputs::Syndromes},
+            /*early_postselection=*/false, /*survivor_counts=*/false);
+        const sampling::PreparedBatchNoise noise(compact, sampling::BatchNoiseMode::Dense);
+        const sampling::EarlyPostselection checks(compact);
+        constexpr uint32_t kCapacity = 256;
+        constexpr uint32_t kBatches = 40;
+        constexpr uint32_t kShots = kCapacity * kBatches;
+        sampling::SharingExecutor shared(compact, noise, checks, kCapacity, 1, true, nullptr,
+                                         sampling::kDefaultSharedWorkerStateBudget,
+                                         sampling::BatchOutputMode::Rows);
+        std::array<uint32_t, 4> counts{};
+        const SeedRoot root = seed_root_from_seed(9110);
+        for (uint32_t batch = 0; batch < kBatches; ++batch) {
+            shared.run_batch(root, batch * kCapacity, kCapacity);
+            REQUIRE(shared.peak_groups() <= 2);
             for (uint32_t lane = 0; lane < kCapacity; ++lane) {
                 const size_t key = uint32_t{shared.detector(lane, 0)} |
                                    (uint32_t{shared.observable(lane, 0)} << 1);

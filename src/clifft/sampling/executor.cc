@@ -847,18 +847,20 @@ void Executor::execute_action(const ExecutablePlan::ExecuteFrameClifford& action
     if (!evaluate(action.condition)) {
         return;
     }
+    const CliffordRotation rotation = action.sign && evaluate(*action.sign)
+                                          ? invert_clifford_rotation(action.rotation)
+                                          : action.rotation;
     if (action.fixed_by_frame) {
         assert(frame_.has_value() && frame_->running &&
                "frame actions run through run_frame_shot or replay_frame_shot");
         frame_->changed = true;
         if (action.x_only) {
-            frame_->frame.rotate_fixed_x_clifford(plan_->frame_pauli_x(action.pauli),
-                                                  action.rotation);
+            frame_->frame.rotate_fixed_x_clifford(plan_->frame_pauli_x(action.pauli), rotation);
         } else {
-            frame_->frame.rotate_fixed_clifford(plan_->frame_pauli(action.pauli), action.rotation);
+            frame_->frame.rotate_fixed_clifford(plan_->frame_pauli(action.pauli), rotation);
         }
     } else {
-        frame_->frame.rotate_clifford(map_frame_pauli(action.pauli), action.rotation);
+        frame_->frame.rotate_clifford(map_frame_pauli(action.pauli), rotation);
     }
 }
 

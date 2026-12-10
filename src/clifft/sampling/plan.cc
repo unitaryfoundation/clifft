@@ -897,6 +897,7 @@ void SamplingPlan::validate() const {
                         invalid_plan("conditional Clifford has an invalid width or rotation");
                     }
                     validate_expression(*this, actual_definitions, typed.condition, action_index);
+                    validate_expression(*this, actual_definitions, typed.sign, action_index);
                 } else if constexpr (std::is_same_v<T, RotateFramePauli>) {
                     enter_frame(typed.pauli, planned.active_before, action_index);
                     if (planned.active_after > frame_width) {

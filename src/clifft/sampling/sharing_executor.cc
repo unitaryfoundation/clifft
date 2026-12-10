@@ -137,7 +137,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
         // They commute, so a shot's tableau depends only on the set it fires.
         const auto order = checks.action_order();
         uint32_t longest = 0;
-        bool any_repeat = false;
+        bool any_pauli = false;
         for (size_t begin = 0; begin < order.size();) {
             size_t end = begin;
             while (end < order.size() && is_run_turn(plan.actions_[order[end]])) {
@@ -146,19 +146,19 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             if (end - begin >= 2) {
                 clifford_runs_.resize(order.size());
                 run_first_.resize(order.size());
-                run_repeats_.resize(order.size());
+                run_has_paulis_.resize(order.size());
                 clifford_runs_[begin] = static_cast<uint32_t>(end - begin);
                 longest = std::max(longest, clifford_runs_[begin]);
                 std::map<uint32_t, uint32_t> first;
                 for (size_t position = begin; position < end; ++position) {
-                    const uint32_t pauli = std::get<ExecutablePlan::ExecuteFrameClifford>(
-                                               plan.actions_[order[position]])
-                                               .pauli;
+                    const auto& turn = std::get<ExecutablePlan::ExecuteFrameClifford>(
+                        plan.actions_[order[position]]);
                     const auto offset = static_cast<uint32_t>(position - begin);
-                    run_first_[position] = first.try_emplace(pauli, offset).first->second;
-                    run_repeats_[begin] |= run_first_[position] != offset;
+                    run_first_[position] = first.try_emplace(turn.pauli, offset).first->second;
+                    run_has_paulis_[begin] |=
+                        run_first_[position] != offset || turn.sign.has_value();
                 }
-                any_repeat |= run_repeats_[begin] != 0;
+                any_pauli |= run_has_paulis_[begin] != 0;
             }
             begin = std::max(end, begin + 1);
         }
@@ -168,7 +168,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                 throw std::length_error("frame run bits exceed addressable storage");
             }
             run_bits_.resize(size_t{lane_capacity} * stride);
-            if (any_repeat) {
+            if (any_pauli) {
                 run_paulis_.resize(run_bits_.size());
             }
             run_table_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
@@ -304,7 +304,7 @@ uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
             saturating_multiply_u64(plan.num_actions(), 2 * sizeof(uint32_t) + sizeof(uint8_t)));
         const uint64_t turns =
             static_cast<uint64_t>(std::ranges::count_if(plan.actions_, is_run_turn));
-        // The bits are stored twice when a run turns twice about one Pauli.
+        // The bits are stored twice when a run can leave Pauli sign flips.
         bytes = saturating_add_u64(
             bytes,
             saturating_multiply_u64(lane_capacity, 2 * ((turns + 63) / 64) * sizeof(uint64_t)));
@@ -1217,7 +1217,7 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
     const auto order = checks_->action_order();
     const size_t stride = (size_t{length} + 63) / 64;
     std::fill_n(run_bits_.begin(), size_t{active_lanes()} * stride, uint64_t{0});
-    if (run_repeats_[action_index_] != 0) {
+    if (run_has_paulis_[action_index_] != 0) {
         std::fill_n(run_paulis_.begin(), size_t{active_lanes()} * stride, uint64_t{0});
     }
     // Collect only the set bits: most shots fire few of the run's turns.
@@ -1228,14 +1228,22 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
     for (uint32_t k = 0; k < length; ++k) {
         const auto& action = turn(k);
         const auto fires = evaluate(action.condition);
+        const auto signs = action.sign ? evaluate(*action.sign) : std::span<const uint64_t>{};
         const uint32_t first = run_first_[action_index_ + k];
         const size_t bit_word = first / 64;
         const uint64_t bit = uint64_t{1} << (first & 63);
         if (first == k) {
             for (size_t word = 0; word < live_words_.size(); ++word) {
-                for (uint64_t bits = fires[word] & live_words_[word]; bits != 0; bits &= bits - 1) {
+                const uint64_t active = fires[word] & live_words_[word];
+                for (uint64_t bits = active; bits != 0; bits &= bits - 1) {
                     const size_t shot = word * 64 + static_cast<size_t>(std::countr_zero(bits));
                     run_bits_[shot * stride + bit_word] |= bit;
+                }
+                if (action.sign) {
+                    for (uint64_t bits = active & signs[word]; bits != 0; bits &= bits - 1) {
+                        const size_t shot = word * 64 + static_cast<size_t>(std::countr_zero(bits));
+                        run_paulis_[shot * stride + bit_word] |= bit;
+                    }
                 }
             }
             continue;
@@ -1244,10 +1252,13 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
         // on the first turn's bit. Quarter turns add: with none held the shot
         // now holds one, and with one held it holds none. Wherever the sum
         // differs from that by a half turn, the Pauli itself is left over.
-        const bool same_way = action.rotation == turn(first).rotation;
+        const bool same_base = action.rotation == turn(first).rotation;
         for (size_t word = 0; word < live_words_.size(); ++word) {
+            const uint64_t sign_word = action.sign ? signs[word] : uint64_t{0};
             for (uint64_t bits = fires[word] & live_words_[word]; bits != 0; bits &= bits - 1) {
-                const size_t shot = word * 64 + static_cast<size_t>(std::countr_zero(bits));
+                const uint32_t lane = static_cast<uint32_t>(std::countr_zero(bits));
+                const size_t shot = word * 64 + lane;
+                const bool same_way = same_base != (((sign_word >> lane) & 1U) != 0);
                 uint64_t& held = run_bits_[shot * stride + bit_word];
                 if (((held & bit) != 0) == same_way) {
                     run_paulis_[shot * stride + bit_word] ^= bit;
@@ -1319,7 +1330,7 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
 void SharingExecutor::execute_clifford_run(uint32_t length) noexcept {
     const auto order = checks_->action_order();
     const size_t stride = (size_t{length} + 63) / 64;
-    if (run_repeats_[action_index_] != 0) {
+    if (run_has_paulis_[action_index_] != 0) {
         // A Pauli negates the rows a turn about it would change: the X rows
         // where it has Z and the Z rows where it has X. Every turn of the run
         // commutes with it, so it leaves their signs alone.
@@ -1496,6 +1507,10 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameClifford&
         }
         swap_lanes(position_[shot], end_[group] - departing_[group]);
     });
+    if (fired_count == 0) {
+        return;
+    }
+    const auto signs = action.sign ? evaluate(*action.sign) : std::span<const uint64_t>{};
     for (uint32_t index = 0; index < fired_count; ++index) {
         const uint32_t group = fired_groups_[index];
         const uint32_t tail = end_[group] - departing_[group];
@@ -1526,12 +1541,20 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameClifford&
                        "a Pauli fixed by the frame keeps its sign in every shot");
             }
 #endif
+            if (action.sign) {
+                for (uint32_t shot : lanes(fired)) {
+                    if (lane_bit(signs, shot) != 0) {
+                        flip_shot_signs(shot, changed_rows_);
+                    }
+                }
+            }
             continue;
         }
         // Each changed row was multiplied by the shot's image of the Pauli,
-        // so it also takes that image's sign.
+        // so it also takes that image's sign and any per-shot axis sign.
         for (uint32_t shot : lanes(fired)) {
-            if (shot_flips(shot, rows)) {
+            const bool flip = shot_flips(shot, rows) != (action.sign && lane_bit(signs, shot) != 0);
+            if (flip) {
                 flip_shot_signs(shot, changed_rows_);
             }
         }

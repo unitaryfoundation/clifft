@@ -267,7 +267,11 @@ std::string ExecutablePlan::inspect_action(size_t action) const {
                                             frame_pauli_z(typed.pauli).words)
                     << " half_turns="
                     << format_double_roundtrip(0.5 * static_cast<double>(typed.rotation))
-                    << " condition=e" << typed.condition.register_id << " kernel="
+                    << " condition=e" << typed.condition.register_id;
+                if (typed.sign) {
+                    out << " sign=e" << typed.sign->register_id;
+                }
+                out << " kernel="
                     << (typed.x_only           ? "support_x"
                         : typed.fixed_by_frame ? "support"
                                                : "mapped");

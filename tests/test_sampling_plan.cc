@@ -5,6 +5,7 @@
 #include "test_helpers.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <limits>
 #include <stdexcept>
@@ -492,6 +493,86 @@ TEST_CASE("Sampling plan validates runtime frame actions") {
         SamplingPlan plan = valid_frame_plan();
         std::get<ApplyConditionalClifford>(plan.actions[0].action).pauli.x.push_back(0);
         REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+
+    SECTION("conditional Clifford sign references an unknown symbol") {
+        SamplingPlan plan = valid_frame_plan();
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool::symbol(SymbolId{99});
+        REQUIRE_THROWS_AS(plan.validate(), std::invalid_argument);
+    }
+
+    SECTION("conditional Clifford inspection includes sign only when non-false") {
+        SamplingPlan plan = valid_frame_plan();
+        REQUIRE(plan.inspect_action(0).find("sign=") == std::string::npos);
+        REQUIRE(clifft::sampling::ExecutablePlan(plan).inspect_action(0).find("sign=") ==
+                std::string::npos);
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool::symbol(SymbolId{0});
+        REQUIRE_NOTHROW(plan.validate());
+        REQUIRE(plan.inspect_action(0).find("sign=s0") != std::string::npos);
+        const clifft::sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.inspect_action(0).find("sign=e") != std::string::npos);
+    }
+
+    SECTION("lowering folds a constant conditional Clifford sign into the rotation") {
+        SamplingPlan plan = valid_frame_plan();
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign = AffineBool(true);
+        REQUIRE_NOTHROW(plan.validate());
+        const std::string folded = clifft::sampling::ExecutablePlan(plan).inspect_action(0);
+        REQUIRE(folded.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
+        REQUIRE(folded.find(" sign=") == std::string::npos);
+
+        std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
+            AffineBool(true, {SymbolId{0}});
+        REQUIRE_NOTHROW(plan.validate());
+        const std::string mixed = clifft::sampling::ExecutablePlan(plan).inspect_action(0);
+        REQUIRE(mixed.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
+        REQUIRE(mixed.find(" sign=e") != std::string::npos);
+    }
+
+    SECTION("row-sign-only frame Cliffords count toward divergence only before a frame rotation") {
+        const SymbolId control{0};
+        const SymbolId axis_sign{1};
+        const auto make_plan = [&](std::vector<PlannedAction> actions) {
+            SamplingPlan plan;
+            plan.num_qubits = 1;
+            plan.frame_width = 1;
+            for (const PlannedAction& action : actions) {
+                plan.peak_active_width = std::max(plan.peak_active_width, action.active_after);
+            }
+            plan.symbols = {SymbolKind::Presampled, SymbolKind::Presampled};
+            plan.presampled_noise_sites = {
+                PresampledNoiseSite{0.1, {PresampledNoiseOutcome{control, 0.1}}},
+                PresampledNoiseSite{0.4, {PresampledNoiseOutcome{axis_sign, 0.4}}},
+            };
+            plan.actions = std::move(actions);
+            REQUIRE_NOTHROW(plan.validate());
+            return clifft::sampling::ExecutablePlan(plan);
+        };
+        const PlannedAction signed_turn{
+            0, 0,
+            ApplyConditionalClifford{FramePauli{{1}, {0}}, clifft::CliffordRotation::SQRT,
+                                     AffineBool::symbol(control), AffineBool::symbol(axis_sign)}};
+        const PlannedAction pauli_turn{
+            0, 0,
+            ApplyConditionalClifford{FramePauli{{1}, {0}}, clifft::CliffordRotation::PAULI,
+                                     AffineBool::symbol(axis_sign)}};
+        const PlannedAction rotation{0, 1,
+                                     RotateFramePauli{FramePauli{{0}, {1}}, 0.25, AffineBool{}}};
+        const PlannedAction retire{0, 0, clifft::sampling::RetireFrame{}};
+
+        REQUIRE_THAT(make_plan({signed_turn}).trajectory_divergence().expected_sign_faults,
+                     Catch::Matchers::WithinAbs(0.1, 1e-12));
+        REQUIRE_THAT(
+            make_plan({signed_turn, rotation}).trajectory_divergence().expected_sign_faults,
+            Catch::Matchers::WithinAbs(0.5, 1e-12));
+        REQUIRE_THAT(
+            make_plan({signed_turn, retire, rotation}).trajectory_divergence().expected_sign_faults,
+            Catch::Matchers::WithinAbs(0.1, 1e-12));
+        REQUIRE(make_plan({pauli_turn}).trajectory_divergence().expected_sign_faults == 0.0);
+        REQUIRE_THAT(make_plan({pauli_turn, rotation}).trajectory_divergence().expected_sign_faults,
+                     Catch::Matchers::WithinAbs(0.4, 1e-12));
     }
 
     SECTION("frame Pauli has a bit outside the frame") {

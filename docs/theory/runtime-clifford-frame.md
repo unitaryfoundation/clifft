@@ -121,17 +121,15 @@ $P$ maps to $S_Q^{\,m}$ in current coordinates, where $Q = C_j^{-1}(P)$ up to
 sign. Conjugating through the symbolic Pauli frame $P_j(s)$ introduces a
 shot-dependent sign flip $f(s) \in \{0, 1\}$ whenever prior faults or feedback
 anticommute with $P$. Letting $A = S_{\pm Q}$ denote the quarter turn with its
-noiseless reference sign, trajectories with $f = 0$ apply $A^m$ while
-trajectories with $f = 1$ apply $(A^\dagger)^m = A^{-m}$. Since
-
-$$
-m\,(1 - 2f) = (m \oplus f) - f,
-$$
-
-the planner emits at most two conditional Clifford actions on $R_j(s)$: $A$
-conditioned on $m \oplus f$ and $A^\dagger$ conditioned on $f$ (reducing to a
-single action $A$ on $m$ when $f = 0$). As in $T$-region planning, inert $Z$
-factors on dormant $|0\rangle$ coordinates are stripped from $P_j(s)$ before
+noiseless reference sign, trajectories with $m = 0$ skip the turn, while
+trajectories with $m = 1$ apply $A$ when $f = 0$ and $A^\dagger = Q\,A$ (up to
+phase) when $f = 1$. The planner emits a single conditional Clifford action on
+$R_j(s)$ with condition $m$ and axis sign $f$ (omitting $f$ when it is constant
+or reducing it on the $m = 1$ branch). Because $A$ and $A^\dagger$ act on the
+same unsigned tableau rows and differ only by row signs, shared execution keeps
+shots with different axis signs in the same group and records the sign
+difference in their per-shot row-sign bits. As in $T$-region planning, inert
+$Z$ factors on dormant $|0\rangle$ coordinates are stripped from $P_j(s)$ before
 evaluating $f(s)$.
 
 If no runtime frame is active, the conditioned turn initializes one on the

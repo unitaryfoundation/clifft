@@ -758,6 +758,44 @@ def test_shared_sampling_of_repeated_steane_teleportation(blocks: int) -> None:
     np.testing.assert_array_equal(automatic.measurements, forced.measurements)
 
 
+def test_noisy_multi_round_steane_teleportation_emits_one_turn_per_conditioned_gate() -> None:
+    """Later rounds of noisy Steane T teleportation keep one signed turn per gate."""
+    data = range(7)
+    magic = range(7, 14)
+    ancillas = " ".join(map(str, magic))
+    pairs = " ".join(f"{d} {m}" for d, m in zip(data, magic))
+    controls = " ".join(f"rec[-1] {q}" for q in data)
+    one_round = (
+        f"R {ancillas}\nH 7\nT 7\n"
+        + _steane_encode(7)
+        + f"DEPOLARIZE1(0.05) {' '.join(map(str, range(14)))}\n"
+        + f"CX {pairs}\nM(0.02) {ancillas}\n"
+        + "MPARITY rec[-1] rec[-2] rec[-3] rec[-4] rec[-5] rec[-6] rec[-7]\n"
+        + f"CS_DAG {controls}\n"
+    )
+    circuit = "H 0\n" + _steane_encode(0) + one_round * 3 + f"MY {' '.join(map(str, data))}\n"
+    program = clifft.compile(circuit, runtime_frame=True)
+    # 3 rounds * 7 transversal CS_DAG gates lower to exactly 21 signed turns.
+    frame_clifford_lines = [
+        line for line in program.inspect().splitlines() if "FRAME_CLIFFORD" in line
+    ]
+    signed_lines = [line for line in frame_clifford_lines if " sign=" in line]
+    assert len(frame_clifford_lines) == 21
+    assert len(signed_lines) == 21
+    shots = 20_000
+    shared = clifft.sample(program, shots, seed=805, sharing=True)
+    scalar = clifft.sample(program, shots, seed=806, sharing=False)
+    for col in range(shared.measurements.shape[1]):
+        _assert_close_counts(
+            int(shared.measurements[:, col].sum()),
+            int(scalar.measurements[:, col].sum()),
+            shots,
+        )
+    shared_y = shared.measurements[:, -7:].sum(axis=1) % 2
+    scalar_y = scalar.measurements[:, -7:].sum(axis=1) % 2
+    _assert_close_counts(int(shared_y.sum()), int(scalar_y.sum()), shots)
+
+
 def test_steane_t_teleportation_matches_one_circuit_per_branch() -> None:
     decoded = "CS_DAG " + " ".join(f"rec[-1] {q}" for q in range(7)) + "\n"
     one_circuit = clifft.compile(_steane_t_teleportation(decoded), runtime_frame="auto")

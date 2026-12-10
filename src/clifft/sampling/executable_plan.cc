@@ -182,7 +182,11 @@ std::vector<AffineBool> ExecutablePlan::affine_registers() const {
 
 std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) const {
     std::vector<uint8_t> required(num_expression_registers());
-    for (const auto& action : actions_) {
+    // One reverse pass tracks whether a frame rotation follows in the same
+    // live frame and closes required registers across ordered symbol
+    // definitions.
+    bool frame_rotation_follows = false;
+    for (auto it = actions_.rbegin(); it != actions_.rend(); ++it) {
         std::visit(
             [&](const auto& typed) {
                 using T = std::decay_t<decltype(typed)>;
@@ -190,33 +194,39 @@ std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) c
                               std::is_same_v<T, ExecutePromotion>) {
                     required[typed.sign.register_id] = 1;
                 } else if constexpr (std::is_same_v<T, ExecuteFrameRotation>) {
+                    frame_rotation_follows = true;
                     required[typed.sign.register_id] |= frame_signs;
                     if (typed.condition) {
                         required[typed.condition->register_id] |= frame_signs;
                     }
+                } else if constexpr (std::is_same_v<T, ExecuteFrameRetirement>) {
+                    frame_rotation_follows = false;
                 } else if constexpr (std::is_same_v<T, ExecuteFrameClifford>) {
-                    required[typed.condition.register_id] |=
-                        frame_signs && typed.rotation != CliffordRotation::IDENTITY;
+                    if (typed.rotation == CliffordRotation::SQRT ||
+                        typed.rotation == CliffordRotation::SQRT_DAG) {
+                        required[typed.condition.register_id] |= frame_signs;
+                        if (typed.sign && frame_rotation_follows) {
+                            required[typed.sign->register_id] |= frame_signs;
+                        }
+                    } else if (typed.rotation == CliffordRotation::PAULI &&
+                               frame_rotation_follows) {
+                        required[typed.condition.register_id] |= frame_signs;
+                    }
                 } else if constexpr (std::is_same_v<T, ExecuteDynamicFusedRotation>) {
                     for (const auto& sign :
                          dynamic_fused_rotations_[typed.rotation_index].sign_basis) {
                         required[sign.register_id] = 1;
                     }
+                } else if constexpr (std::is_same_v<T, ExecuteSymbolDefinition>) {
+                    for (auto reg : expression_dependencies_.dependent_registers(typed.symbol)) {
+                        if (required[reg]) {
+                            required[typed.value.register_id] = 1;
+                            break;
+                        }
+                    }
                 }
             },
-            action);
-    }
-    // A derived sign input is uniform only when its defining expression is
-    // uniform. Definitions are ordered, so one reverse pass closes this set.
-    for (auto it = actions_.rbegin(); it != actions_.rend(); ++it) {
-        if (const auto* definition = std::get_if<ExecuteSymbolDefinition>(&*it)) {
-            for (auto reg : expression_dependencies_.dependent_registers(definition->symbol)) {
-                if (required[reg]) {
-                    required[definition->value.register_id] = 1;
-                    break;
-                }
-            }
-        }
+            *it);
     }
     return required;
 }

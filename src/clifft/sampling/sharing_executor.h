@@ -321,12 +321,13 @@ class SharingExecutor : public BatchClassicalState {
     // records them on the first turn's bit: what is left is that turn or
     // nothing, and possibly the Pauli itself.
     std::vector<uint32_t> run_first_;
-    // True at the first position of a run that turns twice about some Pauli.
-    std::vector<uint8_t> run_repeats_;
+    // True at the first position of a run that can leave a Pauli sign flip,
+    // from a signed turn or repeated turns about one Pauli.
+    std::vector<uint8_t> run_has_paulis_;
     // One bit per turn of the longest run for every lane: set when the shot
     // applies that turn, after turns about the same Pauli have composed.
     std::vector<uint64_t> run_bits_;
-    // The same layout for the Paulis left over. Empty when no run repeats one.
+    // The same layout for the Paulis left over. Empty when no run can leave one.
     std::vector<uint64_t> run_paulis_;
     // A class is named by its first shot, which indexes the class tables.
     std::vector<uint32_t> run_table_;

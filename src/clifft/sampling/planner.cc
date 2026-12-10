@@ -880,10 +880,9 @@ class FrameRegions {
     // Let U be the turn with its sign s, and split the record bit m and the
     // sign into constants and symbol parities, m = c ^ m' and s = d ^ t. Where
     // c is set, U^m = U (U^-1)^m', so U is applied to every shot and its
-    // inverse takes the condition m'. With A the turn in the fixed direction
-    // d, U is A on the shots with t = 0 and A^-1 on the others, so U^m' counts
-    // m' (1 - 2 t) = (m' ^ t) - t turns of A: the conditional Cliffords A on
-    // m' ^ t and A^-1 on t, and A on m' alone when the sign has no symbols.
+    // inverse takes the condition m'. On shots where m' holds, s and
+    // s ^ m' ^ 1 agree, so the shorter form is kept before emitting one
+    // conditional Clifford with fixed direction d and axis sign t.
     void conditional_quarter_turn(size_t operation, AffineBool condition,
                                   std::span<const uint32_t> lines) {
         ResolvedPauli resolved = resolve_conditioned_pauli(operation, lines);
@@ -913,20 +912,19 @@ class FrameRegions {
             }
             return;
         }
-        const CliffordRotation forward =
-            resolved.sign.constant() ? CliffordRotation::SQRT_DAG : CliffordRotation::SQRT;
-        const CliffordRotation backward =
-            resolved.sign.constant() ? CliffordRotation::SQRT : CliffordRotation::SQRT_DAG;
-        const auto emit_turn = [&](CliffordRotation rotation, AffineBool on) {
-            if (on.terms().empty()) {
-                return;
+        if (!resolved.sign.terms().empty()) {
+            AffineBool reduced_sign = resolved.sign ^ condition ^ true;
+            if (reduced_sign.terms().size() < resolved.sign.terms().size()) {
+                resolved.sign = std::move(reduced_sign);
             }
-            append_frame_action(ApplyConditionalClifford{pauli, rotation, std::move(on)}, lines);
-        };
+        }
+        const CliffordRotation rotation =
+            resolved.sign.constant() ? CliffordRotation::SQRT_DAG : CliffordRotation::SQRT;
         const AffineBool sign_symbols =
             AffineBool::from_canonical_terms(false, resolved.sign.terms());
-        emit_turn(forward, condition ^ sign_symbols);
-        emit_turn(backward, sign_symbols);
+        append_frame_action(ApplyConditionalClifford{std::move(pauli), rotation,
+                                                     std::move(condition), std::move(sign_symbols)},
+                            lines);
     }
 
     // A conditioned non-Clifford rotation exp(-i alpha pi/2 P) on the shots

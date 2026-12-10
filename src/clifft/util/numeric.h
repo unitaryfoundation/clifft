@@ -54,6 +54,10 @@ inline constexpr double kProbTolerance = 1e-12;
 
 enum class CliffordRotation : uint8_t { IDENTITY = 0, SQRT = 1, PAULI = 2, SQRT_DAG = 3 };
 
+constexpr CliffordRotation invert_clifford_rotation(CliffordRotation rotation) noexcept {
+    return static_cast<CliffordRotation>((4U - static_cast<uint8_t>(rotation)) & 3U);
+}
+
 // The IEEE 754 bit trick below assumes that layout. Make it explicit.
 static_assert(std::numeric_limits<double>::is_iec559,
               "Clifft probability validation requires IEEE 754 doubles");
