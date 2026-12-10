@@ -1884,8 +1884,9 @@ NB_MODULE(_clifft_core, m) {
         "        conditioned gates). When the resulting plan does not use a runtime\n"
         "        frame, program.runtime_frame_fallback_reason explains why.\n"
         "    hir_passes: Optional optimization passes to try on a copy of hir.\n"
-        "        Keep the optimized plan if its peak active width is no larger\n"
-        "        than the input plan's. This can require planning twice. Pass\n"
+        "        Passes see the postselection and expected parities used for\n"
+        "        lowering. Keep the optimized plan if its peak active width is\n"
+        "        no larger than the input plan's. This can require planning twice. Pass\n"
         "        statistics describe the attempted optimization even when the\n"
         "        input plan wins. Defaults to None, which plans hir as supplied.\n");
 

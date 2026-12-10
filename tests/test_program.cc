@@ -126,13 +126,15 @@ Circuit signed_pairs(uint32_t pairs, uint32_t plain) {
 
 TEST_CASE("Staged lowering keeps the plan that fits the dense width limit") {
     const sampling::SamplingPlanOptions frame{.runtime_frame = true};
-    auto passes = default_hir_pass_manager();
+    PeepholeFusionPass fusion;
+    HirPassManager peephole;
+    peephole.add_pass(fusion);
     SECTION("squeezing makes the input fit") {
         const auto hir = trace(signed_pairs(0, kDenseActiveWidthLimit));
+        auto passes = default_hir_pass_manager();
         REQUIRE_THROWS_AS(Program::lower(hir, frame), std::overflow_error);
         REQUIRE(Program::lower(hir, frame, &passes).original().peak_active_width() == 1);
-        HirPassManager empty;
-        REQUIRE_THROWS_AS(Program::lower(hir, frame, &empty), std::overflow_error);
+        REQUIRE_THROWS_AS(Program::lower(hir, frame, &peephole), std::overflow_error);
     }
     SECTION("a fused general rotation separates the two halves of a signed region") {
         std::string prepare = "H 0\nM 0\n";
@@ -145,9 +147,6 @@ TEST_CASE("Staged lowering keeps the plan that fits the dense width limit") {
             second += "T_DAG " + b + "\n";
         }
         auto hir = trace(parse(prepare + first + "T 0\n" + second + "R_Z(0.1) 0\n"));
-        PeepholeFusionPass fusion;
-        HirPassManager peephole;
-        peephole.add_pass(fusion);
         const auto selected = Program::lower(hir, frame, &peephole);
         REQUIRE(fusion.fusions() == 1);
         REQUIRE(selected.original().peak_active_width() == 0);

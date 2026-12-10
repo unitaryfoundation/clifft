@@ -441,23 +441,17 @@ the sampling distribution. Passing a circuit-changing pass raises `ValueError`.
 
 ### Plan and prepare execution
 
-A rewrite that reduces the number of gates can still increase the peak active
-width. To try optimizations while keeping the narrower plan, give
-`clifft.lower()` a pass manager and the HIR you want to compare against.
+To inspect the optimized HIR and plan it once, run the passes in place
+and pass the result to `clifft.lower()`.
 
 ```python
 import clifft
 
 hir = clifft.trace(clifft.parse("H 0 1\nT 0 1\nMX 0 1"))
-program = clifft.lower(hir, hir_passes=clifft.default_hir_pass_manager())
+clifft.default_hir_pass_manager().run(hir)
+program = clifft.lower(hir)
 assert program.peak_active_width == 1
 ```
-
-`lower()` runs the passes on a copy and returns a `Program`. It prefers the
-optimized plan on a width tie and uses the other plan if either exceeds the
-dense width limit. This can cost two planning runs. Pass statistics describe
-the attempted rewrites even when the input plan wins. Omit `hir_passes` to
-plan the supplied HIR once, including any changes made by `passes.run(hir)`.
 
 When optimizing for survivor sampling or normalized syndromes, pass
 `postselection_mask`, `normalize_syndromes`, `expected_detectors`, or
@@ -468,9 +462,9 @@ automatically.
 Pass `runtime_frame=True` to `clifft.lower()` to plan on a
 [runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)
 (required for non-Pauli [conditioned gates](#conditioned-gates)). A pass
-can split a commuting $T$ region or start a frame earlier. Passing the
-manager to `lower()` lets the planner compare both versions with the same
-frame setting. Here the original region reduces to width zero.
+can split a commuting $T$ region or start a frame earlier. To keep the
+lower peak active width, give `lower()` the unmodified HIR and a pass
+manager. Here the original region reduces to width zero.
 
 ```python
 import clifft
@@ -479,6 +473,17 @@ hir = clifft.trace(clifft.parse("H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nMX 0 1"))
 program = clifft.lower(hir, runtime_frame=True, hir_passes=clifft.default_hir_pass_manager())
 assert program.original_plan.peak_active_width == 0
 ```
+
+With `hir_passes`, `lower()` tries the passes on a copy using the same
+postselection mask and expected parities as the planner, including any
+overrides passed to `lower()`. It compares the two whole circuits, prefers
+the optimized plan on a width tie, and uses the other plan if one exceeds
+the dense width limit. This can cost two planning runs. Pass statistics
+describe the attempted rewrites even when the input plan wins.
+
+The comparison can miss a better ordering that optimizes only part of the
+circuit. A frame plan's peak width is an upper bound, so the narrower plan
+can still sample more slowly. Benchmark both orders if throughput matters.
 
 `HirModule` does not store the frame setting. Staged lowering accepts a
 boolean and leaves automatic frame selection to `compile()`. To reproduce

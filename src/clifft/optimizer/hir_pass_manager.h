@@ -22,6 +22,7 @@ class HirPassManager {
     void add_pass(std::unique_ptr<HirPass> pass);
     // The caller keeps a borrowed pass alive for the lifetime of the manager.
     void add_pass(HirPass& pass);
+    [[nodiscard]] bool empty() const { return passes_.empty(); }
     void run(HirModule& hir);
 
     // Alternative plans may skip these passes, so they must all preserve

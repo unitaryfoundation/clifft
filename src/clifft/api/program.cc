@@ -97,13 +97,13 @@ namespace {
 sampling::SamplingPlan select_staged_plan(const HirModule& hir,
                                           sampling::SamplingPlanOptions options,
                                           HirPassManager* passes) {
-    if (!passes) {
+    if (!passes || passes->empty()) {
         return sampling::plan_sampling(hir, options);
     }
     passes->require_optimizations();
     sampling::SamplingPlan candidate;
     {
-        HirModule optimized = hir;
+        HirModule optimized = sampling::prepare_hir_for_passes(hir, options);
         passes->run(optimized);
         try {
             candidate = sampling::plan_sampling(optimized, options);
@@ -113,16 +113,20 @@ sampling::SamplingPlan select_staged_plan(const HirModule& hir,
         }
     }
 
-    // Width zero is already optimal, and ties favor the optimized plan.
-    if (candidate.peak_active_width != 0) {
-        try {
-            auto original = sampling::plan_sampling(hir, options);
-            if (original.peak_active_width < candidate.peak_active_width) {
-                return original;
-            }
-        } catch (const std::overflow_error&) {
-            // Only the optimized circuit fits.
+    // Structural width is exact for ordinary plans. Only a runtime frame
+    // can reduce a signed T region further during planning.
+    if (candidate.peak_active_width == 0 ||
+        (!options.runtime_frame &&
+         summarize_active_width(hir).peak_width >= candidate.peak_active_width)) {
+        return candidate;
+    }
+    try {
+        auto original = sampling::plan_sampling(hir, options);
+        if (original.peak_active_width < candidate.peak_active_width) {
+            return original;
         }
+    } catch (const std::overflow_error&) {
+        // Only the optimized circuit fits.
     }
     return candidate;
 }

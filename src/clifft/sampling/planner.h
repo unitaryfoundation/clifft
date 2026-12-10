@@ -27,6 +27,10 @@ struct SamplingPlanOptions {
     bool runtime_frame = false;
 };
 
+// Validate lowering options against the input before giving optimization
+// passes a private copy with the effective postselection and reference bits.
+[[nodiscard]] HirModule prepare_hir_for_passes(const HirModule& hir, SamplingPlanOptions options);
+
 // EXP_VAL probes become plan actions. Exact final-state queries instead retain
 // a coordinate map only for eligible unitary HIR. Instruments become explicit
 // state actions followed by continuation boundaries.

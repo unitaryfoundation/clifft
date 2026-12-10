@@ -1664,7 +1664,9 @@ std::string_view runtime_frame_unsupported_reason(const HirModule& hir) noexcept
     return {};
 }
 
-SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
+namespace {
+
+void resolve_postselection(const HirModule& hir, SamplingPlanOptions& options) {
     if (options.postselection_mask.empty()) {
         options.postselection_mask = hir.postselection.mask;
     }
@@ -1696,6 +1698,36 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     validate_assumptions(hir.postselection.assumed_mask,
                          hir.postselection.assumed_expected_detectors);
     validate_assumptions(hir.postselection.mask, hir.postselection.expected_detectors);
+}
+
+[[noreturn]] void throw_missing_frame(const HirModule& hir, bool runtime_frame) {
+    const auto unsupported = runtime_frame ? runtime_frame_unsupported_reason(hir) : "";
+    throw std::invalid_argument(
+        "a conditioned gate other than a Pauli needs a runtime Clifford frame" +
+        (unsupported.empty() ? "; compile with runtime_frame=True or runtime_frame=\"auto\""
+                             : ", but " + std::string(unsupported)));
+}
+
+}  // namespace
+
+HirModule prepare_hir_for_passes(const HirModule& hir, SamplingPlanOptions options) {
+    resolve_postselection(hir, options);
+    if ((!options.runtime_frame || !runtime_frame_unsupported_reason(hir).empty()) &&
+        hir.has_conditioned_gate()) {
+        throw_missing_frame(hir, options.runtime_frame);
+    }
+    HirModule copy = hir;
+    auto& post = copy.postselection;
+    post.mask.assign(options.postselection_mask.begin(), options.postselection_mask.end());
+    post.expected_detectors.assign(options.expected_detectors.begin(),
+                                   options.expected_detectors.end());
+    post.expected_observables.assign(options.expected_observables.begin(),
+                                     options.expected_observables.end());
+    return copy;
+}
+
+SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
+    resolve_postselection(hir, options);
 
     NoiseSigns noise_signs(hir);
     // Dense copy of the HIR mask being planned, for the coordinate and
@@ -1840,13 +1872,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
             }
             case OpType::CONDITIONAL_CLIFFORD: {
                 if (!regions) {
-                    const std::string_view unsupported =
-                        options.runtime_frame ? runtime_frame_unsupported_reason(hir) : "";
-                    throw std::invalid_argument(
-                        "a conditioned gate other than a Pauli needs a runtime Clifford frame" +
-                        (unsupported.empty() ? "; compile with runtime_frame=True or "
-                                               "runtime_frame=\"auto\""
-                                             : ", but " + std::string(unsupported)));
+                    throw_missing_frame(hir, options.runtime_frame);
                 }
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
                 AffineBool condition = require_record(controller, i);
@@ -1859,13 +1885,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
             }
             case OpType::CONDITIONAL_ROTATION: {
                 if (!regions) {
-                    const std::string_view unsupported =
-                        options.runtime_frame ? runtime_frame_unsupported_reason(hir) : "";
-                    throw std::invalid_argument(
-                        "a conditioned gate other than a Pauli needs a runtime Clifford frame" +
-                        (unsupported.empty() ? "; compile with runtime_frame=True or "
-                                               "runtime_frame=\"auto\""
-                                             : ", but " + std::string(unsupported)));
+                    throw_missing_frame(hir, options.runtime_frame);
                 }
                 const RecordSlot controller{static_cast<uint32_t>(op.controlling_meas())};
                 AffineBool condition = require_record(controller, i) ^ op.is_inverted();
