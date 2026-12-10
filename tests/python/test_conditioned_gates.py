@@ -530,8 +530,7 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     )
     assert np.count_nonzero(expected > 1e-9) > 4
 
-    # Staged runtime-frame passes keep commuting regions intact and match compile().
-    passes = clifft.default_hir_pass_manager(runtime_frame=True)
+    passes = clifft.default_hir_pass_manager()
     passes.add(clifft.RemoveNoisePass())
     hir = clifft.trace(clifft.parse(noisy))
     passes.run(hir)

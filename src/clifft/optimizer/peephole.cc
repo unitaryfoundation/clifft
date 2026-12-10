@@ -246,12 +246,10 @@ inline bool is_blocked(PauliMaskView axis, const HeisenbergOp& op_j, const HirMo
 ///
 /// Pauli noise is transparent for this purpose even when it anti-commutes
 /// with the phase axis: branch by branch it only reverses the rotation
-/// direction, and the matching measurement discards either direction. Other
-/// phase operations and measurements may be crossed only when they commute
-/// with the candidate. A conditional Pauli is transparent only when its
-/// quantum support is disjoint and the ordinary quantum/classical dataflow
-/// proof permits a swap. Classical record consumers are inspected but never
-/// moved. All other operations are conservative barriers.
+/// direction, and the matching measurement discards either direction.
+/// Rotations (including conditioned gates) and measurements must commute
+/// with the candidate. Conditional Paulis also require disjoint support.
+/// Classical record consumers stay in place.
 size_t eliminate_terminal_measurement_phases(HirModule& hir, std::vector<uint8_t>& deleted) {
     size_t eliminated = 0;
 
