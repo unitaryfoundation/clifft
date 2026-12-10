@@ -94,34 +94,29 @@ namespace {
 
 // A rewrite can split a commuting T region or start a runtime frame earlier.
 // Only the planner sees how either change affects the peak active width.
-sampling::SamplingPlan select_staged_plan(const HirModule& hir,
-                                          sampling::SamplingPlanOptions options,
-                                          HirPassManager* passes) {
-    if (!passes || passes->empty()) {
-        return sampling::plan_sampling(hir, options);
-    }
-    passes->require_optimizations();
+template <typename UnoptimizedFn>
+sampling::SamplingPlan select_narrower_plan(const HirModule& optimized,
+                                            sampling::SamplingPlanOptions options,
+                                            UnoptimizedFn&& get_unoptimized) {
     sampling::SamplingPlan candidate;
-    {
-        HirModule optimized = sampling::prepare_hir_for_passes(hir, options);
-        passes->run(optimized);
-        try {
-            candidate = sampling::plan_sampling(optimized, options);
-        } catch (const std::overflow_error&) {
-            // The original may still fit, or its own width error will propagate.
-            return sampling::plan_sampling(hir, options);
-        }
+    try {
+        candidate = sampling::plan_sampling(optimized, options);
+    } catch (const std::overflow_error&) {
+        // The pre-pass HIR may still fit, or its own width error will propagate.
+        return sampling::plan_sampling(get_unoptimized(), options);
     }
-
+    if (candidate.peak_active_width == 0) {
+        return candidate;
+    }
+    const HirModule& unoptimized = get_unoptimized();
     // Structural width is exact for ordinary plans. Only a runtime frame
     // can reduce a signed T region further during planning.
-    if (candidate.peak_active_width == 0 ||
-        (!options.runtime_frame &&
-         summarize_active_width(hir).peak_width >= candidate.peak_active_width)) {
+    if (!options.runtime_frame &&
+        summarize_active_width(unoptimized).peak_width >= candidate.peak_active_width) {
         return candidate;
     }
     try {
-        auto original = sampling::plan_sampling(hir, options);
+        auto original = sampling::plan_sampling(unoptimized, options);
         if (original.peak_active_width < candidate.peak_active_width) {
             return original;
         }
@@ -129,6 +124,18 @@ sampling::SamplingPlan select_staged_plan(const HirModule& hir,
         // Only the optimized circuit fits.
     }
     return candidate;
+}
+
+sampling::SamplingPlan select_staged_plan(const HirModule& hir,
+                                          sampling::SamplingPlanOptions options,
+                                          HirPassManager* passes) {
+    if (!passes || passes->empty()) {
+        return sampling::plan_sampling(hir, options);
+    }
+    passes->require_optimizations();
+    HirModule optimized = sampling::prepare_hir_for_passes(hir, options);
+    passes->run(optimized);
+    return select_narrower_plan(optimized, options, [&]() -> const HirModule& { return hir; });
 }
 
 }  // namespace
@@ -149,15 +156,24 @@ Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions optio
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, const ReconstructionLimits& limits,
-                         std::optional<bool> runtime_frame, bool original_hir_unoptimized) {
+                         std::optional<bool> runtime_frame, const HirModule* unoptimized_hir) {
     const auto plan_on_frame = [&] {
-        if (original_hir_unoptimized) {
-            return sampling::ExecutablePlan(
-                sampling::plan_sampling(original_hir, {.runtime_frame = true}));
+        const sampling::SamplingPlanOptions frame_options{.runtime_frame = true};
+        if (unoptimized_hir == &original_hir) {
+            return sampling::ExecutablePlan(sampling::plan_sampling(original_hir, frame_options));
         }
-        HirModule traced = trace(source);
-        traced.postselection = original_hir.postselection;
-        return sampling::ExecutablePlan(sampling::plan_sampling(traced, {.runtime_frame = true}));
+        std::optional<HirModule> traced;
+        return sampling::ExecutablePlan(
+            select_narrower_plan(original_hir, frame_options, [&]() -> const HirModule& {
+                if (unoptimized_hir != nullptr) {
+                    return *unoptimized_hir;
+                }
+                if (!traced) {
+                    traced.emplace(trace(source));
+                    traced->postselection = original_hir.postselection;
+                }
+                return *traced;
+            }));
     };
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // where a frame is allowed that plan is the original one at any width.
@@ -195,7 +211,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         const bool compare_widths = !runtime_frame.has_value() && data->original.has_value();
         if (compare_widths &&
             data->original->peak_active_width() < kMinOrdinaryWidthForRuntimeFrame) {
-            // Decided without tracing or planning the circuit a second time.
+            // Decided without planning the circuit on a runtime frame.
             reason = "ordinary plan is narrower than " +
                      std::to_string(kMinOrdinaryWidthForRuntimeFrame);
         } else if (const std::string_view unsupported =

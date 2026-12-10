@@ -45,25 +45,25 @@ class Program {
                                        HirPassManager* hir_passes = nullptr);
 
     // original_hir is the trace of source, optionally rewritten by HIR passes
-    // that keep the sampling distribution: reconstruction and the frame plan
-    // both start from source again. When original_hir_unoptimized is true,
-    // original_hir is an unmodified trace of source and the frame plan reuses
-    // it without tracing source again.
+    // that keep the sampling distribution. Reconstruction starts from source
+    // again. When unoptimized_hir is given, runtime-frame planning compares
+    // original_hir against *unoptimized_hir without tracing source again
+    // (passing &original_hir indicates that no passes modified original_hir).
     //
     // An unset reconstruction or runtime_frame selects automatically. With
     // runtime_frame true or unset, the circuit is also planned on a runtime
-    // Clifford frame. HIR passes split the regions a frame reduces, so that
-    // plan starts from an unoptimized trace of source. When the plan carries a
-    // frame it becomes the original plan: always for true, and for the
-    // automatic choice when the ordinary plan is unavailable or enough wider.
-    // A circuit with a conditioned gate other than a Pauli has no ordinary
-    // plan: it takes the frame plan under either setting, and runtime_frame
-    // false throws std::invalid_argument.
+    // Clifford frame, keeping the narrower of the post-pass and pre-pass frame
+    // plans (preferring the post-pass plan on ties). When the selected plan
+    // carries a frame it becomes the original plan: always for true, and for
+    // the automatic choice when the ordinary plan is unavailable or enough
+    // wider. A circuit with a conditioned gate other than a Pauli has no
+    // ordinary plan: it takes the frame plan under either setting, and
+    // runtime_frame false throws std::invalid_argument.
     [[nodiscard]] static Program compile(const Circuit& source, const HirModule& original_hir,
                                          std::optional<bool> reconstruction = std::nullopt,
                                          const ReconstructionLimits& limits = {},
                                          std::optional<bool> runtime_frame = false,
-                                         bool original_hir_unoptimized = false);
+                                         const HirModule* unoptimized_hir = nullptr);
 
     [[nodiscard]] bool has_original() const noexcept;
     [[nodiscard]] bool has_sampling_plan(bool keep_records) const noexcept;

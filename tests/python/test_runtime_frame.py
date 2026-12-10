@@ -571,24 +571,32 @@ def test_runtime_frame_plans_a_circuit_too_wide_for_the_ordinary_plan() -> None:
     assert result.detectors.shape == (256, 70)
 
 
-def test_runtime_frame_is_planned_before_the_passes() -> None:
+def test_compile_selects_the_narrower_runtime_frame_plan() -> None:
     text = _signed_pairs(pairs=4, plain=2)
     frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
     unoptimized = clifft.compile(text, hir_passes=None, reconstruction=False, runtime_frame=True)
-    assert frame.original_plan.inspect() == unoptimized.original_plan.inspect()
-    # The passes reorder this circuit: the ordinary plans differ, the frame
-    # plans do not.
-    explicit = clifft.compile(
-        text,
-        hir_passes=clifft.default_hir_pass_manager(),
-        reconstruction=False,
+    assert unoptimized.original_plan.peak_active_width == 2
+    assert frame.original_plan.uses_runtime_frame
+    assert frame.original_plan.peak_active_width == 1
+    staged = clifft.lower(
+        clifft.trace(clifft.parse(text)),
         runtime_frame=True,
+        hir_passes=clifft.default_hir_pass_manager(),
     )
-    assert explicit.original_plan.inspect() == frame.original_plan.inspect()
-    assert (
-        clifft.compile(text, reconstruction=False).original_plan.inspect()
-        != clifft.compile(text, hir_passes=None, reconstruction=False).original_plan.inspect()
+    assert frame.original_plan.inspect() == staged.original_plan.inspect()
+
+    # Wide independent T layers beside signed pairs squeeze to width 1 on a frame.
+    wide_plain = clifft.compile(
+        _signed_pairs(pairs=90, plain=35), reconstruction=False, runtime_frame=True
     )
+    assert wide_plain.original_plan.uses_runtime_frame
+    assert wide_plain.original_plan.peak_active_width == 1
+    assert clifft.sample(wide_plain, 64, seed=7).measurements.shape == (64, 125)
+
+    # When passes split a signed region into a wider plan, compile() keeps the pre-pass plan.
+    kept = clifft.compile(RANDOM_OUTCOME, reconstruction=False, runtime_frame=True)
+    assert kept.original_plan.uses_runtime_frame
+    assert kept.original_plan.peak_active_width == 0
 
 
 def test_runtime_frame_keeps_normalized_syndromes() -> None:

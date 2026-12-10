@@ -27,8 +27,8 @@ program = clifft.compile("H 0\nT 0\nM 0", hir_passes=pm)
 Each override replaces the corresponding pass in its original position,
 regardless of the order of `overrides`. The manager retains the supplied
 instances, so pass statistics such as `phase.output_t_count` remain accessible
-when `compile()` builds an ordinary plan. Duplicate pass types and passes
-outside the default pipeline raise `ValueError`.
+after compilation. Duplicate pass types and passes outside the default pipeline
+raise `ValueError`.
 
 For other pass choices or ordering, build a custom pipeline:
 
@@ -43,21 +43,20 @@ pm.add(clifft.StatevectorSqueezePass())
 pm.add(clifft.ActiveWidthSchedulePass())
 ```
 
-Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
-defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
-or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
-and reconstructed plans start from the source circuit and manage their own
-optimization, so `compile()` skips `hir_passes` when no ordinary plan is built.
+Supply the manager as `hir_passes=pm` to `clifft.compile()` (or to
+`clifft.lower(hir, ..., hir_passes=pm)` in the staged API) to replace the
+defaults on the original plan. Omit any pass you want to disable, or use
+`hir_passes=None` to skip HIR optimization. Reconstructed candidates start from
+the source circuit and run their own cleanup passes.
 
-The width estimates used by individual passes do not account for the
-reductions a runtime frame can make across a commuting $T$ region. In the
-staged API, `clifft.lower(hir, runtime_frame=True, hir_passes=pm)` tries the
-passes on a copy and keeps the plan with the lower peak active width,
-preferring the optimized plan on a tie. See
-[Plan and prepare execution](../guide/compilation.md#plan-and-prepare-execution)
-for the planning cost and ordinary lowering options. Both entry points reject
-passes that change what the circuit samples. Apply those directly with
-`pm.run(hir)` before lowering, as shown in
+The width estimates used by individual passes do not account for the reductions
+a runtime frame can make across a commuting $T$ region. When planning on a
+runtime frame, both `compile()` and `lower(..., hir_passes=pm)` keep the
+pre-pass plan if the passes widen `peak_active_width`, preferring the optimized
+plan on a tie; see
+[Plan and prepare execution](../guide/compilation.md#plan-and-prepare-execution).
+Both entry points reject passes that change what the circuit samples. Apply
+those directly with `pm.run(hir)` before lowering, as shown in
 [Optimize the HIR](../guide/compilation.md#optimize-the-hir).
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
@@ -246,11 +245,12 @@ magic state.
 
 The [runtime-frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
 bounds the lowered actions separately. A plan's `peak_active_width` can exceed
-the trace's peak for the same order. Reordering can also lower the HIR peak
-while raising the plan bound. Pass the unmodified HIR to
-`clifft.lower(hir, runtime_frame=True, hir_passes=pm)` to
-[compare both plans](../guide/compilation.md#plan-and-prepare-execution).
-Running `pm.run(hir)` first overwrites the original order.
+the trace's peak for the same order, and reordering can lower the HIR peak
+while raising the plan bound. `clifft.compile()` and
+`clifft.lower(hir, runtime_frame=True, hir_passes=pm)`
+[compare the pre-pass and optimized plans](../guide/compilation.md#plan-and-prepare-execution)
+and keep the lower bound; running `pm.run(hir)` in place overwrites the
+original order.
 {% endif %}
 
 {% endfor %}

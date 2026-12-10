@@ -543,27 +543,44 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     )
 
 
-def test_compile_skips_hir_passes_on_a_conditioned_circuit() -> None:
-    # The two T gates fuse to an S, which the peephole pass counts.
-    text = "H 0 1\nT 1\nT 1\nM 0\nCS rec[-1] 1\nH 1\nM 1\n"
-
+def test_compile_optimizes_a_conditioned_circuit_and_keeps_the_narrower_plan() -> None:
+    # Cancelling T and T_DAG across an independent conditioned S drops width from 1 to 0.
+    cancel_text = "H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nT_DAG 1\nMX 1 2\n"
     peephole = clifft.PeepholeFusionPass()
-    passes = clifft.HirPassManager()
-    passes.add(peephole)
-    passes.run(clifft.trace(clifft.parse(text)))
-    assert peephole.fusions == 1
+    passes = clifft.default_hir_pass_manager(overrides=[peephole])
+    optimized = clifft.compile(cancel_text, hir_passes=passes, runtime_frame=True)
+    unoptimized = clifft.compile(cancel_text, hir_passes=None, runtime_frame=True)
+    assert peephole.cancellations == 1
+    assert unoptimized.original_plan.peak_active_width == 1
+    assert optimized.original_plan.peak_active_width == 0
+    assert (
+        clifft.compile(cancel_text, runtime_frame=True).original_plan.inspect()
+        == optimized.original_plan.inspect()
+    )
+    records = [f"{value:03b}" for value in range(8)]
+    np.testing.assert_allclose(
+        clifft.record_probabilities(optimized, records),
+        clifft.record_probabilities(unoptimized, records),
+        atol=1e-12,
+    )
 
-    # Conditioned circuits build only a frame plan, so ordinary-plan HIR passes
-    # are skipped and the compiled plan matches hir_passes=None.
-    peephole = clifft.PeepholeFusionPass()
-    passes = clifft.HirPassManager()
-    passes.add(peephole)
-    program = clifft.compile(text, hir_passes=passes, runtime_frame=True)
-    assert peephole.fusions == 0
-    unoptimized = clifft.compile(text, hir_passes=None, runtime_frame=True)
-    assert program.original_plan.inspect() == unoptimized.original_plan.inspect()
-    default_compiled = clifft.compile(text, runtime_frame=True)
-    assert default_compiled.original_plan.inspect() == unoptimized.original_plan.inspect()
+    # Scheduling delays T 1 until after M 2 so both rotations reuse one dense coordinate.
+    schedule_text = "MX 0\nCH rec[-1] 1\nT 1\nR_PAULI(0.25) X2\nM 2\nM 1\n"
+    scheduled = clifft.compile(schedule_text, runtime_frame=True)
+    unscheduled = clifft.compile(schedule_text, hir_passes=None, runtime_frame=True)
+    assert unscheduled.original_plan.peak_active_width == 2
+    assert scheduled.original_plan.peak_active_width == 1
+    np.testing.assert_allclose(
+        clifft.record_probabilities(scheduled, records),
+        clifft.record_probabilities(unscheduled, records),
+        atol=1e-12,
+    )
+
+    # Moving feedback earlier widens this frame plan in place; compile() keeps width 0.
+    widen_text = "H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nT 2\nCS rec[-1] 0\nMX 0 1\n"
+    kept = clifft.compile(widen_text, runtime_frame=True)
+    assert kept.original_plan.uses_runtime_frame
+    assert kept.original_plan.peak_active_width == 0
 
 
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
@@ -591,20 +608,25 @@ def test_lower_plans_a_conditioned_circuit_on_request() -> None:
     with pytest.raises(ValueError, match="runtime_frame=True"):
         clifft.lower(hir)
 
-    # compile plans the frame from a trace without passes, as this HIR is.
-    compiled = clifft.compile(text, runtime_frame=True)
+    # Without passes, compile() and lower() produce the same unoptimized frame plan.
+    unoptimized = clifft.compile(text, hir_passes=None, runtime_frame=True)
     staged = clifft.lower(hir, runtime_frame=True)
     assert staged.original_plan.uses_runtime_frame
     assert staged.runtime_frame_fallback_reason == ""
-    assert staged.original_plan.inspect() == compiled.original_plan.inspect()
+    assert staged.original_plan.inspect() == unoptimized.original_plan.inspect()
     assert np.array_equal(
         clifft.sample(staged, 2000, seed=5).measurements,
-        clifft.sample(compiled, 2000, seed=5).measurements,
+        clifft.sample(unoptimized, 2000, seed=5).measurements,
     )
 
-    # A caller's passes run before the plan.
+    # Default compile() matches lower() with default_hir_pass_manager().
+    compiled = clifft.compile(text, runtime_frame=True)
+    selected = clifft.lower(hir, runtime_frame=True, hir_passes=clifft.default_hir_pass_manager())
+    assert compiled.original_plan.inspect() == selected.original_plan.inspect()
+
+    # Running passes in place before lower() preserves the distribution.
     records = [f"{value:03b}" for value in range(8)]
-    expected = clifft.record_probabilities(compiled, records)
+    expected = clifft.record_probabilities(unoptimized, records)
     assert np.count_nonzero(expected > 1e-9) > 4
     clifft.default_hir_pass_manager().run(hir)
     optimized = clifft.lower(hir, runtime_frame=True)
@@ -612,6 +634,7 @@ def test_lower_plans_a_conditioned_circuit_on_request() -> None:
     np.testing.assert_allclose(
         clifft.record_probabilities(optimized, records), expected, atol=1e-12
     )
+    np.testing.assert_allclose(clifft.record_probabilities(compiled, records), expected, atol=1e-12)
 
 
 def test_the_staged_reference_shot_takes_the_runtime_frame() -> None:

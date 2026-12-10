@@ -346,7 +346,7 @@ nb::ndarray<nb::numpy, T, nb::c_contig> vec_to_numpy(std::vector<T> vec,
 
 struct PreparedCircuit {
     clifft::HirModule hir;
-    bool unoptimized = false;
+    std::optional<clifft::HirModule> unoptimized_hir;
 };
 
 PreparedCircuit prepare_circuit_for_lowering(
@@ -367,35 +367,35 @@ PreparedCircuit prepare_circuit_for_lowering(
         std::ranges::any_of(postselection_mask, [](uint8_t flag) { return flag != 0; });
     const bool reference_before_passes = normalize_syndromes && has_postselection;
     if (reference_before_passes) {
-        // hir is still the untouched trace of circuit, so a frame reference
-        // can plan from it without re-tracing.
-        auto reference = clifft::compute_reference_syndrome(hir, reconstruction_source, {},
-                                                            runtime_frame, nullptr);
+        auto reference =
+            clifft::compute_reference_syndrome(hir, reconstruction_source, {}, runtime_frame);
         expected_detectors = std::move(reference.detectors);
         expected_observables = std::move(reference.observables);
     }
     hir.postselection.mask.assign(postselection_mask.begin(), postselection_mask.end());
     hir.postselection.expected_detectors = expected_detectors;
     hir.postselection.expected_observables = expected_observables;
-    // Only a frame plan applies a conditioned gate other than a Pauli, so
-    // compile() builds no ordinary plan for hir_passes to optimize.
-    const bool frame_plan_only = runtime_frame && hir.has_conditioned_gate();
-    const bool passes_ran = hir_passes != nullptr && !frame_plan_only;
-    if (passes_ran) {
+    std::optional<clifft::HirModule> unoptimized_hir;
+    if (hir_passes != nullptr && !hir_passes->empty()) {
+        if (runtime_frame) {
+            unoptimized_hir.emplace(hir);
+        }
         hir_passes->run(hir);
     }
     if (normalize_syndromes && !reference_before_passes) {
-        // Re-trace from circuit for a frame reference only if HIR passes
-        // modified hir; otherwise hir is already the untouched trace.
-        const clifft::Circuit* frame_source = runtime_frame && passes_ran ? &circuit : nullptr;
-        auto reference = clifft::compute_reference_syndrome(hir, reconstruction_source, {},
-                                                            runtime_frame, frame_source);
+        auto reference =
+            clifft::compute_reference_syndrome(hir, reconstruction_source, {}, runtime_frame,
+                                               unoptimized_hir ? &*unoptimized_hir : nullptr);
         expected_detectors = std::move(reference.detectors);
         expected_observables = std::move(reference.observables);
         hir.postselection.expected_detectors = expected_detectors;
         hir.postselection.expected_observables = expected_observables;
+        if (unoptimized_hir) {
+            unoptimized_hir->postselection.expected_detectors = expected_detectors;
+            unoptimized_hir->postselection.expected_observables = expected_observables;
+        }
     }
-    return {std::move(hir), !passes_ran};
+    return {std::move(hir), std::move(unoptimized_hir)};
 }
 
 clifft::HirModule prepare_hir_for_lowering(const std::string& stim_text,
@@ -1930,8 +1930,10 @@ NB_MODULE(_clifft_core, m) {
             const auto prepared = prepare_circuit_for_lowering(
                 circuit, postselection_mask, normalize_syndromes, hir_passes, expected_detectors,
                 expected_observables, reconstruction != false, runtime_frame != false);
+            const clifft::HirModule* unoptimized =
+                prepared.unoptimized_hir ? &*prepared.unoptimized_hir : &prepared.hir;
             return clifft::Program::compile(circuit, prepared.hir, reconstruction, {},
-                                            runtime_frame, prepared.unoptimized);
+                                            runtime_frame, unoptimized);
         },
         nb::arg("stim_text"), nb::arg("postselection_mask") = std::vector<uint8_t>{},
         nb::arg("expected_detectors") = std::vector<uint8_t>{},
@@ -1959,9 +1961,10 @@ NB_MODULE(_clifft_core, m) {
         "    expected_observables: Optional noiseless reference parities for observables.\n"
         "    normalize_syndromes: If True, auto-compute reference parities from a\n"
         "        noiseless reference shot (mutually exclusive with explicit parities).\n"
-        "    hir_passes: Optional HirPassManager of optimization passes for the\n"
-        "        ordinary plan. A pass that changes the sampling distribution\n"
-        "        raises ValueError.\n"
+        "    hir_passes: Optional HirPassManager of optimization passes. On a\n"
+        "        runtime Clifford frame, compile() keeps the pre-pass plan if\n"
+        "        optimization widens peak active width. A pass that changes the\n"
+        "        sampling distribution raises ValueError.\n"
         "    reconstruction: 'auto' (default), True, or False. 'auto' selects bounded\n"
         "        output-specific CPU sampling plans when they reduce active width or\n"
         "        estimated work without harming postselected rejection. True uses\n"

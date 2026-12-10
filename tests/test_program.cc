@@ -173,20 +173,27 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(frame.num_visible_records() == ordinary.num_visible_records());
     REQUIRE(&frame.sampling_plan(true) == &frame.original());
 
-    // The frame plan starts from the source circuit, whatever passes ran on
-    // the given HIR, unless original_hir_unoptimized tells compile() to reuse
-    // original_hir without re-tracing.
+    // Runtime-frame compilation prefers the post-pass plan on a width tie and
+    // falls back to the pre-pass HIR when optimization widens peak active width.
     HirModule optimized = hir;
     default_hir_pass_manager().run(optimized);
     const std::string after_passes =
         sampling::ExecutablePlan(sampling::plan_sampling(optimized, {.runtime_frame = true}))
             .inspect();
     REQUIRE(after_passes != frame.original().inspect());
-    REQUIRE(Program::compile(source, optimized, false, {}, true).original().inspect() ==
-            frame.original().inspect());
-    REQUIRE(Program::compile(source, optimized, false, {}, true, /*original_hir_unoptimized=*/true)
+    REQUIRE(Program::compile(source, optimized, false, {}, true, &hir).original().inspect() ==
+            after_passes);
+
+    const Circuit wider_after_passes = parse("H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nH 0 1\nM 0 1\n");
+    const HirModule wider_pre_pass = trace(wider_after_passes);
+    HirModule wider_post_pass = wider_pre_pass;
+    default_hir_pass_manager().run(wider_post_pass);
+    REQUIRE(Program::compile(wider_after_passes, wider_post_pass, false, {}, true, &wider_pre_pass)
                 .original()
-                .inspect() == after_passes);
+                .peak_active_width() == 0);
+    REQUIRE(Program::compile(wider_after_passes, wider_post_pass, false, {}, true, &wider_post_pass)
+                .original()
+                .peak_active_width() == 1);
 
     // A circuit without a sign that varies keeps its ordinary plan.
     const Circuit fixed = parse("H 0 1\nT 0 1\nCX 0 1\nT 1\nH 0 1\nM 0 1\n");
@@ -322,45 +329,44 @@ TEST_CASE("Frame selection names the limit that leaves a T region unreduced",
     }
 }
 
-TEST_CASE("Frame selection keeps an ordinary plan beside a T region left unreduced",
+TEST_CASE("Frame selection optimizes past an unreduced T region and records frame overflow",
           "[reconstruction]") {
     // A signed Bell pair starts a frame, and the spare measurement ends its
-    // region. Then a T layer and its inverse on fresh |+> qubits give the
-    // frame planner one axis per qubit, and two T gates about the product of
-    // all of them couple every pair of axes. With 640 qubits that is more
-    // pairs than the reducer's term limit. Unreduced, the region needs an
-    // active qubit per axis in every shot, so the frame plan fails. The
-    // peephole pass cancels the layer and fuses the two T gates into a
-    // Clifford, so the ordinary plan needs one active qubit, for the pair.
-    const auto compile = [](uint32_t fresh) {
-        std::string text = "H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nH 2\nM 2\n";
-        std::string chain;
-        std::string unchain;
-        for (uint32_t q = 3; q < 3 + fresh; ++q) {
-            const std::string name = std::to_string(q);
-            text += "H " + name + "\nT " + name + "\nT_DAG " + name + "\n";
-            if (q + 1 < 3 + fresh) {
-                const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
-                chain += step;
-                unchain = step + unchain;
-            }
+    // region. On 640 fresh |+> qubits, a T/T_DAG layer plus two T gates about
+    // their product exceed the frame reducer's term limit before optimization,
+    // whereas PeepholeFusionPass cancels the layer so the frame plan reduces
+    // the signed Bell pair to width zero.
+    std::string text = "H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nH 2\nM 2\n";
+    std::string chain;
+    std::string unchain;
+    constexpr uint32_t kFresh = 640;
+    for (uint32_t q = 3; q < 3 + kFresh; ++q) {
+        const std::string name = std::to_string(q);
+        text += "H " + name + "\nT " + name + "\nT_DAG " + name + "\n";
+        if (q + 1 < 3 + kFresh) {
+            const std::string step = "CX " + name + " " + std::to_string(q + 1) + "\n";
+            chain += step;
+            unchain = step + unchain;
         }
-        const std::string last = std::to_string(2 + fresh);
-        text += chain + "T " + last + "\nT " + last + "\n" + unchain + "MPP X0*X1\n";
-        const Circuit source = parse(text);
-        HirModule hir = trace(source);
-        PeepholeFusionPass().run(hir);
-        return Program::compile(source, hir, false, {}, true);
-    };
-    const Program reduced = compile(8);
-    REQUIRE(reduced.original().uses_runtime_frame());
-    REQUIRE(reduced.runtime_frame_fallback_reason().empty());
-
-    const Program program = compile(640);
-    REQUIRE_FALSE(program.original().uses_runtime_frame());
-    REQUIRE(program.original().peak_active_width() == 1);
+    }
+    const std::string last = std::to_string(2 + kFresh);
+    text += chain + "T " + last + "\nT " + last + "\n" + unchain + "MPP X0*X1\n";
+    const Circuit source = parse(text);
+    const HirModule raw_hir = trace(source);
     const std::string limit = std::to_string(phase_detail::WideBudget().max_terms);
-    REQUIRE(program.runtime_frame_fallback_reason().find(limit) != std::string::npos);
+    try {
+        (void)Program::compile(source, raw_hir, false, {}, true, &raw_hir);
+        FAIL("unoptimized 640-axis coupled region must exceed the term limit");
+    } catch (const std::overflow_error& overflow) {
+        REQUIRE(std::string_view(overflow.what()).find(limit) != std::string_view::npos);
+    }
+
+    HirModule optimized_hir = raw_hir;
+    PeepholeFusionPass().run(optimized_hir);
+    const Program reduced = Program::compile(source, optimized_hir, false, {}, true, &raw_hir);
+    REQUIRE(reduced.original().uses_runtime_frame());
+    REQUIRE(reduced.original().peak_active_width() == 0);
+    REQUIRE(reduced.runtime_frame_fallback_reason().empty());
 }
 
 TEST_CASE("The reference shot keeps the frame planner's error beside the ordinary one",
@@ -900,14 +906,15 @@ TEST_CASE(
                     "\nDETECTOR rec[-1]\n";
         }
         const auto chained_source = parse(text);
-        auto chained_hir = trace(chained_source);
+        const auto unoptimized_hir = trace(chained_source);
+        auto chained_hir = unoptimized_hir;
         default_hir_pass_manager().run(chained_hir);
         const auto ref =
-            compute_reference_syndrome(chained_hir, nullptr, {}, true, &chained_source);
+            compute_reference_syndrome(chained_hir, nullptr, {}, true, &unoptimized_hir);
         REQUIRE(ref.detectors.size() == kPairs);
         // It is the reference of the frame planned from the circuit's own trace.
         REQUIRE(ref.detectors ==
-                compute_reference_syndrome(trace(chained_source), nullptr, {}, true).detectors);
+                compute_reference_syndrome(unoptimized_hir, nullptr, {}, true).detectors);
     }
 
     // The frame plan of a reference states a bound that its one shot can
@@ -927,8 +934,8 @@ TEST_CASE(
             "H 0 1 2 3 4 5 6 7\nMPP Z0*Z1 Z2*Z3 Z4*Z5 Z6*Z7\nT 0 2 4 6\nT_DAG 1 3 5 7\nR_X(0.2)" +
             rotated + "\n" + parity +
             "\nMPAD 1\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n");
-        const auto ref = compute_reference_syndrome(trace(widening_source), &widening_source, {},
-                                                    true, &widening_source);
+        const auto ref =
+            compute_reference_syndrome(trace(widening_source), &widening_source, {}, true);
         REQUIRE(ref.detectors == std::vector<uint8_t>{1});
         REQUIRE(ref.observables == std::vector<uint8_t>{1});
     }

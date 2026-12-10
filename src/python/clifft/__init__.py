@@ -512,13 +512,14 @@ def compile(
         expected_observables: Optional noiseless reference parities for observables.
         normalize_syndromes: If True, auto-compute reference parities from a
             noiseless reference shot (mutually exclusive with explicit parities).
-        hir_passes: HirPassManager of optimization passes for the ordinary
-            (sequential) plan. Defaults to ``default_hir_pass_manager()``. Pass
-            ``None`` to skip. Runtime-frame and reconstructed plans start from
-            the source circuit and manage their own optimization, so
-            ``hir_passes`` is skipped when no ordinary plan is built (for
-            example, circuits with non-Pauli conditioned gates). Passes that
-            change the sampling distribution (such as ``RemoveNoisePass`` or
+        hir_passes: HirPassManager of optimization passes. Defaults to
+            ``default_hir_pass_manager()``. Pass ``None`` to skip HIR
+            optimization. On runtime-frame plans, ``compile()`` compares the
+            optimized and pre-pass plans and keeps the narrower
+            ``peak_active_width`` (preferring the optimized plan on ties);
+            reconstructed candidates start from the source circuit and run
+            their own cleanup passes. Passes that change the sampling
+            distribution (such as ``RemoveNoisePass`` or
             ``DropNonUnitaryPass``) raise ``ValueError``; run them on the
             traced HIR and call ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
@@ -548,9 +549,8 @@ def compile(
             ``False`` raises ``ValueError``. The frame plan replaces the
             original plan, so ``program.original_plan.uses_runtime_frame``
             reports the choice and ``program.runtime_frame_fallback_reason``
-            explains a plan without one. The frame is planned from the circuit
-            before ``hir_passes`` run; with a non-Pauli conditioned gate no
-            ordinary plan is built, so ``hir_passes`` is skipped.
+            explains a plan without one. When ``hir_passes`` is active, the
+            narrower of the optimized and pre-pass frame plans is kept.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.
