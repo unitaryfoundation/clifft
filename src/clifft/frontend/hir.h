@@ -225,8 +225,8 @@ enum class OpType : uint8_t {
     INSTRUMENT,         // State-dependent jump site (references InstrumentSite side-table)
     // Classical feedback: apply the quarter turn exp(-i pi/4 P) about the
     // signed Pauli P if measurement was 1. Unlike a Clifford gate it cannot
-    // enter the tableau, and unlike a conditional Pauli it changes how later
-    // Paulis act, so passes never move another operation across it.
+    // enter the static tableau. Commuting operations can cross it as long
+    // as the controlling record is available.
     CONDITIONAL_CLIFFORD,
     RECORD_PARITY,  // Writes the parity of earlier measurement records to a new record
     RECORD_TABLE,   // Looks up an integer entry in a classical table and writes m record bits

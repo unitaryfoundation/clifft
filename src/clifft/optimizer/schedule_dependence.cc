@@ -171,8 +171,7 @@ ScheduleDependence ScheduleDependence::build(const HirModule& hir,
 
             // Qubits whose X or Z bits can make op_j conflict with another op.
             PauliMaskView j_support;
-            if (type_j == OpType::T_GATE || type_j == OpType::PHASE_ROTATION ||
-                type_j == OpType::MEASURE || type_j == OpType::CONDITIONAL_PAULI) {
+            if (op_j.has_mask()) {
                 j_support = hir.mask_view(op_j);
             } else if (type_j == OpType::NOISE) {
                 noise_support.clear();

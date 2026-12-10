@@ -120,8 +120,8 @@ output distributions but do not guarantee historical fixed-seed samples.
 {{ p['detail'] }}
 
 {% if p['name'] == 'PhasePolynomialPass' %}
-Pauli measurements, expectation-value probes and classically controlled Pauli
-gates can move before a phase prefix only when their conjugated axes remain
+Pauli measurements, expectation-value probes, and classically controlled gates
+can move before a phase prefix only when their conjugated axes remain
 Paulis and all required constraints survive. Pauli noise can cross only when
 its nonzero-probability channels commute with that prefix and preserve those
 constraints. Forward constraints must hold on every trajectory and the noiseless

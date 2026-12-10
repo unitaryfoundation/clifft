@@ -21,7 +21,7 @@ struct PhasePolynomialOptions {
 // Separates a Clifford correction and synthesizes the
 // non-Clifford core with TOHPE.
 // Run before squeezing and scheduling to expose simpler rotation structure.
-// Pauli measurements, expectation probes and classically controlled Pauli gates
+// Pauli measurements, expectation probes and classically controlled gates
 // can cross a phase prefix only if their conjugates remain Paulis and preserve
 // each used constraint.
 // Postselected single-record detectors without readout noise can also supply

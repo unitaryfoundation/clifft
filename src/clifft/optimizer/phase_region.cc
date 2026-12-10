@@ -10,6 +10,16 @@ using optimizer_detail::body_bit;
 using optimizer_detail::CliffordAbsorption;
 using optimizer_detail::pivot_of;
 
+namespace {
+
+// These operations can move before a phase prefix when conjugating their
+// Pauli axis by the prefix gives another Pauli. Instruments stay in place.
+bool is_phase_observer(const HeisenbergOp& op) {
+    return op.has_mask() && !op.is_rotation() && op.op_type() != OpType::INSTRUMENT;
+}
+
+}  // namespace
+
 template <size_t N>
 BitMask<N> PhaseRegion<N>::coordinates(PauliString& body) const {
     Mask result;
@@ -110,8 +120,7 @@ bool PhaseRegion<N>::extend(const HirModule& hir, const KnownStabilizers& fixed,
                 available.intersect(axis.view());
             }
         }
-    } else if (type == OpType::MEASURE || type == OpType::CONDITIONAL_PAULI ||
-               type == OpType::EXP_VAL) {
+    } else if (is_phase_observer(op)) {
         work.charge((hir.num_qubits + 2 * axes.size() + 1) * words);
         const auto axis = frame.read(hir.mask_view(op), hir.num_qubits);
         if (!required.commutes(axis.view())) {
@@ -302,9 +311,7 @@ std::optional<WideRewrite> try_wide_region(const HirModule& hir, size_t start,
                 first_search_rotations = rotations.size();
                 synthesize_prefix(false);
             }
-            if ((type == OpType::MEASURE || type == OpType::CONDITIONAL_PAULI ||
-                 type == OpType::EXP_VAL) &&
-                intermediate && first_search_rotations &&
+            if (is_phase_observer(hir.ops[region.end]) && intermediate && first_search_rotations &&
                 rotations.size() > first_search_rotations &&
                 (observers.empty() || observers.back().index < rotations.back())) {
                 if (auto linear = region.polynomial.linear_reduction(region.axes.size(), budget)) {

@@ -15,8 +15,10 @@
 #include "clifft/optimizer/known_stabilizers.h"
 #include "clifft/optimizer/pass_factory.h"
 #include "clifft/optimizer/peephole.h"
+#include "clifft/optimizer/phase_polynomial_pass.h"
 #include "clifft/optimizer/rotation_simplification_pass.h"
 #include "clifft/optimizer/schedule_dependence.h"
+#include "clifft/optimizer/statevector_squeeze_pass.h"
 #include "clifft/sampling/batch/executor.h"
 #include "clifft/sampling/early_postselection.h"
 #include "clifft/sampling/executable_plan.h"
@@ -799,31 +801,136 @@ HirModule check_after_passes(const std::string& source, HirPassManager passes) {
     return hir;
 }
 
-TEST_CASE("HIR passes keep a conditioned gate in place and carry Cliffords across it",
+TEST_CASE("HIR passes commute and fuse across conditioned gates while keeping control dependencies",
           "[conditioned][optimizer]") {
-    SECTION("no operation swaps with a conditioned gate") {
-        // The T gates and the conditioned gate act on different qubits.
-        HirModule hir = clifft::trace(clifft::parse("H 0\nM 0\nT 1\nCS rec[-1] 2\nT 1"));
-        REQUIRE(hir.ops[2].op_type() == OpType::CONDITIONAL_CLIFFORD);
-        for (size_t other : {size_t{1}, size_t{3}}) {
-            REQUIRE_FALSE(can_swap(hir.ops[other], hir.ops[2], hir));
-            REQUIRE_FALSE(can_swap(hir.ops[2], hir.ops[other], hir));
+    SECTION("a disjoint gate allows fusion but stays after its control") {
+        for (const std::string gate : {"CS", "CR_Z(0.3)"}) {
+            const std::string source = "H 0 1 2\nM 0\nT 1\n" + gate + " rec[-1] 2\nT 1\nMX 1 2";
+            CAPTURE(source);
+            const HirModule hir = clifft::trace(clifft::parse(source));
+            REQUIRE(hir.ops.size() == 6);
+            const auto& conditioned = hir.ops[2];
+            // Neither the controlling measurement nor the X measurement on
+            // the gate's target can cross the conditioned Z rotation.
+            for (size_t i : {0, 1, 3, 4, 5}) {
+                CAPTURE(i);
+                const bool commutes = i != 0 && i != 5;
+                CHECK(can_swap(hir.ops[i], conditioned, hir) == commutes);
+                CHECK(can_swap(conditioned, hir.ops[i], hir) == commutes);
+            }
+            PeepholeFusionPass peephole;
+            HirPassManager passes;
+            passes.add_pass(peephole);
+            const HirModule fused = check_after_passes(source, std::move(passes));
+            REQUIRE(peephole.fusions() == 1);
+            REQUIRE(fused.num_t_gates() == 0);
         }
-        PeepholeFusionPass peephole;
-        peephole.run(hir);
-        REQUIRE(peephole.fusions() == 0);
-        REQUIRE(hir.num_t_gates() == 2);
+    }
+    SECTION(
+        "squeezing moves an independent measurement before feedback and preserves its control") {
+        HirPassManager passes;
+        passes.add_pass(std::make_unique<StatevectorSqueezePass>());
+        const HirModule hir =
+            check_after_passes("H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nMX 1 2", std::move(passes));
+        REQUIRE(hir.ops.size() == 5);
+        REQUIRE(hir.ops[0].op_type() == OpType::MEASURE);
+        REQUIRE(hir.ops[0].meas_record_idx() == MeasRecordIdx{0});
+        REQUIRE(hir.ops[2].op_type() == OpType::MEASURE);
+        REQUIRE(hir.ops[2].meas_record_idx() == MeasRecordIdx{1});
+        REQUIRE(hir.ops[3].op_type() == OpType::CONDITIONAL_CLIFFORD);
+        REQUIRE(hir.ops[3].controlling_meas() == ControllingMeasIdx{0});
+    }
+    SECTION("only commuting conditioned rotations allow same-qubit cancellation") {
+        for (const std::string gate : {"CS", "CR_Z(0.3)", "CSQRT_X", "CR_X(0.3)"}) {
+            CAPTURE(gate);
+            const bool commutes = gate == "CS" || gate == "CR_Z(0.3)";
+            PeepholeFusionPass peephole;
+            HirPassManager passes;
+            passes.add_pass(peephole);
+            const HirModule hir = check_after_passes(
+                "H 0 1\nM 0\nT 1\n" + gate + " rec[-1] 1\nT_DAG 1\nMX 1", std::move(passes));
+            REQUIRE(peephole.cancellations() == (commutes ? 1U : 0U));
+            REQUIRE(hir.num_t_gates() == (commutes ? 0U : 2U));
+        }
+    }
+    SECTION("control-record dependencies block swapping across parity table and readout noise") {
+        // Readout noise on the controlling record cannot swap with the conditioned gate.
+        const HirModule readout =
+            clifft::trace(clifft::parse("H 0 1\nM(0.2) 0\nCS rec[-1] 1\nM 1"));
+        REQUIRE(readout.ops[0].op_type() == OpType::MEASURE);
+        REQUIRE(readout.ops[1].op_type() == OpType::READOUT_NOISE);
+        REQUIRE(readout.ops[2].op_type() == OpType::CONDITIONAL_CLIFFORD);
+        REQUIRE_FALSE(can_swap(readout.ops[1], readout.ops[2], readout));
+        REQUIRE_FALSE(can_swap(readout.ops[2], readout.ops[1], readout));
 
-        HirModule rot_hir = clifft::trace(clifft::parse("H 0\nM 0\nT 1\nCR_X(0.3) rec[-1] 2\nT 1"));
-        REQUIRE(rot_hir.ops[2].op_type() == OpType::CONDITIONAL_ROTATION);
-        for (size_t other : {size_t{1}, size_t{3}}) {
-            REQUIRE_FALSE(can_swap(rot_hir.ops[other], rot_hir.ops[2], rot_hir));
-            REQUIRE_FALSE(can_swap(rot_hir.ops[2], rot_hir.ops[other], rot_hir));
+        // Parity and control-table outputs block their conditioned consumers but
+        // allow unrelated conditioned gates to swap.
+        const HirModule parity = clifft::trace(clifft::parse(
+            "H 0 1 2 3\nM 0 1\nMPARITY rec[-2] rec[-1]\nCS rec[-1] 2\nCS rec[-3] 3\nM 2 3"));
+        REQUIRE(parity.ops[2].op_type() == OpType::RECORD_PARITY);
+        REQUIRE(parity.ops[3].op_type() == OpType::CONDITIONAL_CLIFFORD);
+        REQUIRE(parity.ops[4].op_type() == OpType::CONDITIONAL_CLIFFORD);
+        REQUIRE_FALSE(can_swap(parity.ops[2], parity.ops[3], parity));
+        REQUIRE_FALSE(can_swap(parity.ops[3], parity.ops[2], parity));
+        REQUIRE(can_swap(parity.ops[2], parity.ops[4], parity));
+        REQUIRE(can_swap(parity.ops[4], parity.ops[2], parity));
+
+        const HirModule table = clifft::trace(
+            clifft::parse("CONTROL_TABLE[lut](0, 1)\nH 0 1 2 3\nM 0 1\nMCONTROL[lut](1) rec[-2]\n"
+                          "CR_Z(0.3) rec[-1] 2\nCR_Z(0.3) rec[-2] 3\nM 2 3"));
+        REQUIRE(table.ops[2].op_type() == OpType::RECORD_TABLE);
+        REQUIRE(table.ops[3].op_type() == OpType::CONDITIONAL_ROTATION);
+        REQUIRE(table.ops[4].op_type() == OpType::CONDITIONAL_ROTATION);
+        REQUIRE_FALSE(can_swap(table.ops[2], table.ops[3], table));
+        REQUIRE_FALSE(can_swap(table.ops[3], table.ops[2], table));
+        REQUIRE(can_swap(table.ops[2], table.ops[4], table));
+        REQUIRE(can_swap(table.ops[4], table.ops[2], table));
+    }
+    SECTION("a phase region extends through commuting feedback") {
+        // Z1 stabilizes |0>, so the two T rotations together give S on qubit 0.
+        PhasePolynomialPass phase;
+        HirPassManager passes;
+        passes.add_pass(phase);
+        const HirModule hir = check_after_passes(
+            "H 0 2\nM 2\nT 0\nCS rec[-1] 2\nCX 0 1\nT 1\nCX 0 1\nMX 0 2\nM 1", std::move(passes));
+        REQUIRE(phase.blocks_reduced() == 1);
+        REQUIRE(hir.num_t_gates() == 0);
+    }
+    SECTION("feedback invalidates anticommuting stabilizers inside a phase region") {
+        // The X rotation can disturb Z1, so Z0 and Z0*Z1 need distinct phases.
+        for (const std::string gate : {"CSQRT_X", "CR_X(0.3)"}) {
+            PhasePolynomialPass phase;
+            HirPassManager passes;
+            passes.add_pass(phase);
+            const HirModule hir = check_after_passes(
+                "H 0 2\nM 2\nT 0\n" + gate + " rec[-1] 1\nCX 0 1\nT 1\nCX 0 1\nMX 0\nM 1",
+                std::move(passes));
+            REQUIRE(phase.blocks_reduced() == 0);
+            REQUIRE(hir.num_t_gates() == 2);
         }
-        PeepholeFusionPass rot_peephole;
-        rot_peephole.run(rot_hir);
-        REQUIRE(rot_peephole.fusions() == 0);
-        REQUIRE(rot_hir.num_t_gates() == 2);
+    }
+    SECTION("a Clifford phase prefix conjugates the conditioned axis") {
+        for (const std::string gate : {"CSQRT_X", "CR_X(0.3)"}) {
+            PhasePolynomialPass phase;
+            HirPassManager passes;
+            passes.add_pass(phase);
+            const HirModule hir = check_after_passes(
+                "H 0 1\nM 1\nT 0\nT 0\n" + gate + " rec[-1] 0\nM 0", std::move(passes));
+            REQUIRE(phase.pauli_pullbacks() >= 1);
+            REQUIRE(hir.num_t_gates() == 0);
+            // In the rewound frame, conjugating Z by the X quarter turn gives Y.
+            REQUIRE(hir.mask_view(hir.ops[1]).x().bit_get(0));
+            REQUIRE(hir.mask_view(hir.ops[1]).z().bit_get(0));
+        }
+    }
+    SECTION("a matching measurement consumes a phase across commuting feedback") {
+        PeepholeFusionPass terminal;
+        HirPassManager passes;
+        passes.add_pass(terminal);
+        const HirModule hir =
+            check_after_passes("H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nM 1 2", std::move(passes));
+        REQUIRE(terminal.cancellations() == 1);
+        REQUIRE(hir.num_t_gates() == 0);
     }
     SECTION("a fused S turns the axis of a later conditioned gate") {
         HirPassManager passes;
