@@ -131,8 +131,8 @@
     "CONDITIONAL_CLIFFORD": {
       "category": "Rotation",
       "summary": "Applies a Clifford rotation to the runtime Clifford frame on shots where its condition holds.",
-      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. Non-Pauli conditioned Clifford gates in the source circuit lower to the same action controlled by their measurement record and any symbolic sign-flip parity. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates. The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
-      "operands": "Pauli product, rotation, condition"
+      "detail": "A T-family rotation whose sign depends on the shot splits into the same rotation with a fixed sign and a Clifford correction: exp(-i*pi/8*(-1)^t*P) = exp(+i*pi/4*t*P) * exp(-i*pi/8*P). This action is that correction. Non-Pauli conditioned Clifford gates in the source circuit lower to the same action controlled by their measurement record, with an optional sign expression when earlier faults or feedback can flip the Pauli axis. When the condition expression evaluates true, the frame is composed with the named rotation (sqrt, pauli, or sqrt_dag, for half_turns of 1/2, 1, and 3/2) about the Pauli product shown over frame coordinates; when the optional sign expression also evaluates true, a quarter turn reverses direction (sqrt <-> sqrt_dag). The coefficient state and active width are unchanged. The first frame action starts the runtime Clifford frame; later coefficient work on frame coordinates is expressed as frame actions.",
+      "operands": "Pauli product, rotation, condition[, sign]"
     },
     "ROTATE_FRAME": {
       "category": "Rotation",
