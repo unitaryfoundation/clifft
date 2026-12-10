@@ -47,15 +47,18 @@ Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
 defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
 or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
 and reconstructed plans start from the source circuit and manage their own
-optimization, so `compile()` skips `hir_passes` when no ordinary plan is built;
-to inspect pass statistics directly or run a custom HIR pipeline before
-lowering, use the staged `trace()` -> `passes.run(hir)` -> `lower()` API in
-[Optimize the HIR](../guide/compilation.md#optimize-the-hir) (note that running
-HIR passes before `lower(hir, runtime_frame=True)` moves measurements earlier
-and splits the regions a frame reduces, which can produce a wider frame plan).
-`clifft.compile()` accepts optimization passes only: a pass that changes what
-the circuit samples raises `ValueError` there and runs on the traced HIR
-instead.
+optimization, so `compile()` skips `hir_passes` when no ordinary plan is built.
+
+The width estimates used by individual passes do not account for the
+reductions a runtime frame can make across a commuting $T$ region. In the
+staged API, `clifft.lower(hir, runtime_frame=True, hir_passes=pm)` tries the
+passes on a copy and keeps the plan with the lower peak active width,
+preferring the optimized plan on a tie. See
+[Plan and prepare execution](../guide/compilation.md#plan-and-prepare-execution)
+for the planning cost and ordinary lowering options. Both entry points reject
+passes that change what the circuit samples. Apply those directly with
+`pm.run(hir)` before lowering, as shown in
+[Optimize the HIR](../guide/compilation.md#optimize-the-hir).
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
 public pass pipeline. See [Software Architecture](../theory/architecture.md)
@@ -163,7 +166,7 @@ to smaller regions.
 
 Larger complete regions can uncover additional reductions, at extra compilation
 cost. The pass rejects rewrites that increase T count
-or peak active width; at unchanged width, estimated sampling work must not
+or estimated peak active width. At unchanged width, estimated sampling work must not
 increase either. Actual sampling speedups depend on the complete optimization
 pipeline. Equivalent rewrites preserve sampling distributions but can change
 samples for a fixed random seed.
@@ -188,7 +191,7 @@ a region; instruments discard the known stabilizers and postselection adds none.
 | `max_region_ops` | `256` | Maximum rotations retained in a region; range `0` to `4096`. Zero disables the pass. |
 | `max_region_passes` | `8` | Maximum local retries without adding new rotations; range `1` to `64`. |
 
-Rewrites must not increase peak active width or estimated sampling work.
+Rewrites must not increase the estimated peak active width or sampling work.
 Equivalent rewrites preserve output distributions but can change samples for a
 fixed seed.
 

@@ -435,22 +435,22 @@ passes.run(hir)
 noiseless = clifft.lower(hir)
 ```
 
-`clifft.compile()` accepts optimization passes only and raises `ValueError` for
-a pass that changes what the circuit samples, because its reconstruction and
-runtime-frame plans start from the source circuit where such a pass has not
-applied.
+Both `compile()` and `lower()` can select a plan that skips the supplied
+passes. Their `hir_passes` argument accepts only optimizations that preserve
+the sampling distribution. Passing a circuit-changing pass raises `ValueError`.
 
 ### Plan and prepare execution
 
-`clifft.lower()` converts an optimized `HirModule` into the same public
-`Program` type returned by `clifft.compile()`:
+To inspect the optimized HIR and plan it once, run the passes in place
+and pass the result to `clifft.lower()`.
 
 ```python
 import clifft
 
-hir = clifft.trace(clifft.parse("H 0\nT 0\nM 0"))
+hir = clifft.trace(clifft.parse("H 0 1\nT 0 1\nMX 0 1"))
 clifft.default_hir_pass_manager().run(hir)
 program = clifft.lower(hir)
+assert program.peak_active_width == 1
 ```
 
 When optimizing for survivor sampling or normalized syndromes, pass
@@ -461,24 +461,37 @@ automatically.
 
 Pass `runtime_frame=True` to `clifft.lower()` to plan on a
 [runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)
-(required when `hir` contains non-Pauli
-[conditioned gates](#conditioned-gates)). `HirModule` does not store this
-setting, and `lower()` builds a single plan rather than supporting
-`runtime_frame="auto"`. Because HIR passes can reorder measurements across a
-commuting T region that frame planning would otherwise reduce, pass the
-unoptimized `HirModule` from `clifft.trace()` when you want the same frame
-plan as `clifft.compile()`. `clifft.trace(..., normalize_syndromes=True)` and
-`clifft.compute_reference_syndrome()` also accept `runtime_frame=True` for
-their noiseless reference shot.
+(required for non-Pauli [conditioned gates](#conditioned-gates)). A pass
+can split a commuting $T$ region or start a frame earlier. To keep the
+lower peak active width, give `lower()` the unmodified HIR and a pass
+manager. Here the original region reduces to width zero.
 
 ```python
 import clifft
 
-hir = clifft.trace(clifft.parse("H 0 1\nM 0\nCS rec[-1] 1\nH 1\nM 1"))
-clifft.default_hir_pass_manager().run(hir)
-program = clifft.lower(hir, runtime_frame=True)
-assert program.original_plan.uses_runtime_frame
+hir = clifft.trace(clifft.parse("H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nMX 0 1"))
+program = clifft.lower(hir, runtime_frame=True, hir_passes=clifft.default_hir_pass_manager())
+assert program.original_plan.peak_active_width == 0
 ```
+
+With `hir_passes`, `lower()` tries the passes on a copy using the same
+postselection mask and expected parities as the planner, including any
+overrides passed to `lower()`. It compares the two whole circuits, prefers
+the optimized plan on a width tie, and uses the other plan if one exceeds
+the dense width limit. This can cost two planning runs. Pass statistics
+describe the attempted rewrites even when the input plan wins.
+
+The comparison can miss a better ordering that optimizes only part of the
+circuit. A frame plan's peak width is an upper bound, so the narrower plan
+can still sample more slowly. Benchmark both orders if throughput matters.
+
+`HirModule` does not store the frame setting. Staged lowering accepts a
+boolean and leaves automatic frame selection to `compile()`. To reproduce
+the frame plan that `compile()` considers, lower the unmodified trace with
+`runtime_frame=True` and omit `hir_passes`. Both
+`clifft.trace(..., normalize_syndromes=True)` and
+`clifft.compute_reference_syndrome()` accept `runtime_frame=True` for
+their noiseless reference shot.
 
 Internally, lowering first creates a semantic sampling plan that selects active
 coordinates and records expressions, rotations, measurements, width

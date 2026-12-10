@@ -3,6 +3,7 @@
 #include "clifft/api/sampling_preparation.h"
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
+#include "clifft/optimizer/hir_pass_manager.h"
 #include "clifft/optimizer/pass_factory.h"
 #include "clifft/sampling/planner.h"
 #include "clifft/util/numeric.h"
@@ -88,6 +89,63 @@ Program::Program(sampling::ExecutablePlan original, std::string runtime_frame_fa
 }
 
 Program::Program(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
+
+namespace {
+
+// A rewrite can split a commuting T region or start a runtime frame earlier.
+// Only the planner sees how either change affects the peak active width.
+sampling::SamplingPlan select_staged_plan(const HirModule& hir,
+                                          sampling::SamplingPlanOptions options,
+                                          HirPassManager* passes) {
+    if (!passes || passes->empty()) {
+        return sampling::plan_sampling(hir, options);
+    }
+    passes->require_optimizations();
+    sampling::SamplingPlan candidate;
+    {
+        HirModule optimized = sampling::prepare_hir_for_passes(hir, options);
+        passes->run(optimized);
+        try {
+            candidate = sampling::plan_sampling(optimized, options);
+        } catch (const std::overflow_error&) {
+            // The original may still fit, or its own width error will propagate.
+            return sampling::plan_sampling(hir, options);
+        }
+    }
+
+    // Structural width is exact for ordinary plans. Only a runtime frame
+    // can reduce a signed T region further during planning.
+    if (candidate.peak_active_width == 0 ||
+        (!options.runtime_frame &&
+         summarize_active_width(hir).peak_width >= candidate.peak_active_width)) {
+        return candidate;
+    }
+    try {
+        auto original = sampling::plan_sampling(hir, options);
+        if (original.peak_active_width < candidate.peak_active_width) {
+            return original;
+        }
+    } catch (const std::overflow_error&) {
+        // Only the optimized circuit fits.
+    }
+    return candidate;
+}
+
+}  // namespace
+
+Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions options,
+                       HirPassManager* hir_passes) {
+    sampling::ExecutablePlan plan(select_staged_plan(hir, options, hir_passes));
+    if (!options.runtime_frame) {
+        return Program(std::move(plan));
+    }
+    const auto unsupported = sampling::runtime_frame_unsupported_reason(hir);
+    return Program(
+        std::move(plan),
+        std::string(unsupported.empty()
+                        ? "no T region or conditioned gate needs a runtime Clifford frame"
+                        : unsupported));
+}
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, const ReconstructionLimits& limits,
