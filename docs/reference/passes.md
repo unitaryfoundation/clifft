@@ -229,10 +229,21 @@ counts checks for expanding operations. These counters exclude graph
 construction and final analysis. For per-operation widths, use
 [`clifft.active_width_trace`](python-api.md#clifft.active_width_trace).
 
-A circuit with a non-Pauli [conditioned gate](gates.md#conditioned-gates) keeps
-its input order, and `applied` is `False`. Such a gate moves a qubit to the
-runtime Clifford frame, where the width after a set of independent operations
-depends on their order, and the search does not model that.
+On circuits with [conditioned gates](gates.md#conditioned-gates), the scheduler
+can move independent rotations and measurements while preserving the records
+that control each gate. It treats a rotation that can activate a dormant frame
+coordinate as a possible width increase.
+
+The trace and pass statistics bound the width of the HIR order. A conditioned
+Clifford costs no dense width, so the analysis can keep using the stabilizers
+from before the gate while subsequent operations commute with it. For example,
+repeated T teleportation on one Steane block needs at most two active
+coordinates, one for the data and one for the next magic state.
+
+The [runtime frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
+bounds the lowered actions separately. A smaller HIR peak can still give a
+larger plan bound. Use `clifft.lower(hir, runtime_frame=True, hir_passes=pm)`
+to compare both plans before choosing an order.
 {% endif %}
 
 {% endfor %}

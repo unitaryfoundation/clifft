@@ -721,7 +721,7 @@ def _steane_t_teleportation(correction: str) -> str:
     )
 
 
-@pytest.mark.parametrize("blocks", [6, 11])
+@pytest.mark.parametrize("blocks", [1, 6, 11])
 def test_shared_sampling_of_repeated_steane_teleportation(blocks: int) -> None:
     # Each magic block is reset before the next round. Its measured parity
     # controls the transversal correction on the corresponding data block.
@@ -742,7 +742,11 @@ def test_shared_sampling_of_repeated_steane_teleportation(blocks: int) -> None:
             + f"CS_DAG {controls}\nDETECTOR rec[-1]\n"
         )
         measure.append(f"MY {' '.join(map(str, data))}\n")
-    program = clifft.compile("".join(prepare + rounds * 8 + measure), runtime_frame=True)
+    source = "".join(prepare + rounds * 8 + measure)
+    # Commuting corrections leave one active coordinate per data block.
+    # The next magic state needs just one more, regardless of round count.
+    assert clifft.active_width_trace(clifft.trace(clifft.parse(source)))["peak"] == blocks + 1
+    program = clifft.compile(source, runtime_frame=True)
     assert program.peak_active_width == blocks + 1
     shots = 128
     automatic = clifft.sample(program, shots, seed=790, threads=1)

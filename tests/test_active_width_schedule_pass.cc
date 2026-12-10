@@ -274,31 +274,34 @@ TEST_CASE("Schedule pass exits before building the dependence relation when noth
     REQUIRE(hir_unchanged(hir, original));
 }
 
-// A conditioned gate other than a Pauli moves a coordinate to the runtime
-// Clifford frame, where the width after a set of independent operations
-// depends on their order. The search assumes it does not.
-TEST_CASE("Schedule pass keeps the order of a circuit with a conditioned gate", "[schedule_pass]") {
-    // Measuring qubit 2 before the T on qubit 1 lowers the peak from 2 to 1.
-    const std::string movable = "H 1\nT 1\nR_PAULI(0.25) X2\nM 2\nM 1\nMX 0\n";
-    SECTION("Pauli feedback leaves the circuit to the search") {
-        HirModule hir = clifft::trace(clifft::parse(movable + "CX rec[-1] 3\nM 3\n"));
-        ActiveWidthSchedulePass pass;
-        pass.run(hir);
-        REQUIRE(pass.applied());
-        REQUIRE(pass.incumbent_peak() == 2);
-        REQUIRE(pass.result_peak() == 1);
+TEST_CASE("Schedule pass reuses a dense coordinate across feedback",
+          "[schedule_pass][conditioned]") {
+    std::string source;
+    SECTION("a rotation can activate a frame coordinate") {
+        // The T on qubit 1 can activate it when the H fires. Delay the T
+        // until qubit 2 has been measured.
+        source = "MX 0\nCH rec[-1] 1\nT 1\nR_PAULI(0.25) X2\nM 2";
     }
-    SECTION("a conditioned gate keeps the input order") {
-        const HirModule original = clifft::trace(clifft::parse(movable + "CH rec[-1] 3\nM 3\n"));
-        HirModule hir = original;
-        ActiveWidthSchedulePass pass;
-        pass.run(hir);
-        REQUIRE_FALSE(pass.applied());
-        REQUIRE(pass.classification_probes() == 0);
-        REQUIRE(pass.incumbent_peak() == 2);
-        REQUIRE(pass.result_peak() == 2);
-        REQUIRE(hir_unchanged(hir, original));
+    SECTION("a measurement can move between two conditioned rotations") {
+        source = "MX 0\nCR_X(0.3) rec[-1] 1\nCR_X(0.25) rec[-1] 2\nM 1 2";
     }
+    SECTION("Pauli feedback") {
+        source = "H 1\nT 1\nR_PAULI(0.25) X2\nM 2\nM 1\nMX 0\nCX rec[-1] 3\nM 3";
+    }
+    HirModule hir = clifft::trace(clifft::parse(source));
+    const SamplingPlan before = sampling::plan_sampling(hir, {.runtime_frame = true});
+    REQUIRE(before.peak_active_width == 2);
+
+    ActiveWidthSchedulePass pass;
+    pass.run(hir);
+    REQUIRE(pass.applied());
+    REQUIRE(pass.incumbent_peak() == 2);
+    REQUIRE(pass.result_peak() == 1);
+    REQUIRE(analyze_active_width(hir).peak_width == 1);
+    const SamplingPlan after = sampling::plan_sampling(hir, {.runtime_frame = true});
+    REQUIRE(after.peak_active_width == 1);
+    require_distributions_equal(compute_exact_plan_distribution(before),
+                                compute_exact_plan_distribution(after));
 }
 
 // This circuit has rotations and nonzero peak width, so search must run.

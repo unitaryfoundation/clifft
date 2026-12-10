@@ -1,8 +1,7 @@
 #pragma once
 
 // Searches legal HIR orders to reduce peak active width, then estimated dense
-// work. Applies only a strict improvement; ties leave the input unchanged, and
-// so does HIR with a conditioned gate other than a Pauli.
+// work. Applies only a strict improvement. Ties leave the input unchanged.
 // Run after fusion and squeezing, since noise crossings can inhibit later fusion.
 
 #include "clifft/frontend/hir.h"

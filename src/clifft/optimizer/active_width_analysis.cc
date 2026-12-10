@@ -60,8 +60,7 @@ uint32_t combined_lowest_bit_in_range(const std::vector<uint64_t>& x,
 bool can_increase_active_width(const HirModule& hir) {
     for (const HeisenbergOp& op : hir.ops) {
         const OpType type = op.op_type();
-        if (type == OpType::T_GATE || type == OpType::PHASE_ROTATION ||
-            type == OpType::CONDITIONAL_ROTATION ||
+        if (op.is_rotation() || type == OpType::CONDITIONAL_ROTATION ||
             (type == OpType::INSTRUMENT && !detail::instrument_damping_neglected(hir, op))) {
             return true;
         }
@@ -69,16 +68,69 @@ bool can_increase_active_width(const HirModule& hir) {
     return false;
 }
 
+// A Clifford preserves dense width. A measurement or rotation commuting with
+// it has the same width effect before or after the turn on each shot. In a
+// complete order we can therefore keep the pre-turn stabilizers until a
+// possible conflict. Pauli corrections change only signs.
+class WidthSweep {
+  public:
+    explicit WidthSweep(const HirModule& hir) : hir_(hir), subspace_(hir.num_qubits) {}
+
+    WidthTransition step(const HeisenbergOp& op) {
+        if (!pending_.empty() && op.has_mask() && op.op_type() != OpType::CONDITIONAL_PAULI &&
+            op.op_type() != OpType::EXP_VAL) {
+            // A union of X and Z supports avoids testing every prior turn.
+            if (std::ranges::any_of(hir_.mask_view(op), [&](const PauliWord& word) {
+                    const auto& seen = support_[word.index];
+                    return (word.x & seen.z) || (word.z & seen.x);
+                })) {
+                flush();
+            }
+        }
+        if (op.op_type() != OpType::CONDITIONAL_CLIFFORD) {
+            return classify_and_apply(hir_, op, subspace_);
+        }
+        const PauliMaskView axis = hir_.mask_view(op);
+        const uint32_t width = subspace_.active_width();
+        if (subspace_.commutes_with_all(axis)) {
+            return {width, width, WidthEffect::None};
+        }
+        pending_.push_back(op.mask_handle());
+        support_.resize((hir_.num_qubits + 63) / 64);
+        for (const auto& word : axis) {
+            support_[word.index].x |= word.x;
+            support_[word.index].z |= word.z;
+        }
+        return {width, width, WidthEffect::ConditionalClifford};
+    }
+
+  private:
+    void flush() {
+        for (PauliMaskHandle handle : pending_) {
+            const PauliMaskView axis = hir_.pauli_masks.at(handle);
+            subspace_.apply_conditioned(axis);
+            for (const auto& word : axis) {
+                support_[word.index] = {};
+            }
+        }
+        pending_.clear();
+    }
+
+    const HirModule& hir_;
+    DormantSubspace subspace_;
+    std::vector<PauliMaskHandle> pending_;
+    std::vector<PauliWord> support_;
+};
+
 template <typename VisitOps>
 ActiveWidthCost summarize_active_width_impl(const HirModule& hir, VisitOps&& visit_ops) {
     if (!can_increase_active_width(hir)) {
         return {};
     }
-    DormantSubspace subspace(hir.num_qubits);
+    WidthSweep sweep(hir);
     ActiveWidthCost cost;
-    cost.peak_width = subspace.active_width();
     visit_ops([&](const HeisenbergOp& op) {
-        const WidthTransition transition = classify_and_apply(hir, op, subspace);
+        const WidthTransition transition = sweep.step(op);
         cost.peak_width = std::max(cost.peak_width, transition.after);
         cost.dense_work +=
             detail::dense_work_contribution(transition.effect, transition.before, transition.after);
@@ -774,13 +826,11 @@ ActiveWidthCost summarize_active_width(const HirModule& hir, std::span<const uin
 
 ActiveWidthTrace analyze_active_width(const HirModule& hir) {
     ActiveWidthTrace trace;
-    DormantSubspace subspace(hir.num_qubits);
-    trace.initial_width = subspace.active_width();
-    trace.peak_width = trace.initial_width;
+    WidthSweep sweep(hir);
     trace.transitions.reserve(hir.ops.size());
 
     for (const HeisenbergOp& op : hir.ops) {
-        const WidthTransition transition = classify_and_apply(hir, op, subspace);
+        const WidthTransition transition = sweep.step(op);
         trace.transitions.push_back(transition);
         trace.peak_width = std::max(trace.peak_width, transition.after);
     }
