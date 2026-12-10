@@ -505,27 +505,28 @@ TEST_CASE("Sampling plan validates runtime frame actions") {
     SECTION("conditional Clifford inspection includes sign only when non-false") {
         SamplingPlan plan = valid_frame_plan();
         REQUIRE(plan.inspect_action(0).find("sign=") == std::string::npos);
+        REQUIRE(clifft::sampling::ExecutablePlan(plan).inspect_action(0).find("sign=") ==
+                std::string::npos);
         std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
             AffineBool::symbol(SymbolId{0});
         REQUIRE_NOTHROW(plan.validate());
         REQUIRE(plan.inspect_action(0).find("sign=s0") != std::string::npos);
         const clifft::sampling::ExecutablePlan executable(plan);
-        REQUIRE(executable.inspect().find("sign=e") != std::string::npos);
+        REQUIRE(executable.inspect_action(0).find("sign=e") != std::string::npos);
     }
 
     SECTION("lowering folds a constant conditional Clifford sign into the rotation") {
         SamplingPlan plan = valid_frame_plan();
         std::get<ApplyConditionalClifford>(plan.actions[0].action).sign = AffineBool(true);
         REQUIRE_NOTHROW(plan.validate());
-        const std::string folded = clifft::sampling::ExecutablePlan(plan).inspect();
+        const std::string folded = clifft::sampling::ExecutablePlan(plan).inspect_action(0);
         REQUIRE(folded.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
-        REQUIRE(folded.find("FRAME_CLIFFORD X0 half_turns=1.5 condition=e0 sign=") ==
-                std::string::npos);
+        REQUIRE(folded.find(" sign=") == std::string::npos);
 
         std::get<ApplyConditionalClifford>(plan.actions[0].action).sign =
             AffineBool(true, {SymbolId{0}});
         REQUIRE_NOTHROW(plan.validate());
-        const std::string mixed = clifft::sampling::ExecutablePlan(plan).inspect();
+        const std::string mixed = clifft::sampling::ExecutablePlan(plan).inspect_action(0);
         REQUIRE(mixed.find("FRAME_CLIFFORD X0 half_turns=1.5 ") != std::string::npos);
         REQUIRE(mixed.find(" sign=e") != std::string::npos);
     }
