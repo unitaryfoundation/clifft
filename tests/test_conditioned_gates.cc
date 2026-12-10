@@ -18,6 +18,7 @@
 #include "clifft/optimizer/phase_polynomial_pass.h"
 #include "clifft/optimizer/rotation_simplification_pass.h"
 #include "clifft/optimizer/schedule_dependence.h"
+#include "clifft/optimizer/statevector_squeeze_pass.h"
 #include "clifft/sampling/batch/executor.h"
 #include "clifft/sampling/early_postselection.h"
 #include "clifft/sampling/executable_plan.h"
@@ -825,6 +826,20 @@ TEST_CASE("HIR passes commute and fuse across conditioned gates while keeping co
             REQUIRE(fused.num_t_gates() == 0);
         }
     }
+    SECTION(
+        "squeezing moves an independent measurement before feedback and preserves its control") {
+        HirPassManager passes;
+        passes.add_pass(std::make_unique<StatevectorSqueezePass>());
+        const HirModule hir =
+            check_after_passes("H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nMX 1 2", std::move(passes));
+        REQUIRE(hir.ops.size() == 5);
+        REQUIRE(hir.ops[0].op_type() == OpType::MEASURE);
+        REQUIRE(hir.ops[0].meas_record_idx() == MeasRecordIdx{0});
+        REQUIRE(hir.ops[2].op_type() == OpType::MEASURE);
+        REQUIRE(hir.ops[2].meas_record_idx() == MeasRecordIdx{1});
+        REQUIRE(hir.ops[3].op_type() == OpType::CONDITIONAL_CLIFFORD);
+        REQUIRE(hir.ops[3].controlling_meas() == ControllingMeasIdx{0});
+    }
     SECTION("only commuting conditioned rotations allow same-qubit cancellation") {
         for (const std::string gate : {"CS", "CR_Z(0.3)", "CSQRT_X", "CR_X(0.3)"}) {
             CAPTURE(gate);
@@ -880,6 +895,19 @@ TEST_CASE("HIR passes commute and fuse across conditioned gates while keeping co
             "H 0 2\nM 2\nT 0\nCS rec[-1] 2\nCX 0 1\nT 1\nCX 0 1\nMX 0 2\nM 1", std::move(passes));
         REQUIRE(phase.blocks_reduced() == 1);
         REQUIRE(hir.num_t_gates() == 0);
+    }
+    SECTION("feedback invalidates anticommuting stabilizers inside a phase region") {
+        // The X rotation can disturb Z1, so Z0 and Z0*Z1 need distinct phases.
+        for (const std::string gate : {"CSQRT_X", "CR_X(0.3)"}) {
+            PhasePolynomialPass phase;
+            HirPassManager passes;
+            passes.add_pass(phase);
+            const HirModule hir = check_after_passes(
+                "H 0 2\nM 2\nT 0\n" + gate + " rec[-1] 1\nCX 0 1\nT 1\nCX 0 1\nMX 0\nM 1",
+                std::move(passes));
+            REQUIRE(phase.blocks_reduced() == 0);
+            REQUIRE(hir.num_t_gates() == 2);
+        }
     }
     SECTION("a Clifford phase prefix conjugates the conditioned axis") {
         for (const std::string gate : {"CSQRT_X", "CR_X(0.3)"}) {
