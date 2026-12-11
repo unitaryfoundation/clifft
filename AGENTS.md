@@ -38,6 +38,18 @@ architecture cannot support it:
 2. Explain the discrepancy and propose an explicit architectural change.
 3. Wait for human confirmation before implementation.
 
+## Design Proposals
+
+Write for maintainers deciding whether to adopt a design. Start with what users
+need to do and work back to the simplest design that serves them. Question
+assumptions inherited from the current implementation. Recommend an approach,
+explain why, and show enough of how it works to judge feasibility.
+
+Investigate more deeply than you write. Use a concrete example or measurement
+to explain the key tradeoff, link to supporting evidence, and flag uncertainties
+that could change the recommendation. Save detailed implementation and release
+plans for follow-up unless requested.
+
 ## Architectural Invariants
 
 - **Allocation-free hot execution:** Executors must preallocate coefficient,
