@@ -489,9 +489,9 @@ struct SamplingPlan {
     // Number of leading stabilizer coordinates covered by the runtime Clifford
     // frame, or zero for a plan without frame actions.
     uint32_t frame_width = 0;
-    // Lower bound on the peak dense width while a frame is live. The planner
-    // counts only promotions required on every trajectory through the actions.
-    uint32_t frame_peak_width_lower_bound = 0;
+    // Static actions allocate their exact peak. Inside a live frame only
+    // promotions required on every trajectory contribute to this lower bound.
+    uint32_t peak_width_lower_bound = 0;
 
     // RecordSlot values below num_visible_records are returned to callers;
     // hidden records occupy the remaining contiguous slots. Validation checks

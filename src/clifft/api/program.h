@@ -30,6 +30,10 @@ struct SamplingPreparationOptions {
     bool survivor_counts = false;
 };
 
+// Plan a circuit that needs a frame in source order and with compiler-managed
+// HIR passes. Keep a working order when the optimized dense state may be large.
+[[nodiscard]] sampling::SamplingPlan plan_required_frame(const HirModule& hir);
+
 class Program {
   public:
     // Wraps an ExecutablePlan built outside compile(), recording

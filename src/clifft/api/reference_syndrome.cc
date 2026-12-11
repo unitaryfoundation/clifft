@@ -1,5 +1,6 @@
 #include "clifft/api/reference_syndrome.h"
 
+#include "clifft/api/program.h"
 #include "clifft/circuit/gate_data.h"
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
@@ -103,7 +104,8 @@ ReferenceSyndrome compute_reference_syndrome(const HirModule& hir,
         }
         try {
             sampling::ExecutablePlan frame(
-                sampling::plan_sampling(*frame_hir, {.runtime_frame = true}));
+                try_sequential ? sampling::plan_sampling(*frame_hir, {.runtime_frame = true})
+                               : plan_required_frame(*frame_hir));
             // At an equal bound the frame plan still starts narrower, and
             // its one state grows only as far as the shot goes.
             if (!clean_program || frame.peak_active_width() < clean_program->peak_active_width() ||

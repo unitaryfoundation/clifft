@@ -304,18 +304,21 @@ Things to know when choosing it:
   compilation either keeps an ordinary plan (reporting the limit in
   `program.runtime_frame_fallback_reason`) or raises `OverflowError` naming
   the limit.
-- The frame plan is built from the circuit before the HIR passes run, because
-  moving measurements earlier splits the regions it reduces. A circuit with a
-  non-Pauli [conditioned gate](#conditioned-gates) has no ordinary plan for
-  `hir_passes` to optimize, so `compile()` skips `hir_passes` on it.
+- For a non-Pauli [conditioned gate](#conditioned-gates), `compile()` can
+  reschedule independent gates to reduce the memory needed for feed-forward.
+  It uses the optimized order if the source order overflows. When both orders
+  fit, it selects a narrower bound if the optimized state's worst-case size
+  is modest or is smaller than the storage the source order requires.
+  Noiseless syndrome references use the same rule. The caller's `hir_passes`
+  apply only to ordinary plans.
 - Frame plans run on the scalar and shared CPU executors; see
   [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
   Circuits with transition instruments keep their ordinary plan.
-- Seeded results differ between a frame plan and an ordinary plan of the same
-  circuit. With `normalize_syndromes=True` this includes the reference shot
-  of a circuit too wide to sample directly, which is then taken on a frame: a
-  detector or observable that is random without noise can get a different
-  reference value than `runtime_frame=False` gives it.
+- Changing the plan or its measurement order can change seeded sample rows.
+  With `normalize_syndromes=True`, a detector or observable that is random
+  without noise can also get a different reference value. To run a frame
+  plan in source order, use `clifft.lower(clifft.trace(circuit), runtime_frame=True)`
+  with the parsed circuit.
 
 ### Conditioned gates
 

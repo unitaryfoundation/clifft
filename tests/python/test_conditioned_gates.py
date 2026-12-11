@@ -526,7 +526,7 @@ def test_default_passes_and_noise_removal_keep_a_conditioned_circuit() -> None:
     clean = "\n".join(line for line in noisy.splitlines() if "ERROR" not in line)
     records = [f"{value:03b}" for value in range(8)]
     expected = clifft.record_probabilities(
-        clifft.compile(clean, hir_passes=None, runtime_frame=True), records
+        clifft.lower(clifft.trace(clifft.parse(clean)), runtime_frame=True), records
     )
     assert np.count_nonzero(expected > 1e-9) > 4
 
@@ -560,10 +560,71 @@ def test_compile_skips_hir_passes_on_a_conditioned_circuit() -> None:
     passes.add(peephole)
     program = clifft.compile(text, hir_passes=passes, runtime_frame=True)
     assert peephole.fusions == 0
-    unoptimized = clifft.compile(text, hir_passes=None, runtime_frame=True)
-    assert program.original_plan.inspect() == unoptimized.original_plan.inspect()
+    without_manager = clifft.compile(text, hir_passes=None, runtime_frame=True)
+    assert program.original_plan.inspect() == without_manager.original_plan.inspect()
     default_compiled = clifft.compile(text, runtime_frame=True)
-    assert default_compiled.original_plan.inspect() == unoptimized.original_plan.inspect()
+    assert default_compiled.original_plan.inspect() == without_manager.original_plan.inspect()
+
+
+def _layered_teleportation(n: int, noise: float = 0) -> str:
+    ancillas = " ".join(map(str, range(n)))
+    data = " ".join(map(str, range(n, 2 * n)))
+    qubits = f"{ancillas} {data}"
+    pairs = " ".join(f"{n + i} {i}" for i in range(n))
+    corrections = "".join(f"CS rec[{i - n}] {n + i}\n" for i in range(n))
+    return (
+        f"H {qubits}\nT {ancillas}\n"
+        + (f"DEPOLARIZE1({noise}) {qubits}\n" if noise else "")
+        + f"CX {pairs}\nM {ancillas}\n{corrections}MX {data}\n"
+    )
+
+
+@pytest.mark.parametrize("n,noise,frame", [(30, 0.001, True), (60, 0, "auto")])
+def test_layered_teleportation_samples_with_a_narrow_frame(
+    n: int, noise: float, frame: bool | Literal["auto"]
+) -> None:
+    # At 60 gadgets even the noiseless reference overflows in source order.
+    text = _layered_teleportation(n, noise) + "MPAD 1\nDETECTOR rec[-1]\n"
+    program = clifft.compile(
+        text, runtime_frame=frame, hir_passes=None, reconstruction=False, normalize_syndromes=True
+    )
+    assert program.peak_active_width <= (n // 2 if noise else 1)
+    rows = clifft.sample(program, 4, threads=1, seed=42)
+    assert rows.measurements.shape == (4, 2 * n + 1)
+    assert not rows.detectors.any()
+
+
+@pytest.mark.parametrize("noise", [0, 0.09])
+def test_layered_teleportation_matches_exact_record_probabilities(noise: float) -> None:
+    n = 3
+    program = clifft.compile(_layered_teleportation(n, noise), runtime_frame="auto")
+    assert program.peak_active_width < n
+    # Each ancilla is a fair coin. In either branch the corrected data has
+    # <X> = cos(pi/4), attenuated by the two independent depolarizing channels.
+    p_one = (1 - np.cos(np.pi / 4) * (1 - 4 * noise / 3) ** 2) / 2
+    records = [f"{i:0{2 * n}b}" for i in range(1 << (2 * n))]
+    weights = np.array([s[n:].count("1") for s in records])
+    expected = 0.5**n * p_one**weights * (1 - p_one) ** (n - weights)
+    if not noise:
+        np.testing.assert_allclose(clifft.record_probabilities(program, records), expected)
+    shots = 40_000
+    bits = clifft.sample(program, shots, seed=38, threads=1).measurements
+    counts = np.bincount(bits @ (1 << np.arange(2 * n)[::-1]), minlength=len(records))
+    assert np.all(np.abs(counts - shots * expected) < 6 * np.sqrt(shots * expected) + 1)
+
+
+def test_wide_optimized_frame_fits_below_required_dense_width() -> None:
+    # The first CS starts a live frame. Each unconditional T then promotes a
+    # fresh axis while the frame is live. The optimized bound is still large,
+    # but it fits below the width required by those 48 simultaneous promotions.
+    text = "H 96 97\nM 97\nCS rec[-1] 96\n" + _layered_teleportation(48, 0.001)
+    hir = clifft.trace(clifft.parse(text))
+    source = clifft.lower(hir, runtime_frame=True)
+    clifft.default_hir_pass_manager().run(hir)
+    optimized = clifft.lower(hir, runtime_frame=True)
+    selected = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert source.peak_active_width == 48
+    assert selected.peak_active_width == optimized.peak_active_width < source.peak_active_width
 
 
 def test_normalized_syndromes_follow_a_conditioned_circuit() -> None:
@@ -591,21 +652,16 @@ def test_lower_plans_a_conditioned_circuit_on_request() -> None:
     with pytest.raises(ValueError, match="runtime_frame=True"):
         clifft.lower(hir)
 
-    # compile plans the frame from a trace without passes, as this HIR is.
     compiled = clifft.compile(text, runtime_frame=True)
     staged = clifft.lower(hir, runtime_frame=True)
     assert staged.original_plan.uses_runtime_frame
     assert staged.runtime_frame_fallback_reason == ""
-    assert staged.original_plan.inspect() == compiled.original_plan.inspect()
-    assert np.array_equal(
-        clifft.sample(staged, 2000, seed=5).measurements,
-        clifft.sample(compiled, 2000, seed=5).measurements,
-    )
-
-    # A caller's passes run before the plan.
     records = [f"{value:03b}" for value in range(8)]
-    expected = clifft.record_probabilities(compiled, records)
+    expected = clifft.record_probabilities(staged, records)
     assert np.count_nonzero(expected > 1e-9) > 4
+    np.testing.assert_allclose(clifft.record_probabilities(compiled, records), expected, atol=1e-12)
+
+    # A caller's passes run before the staged plan.
     clifft.default_hir_pass_manager().run(hir)
     optimized = clifft.lower(hir, runtime_frame=True)
     assert optimized.original_plan.uses_runtime_frame
