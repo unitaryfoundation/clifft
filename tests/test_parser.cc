@@ -2232,3 +2232,58 @@ TEST_CASE("Status heralds preserve record positions and reject arguments", "[par
         }
     }
 }
+
+TEST_CASE("Parse ignores non-ASCII bytes inside comments", "[parser]") {
+    const std::string source =
+        "# detectors D0\xE2\x80\x93"
+        "D40\n"
+        "H 0  # \xCE\xB8 rotation\n"
+        "REPEAT 2 {\n"
+        "    # state |0\xE2\x9F\xA9\n"
+        "    X 0\n"
+        "}\n"
+        "M 0 # trailing \xC3\xA9";
+
+    const auto circuit = parse(source);
+    REQUIRE(circuit.nodes.size() == 4);
+    CHECK(circuit.nodes[0].gate == GateType::H);
+    CHECK(circuit.nodes[0].source_line == 2);
+    CHECK(circuit.nodes[1].gate == GateType::X);
+    CHECK(circuit.nodes[1].source_line == 5);
+    CHECK(circuit.nodes[2].gate == GateType::X);
+    CHECK(circuit.nodes[2].source_line == 5);
+    CHECK(circuit.nodes[3].gate == GateType::M);
+    CHECK(circuit.nodes[3].source_line == 7);
+}
+
+TEST_CASE("Parse rejects non-ASCII bytes outside comments with line number", "[parser]") {
+    const auto check_line = [](std::string_view source, uint32_t expected_line) {
+        try {
+            (void)parse(source);
+            FAIL("Expected ParseError");
+        } catch (const ParseError& error) {
+            CHECK(error.line() == expected_line);
+            CHECK(std::string_view(error.what()) ==
+                  "Line " + std::to_string(expected_line) +
+                      ": Non-ASCII/Unicode character outside a comment");
+        }
+    };
+
+    check_line("\xCE\xB8 0\n", 1);
+    check_line(
+        "# header \xE2\x80\x93 ok\n"
+        "H 0\n"
+        "X \xCE\xB8\n",
+        3);
+    check_line(
+        "H 0\n"
+        "X 0 \xE2\x80\x93 # comment\n",
+        2);
+    check_line(
+        "REPEAT 2 {\n"
+        "    # ok \xCE\xB8\n"
+        "    H 0\n"
+        "    \xCE\xB8 0\n"
+        "}\n",
+        4);
+}
