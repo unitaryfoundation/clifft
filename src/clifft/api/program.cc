@@ -149,14 +149,15 @@ sampling::SamplingPlan plan_required_frame(const HirModule& hir) {
         return original;
     }
 
-    // Width 23 bounds one scalar state's coefficients and scratch at 192 MiB.
-    // Above it, a smaller upper bound may still exhaust memory on a shot
-    // that runs narrowly in the original order.
+    // A smaller upper bound can hide a larger guaranteed allocation. When
+    // both lower bounds are loose, width 23 limits one optimized scalar
+    // state's coefficients and scratch to 192 MiB.
     constexpr uint32_t kMaxOptimizedFrameWidth = 23;
     try {
         auto candidate = optimize();
         const uint32_t width = candidate.peak_active_width;
         if (width < original.peak_active_width &&
+            candidate.peak_width_lower_bound <= original.peak_width_lower_bound &&
             (width <= kMaxOptimizedFrameWidth || width < original.peak_width_lower_bound)) {
             return candidate;
         }

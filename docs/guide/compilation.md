@@ -304,21 +304,18 @@ Things to know when choosing it:
   compilation either keeps an ordinary plan (reporting the limit in
   `program.runtime_frame_fallback_reason`) or raises `OverflowError` naming
   the limit.
-- For a non-Pauli [conditioned gate](#conditioned-gates), `compile()` can
-  reschedule independent gates to reduce the memory needed for feed-forward.
-  It uses the optimized order if the source order overflows. When both orders
-  fit, it selects a narrower bound if the optimized state's worst-case size
-  is modest or is smaller than the storage the source order requires.
-  Noiseless syndrome references use the same rule. The caller's `hir_passes`
-  apply only to ordinary plans.
+- `hir_passes` applies only to ordinary plans. The frame planner starts from
+  source order because moving measurements earlier can split commuting T
+  regions. Circuits with non-Pauli [conditioned gates](#conditioned-gates)
+  can also be rescheduled automatically.
 - Frame plans run on the scalar and shared CPU executors; see
   [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
   Circuits with transition instruments keep their ordinary plan.
-- Changing the plan or its measurement order can change seeded sample rows.
+- Switching between ordinary and frame plans, or letting `compile()` reschedule
+  a circuit, can change seeded sample rows while preserving their distribution.
   With `normalize_syndromes=True`, a detector or observable that is random
-  without noise can also get a different reference value. To run a frame
-  plan in source order, use `clifft.lower(clifft.trace(circuit), runtime_frame=True)`
-  with the parsed circuit.
+  without noise can also get a different reference value. To run the circuit
+  in source order, use [staged lowering](#plan-and-prepare-execution).
 
 ### Conditioned gates
 
@@ -357,6 +354,11 @@ program = clifft.compile(teleport, runtime_frame="auto")
 assert program.original_plan.uses_runtime_frame
 assert program.original_plan.peak_active_width == 1
 ```
+
+When independent teleportations are written in layers, preparing every
+magic state before measuring any of them can keep many qubits active at
+once. `compile()` may reschedule independent operations so that one
+teleportation releases its active qubits before the next needs them.
 
 Global reconstruction declines circuits containing non-Pauli conditioned gates
 or computed record bits (`MPARITY`, `CONTROL_TABLE`, `MCONTROL`), retaining the
@@ -490,9 +492,9 @@ circuit. A frame plan's peak width is an upper bound, so the narrower plan
 can still sample more slowly. Benchmark both orders if throughput matters.
 
 `HirModule` does not store the frame setting. Staged lowering accepts a
-boolean and leaves automatic frame selection to `compile()`. To reproduce
-the frame plan that `compile()` considers, lower the unmodified trace with
-`runtime_frame=True` and omit `hir_passes`. Both
+boolean and leaves automatic frame selection to `compile()`. To plan a frame
+in source order, pass the unmodified trace to `clifft.lower(hir, runtime_frame=True)`.
+For non-Pauli conditioned gates, `compile()` can choose a different order. Both
 `clifft.trace(..., normalize_syndromes=True)` and
 `clifft.compute_reference_syndrome()` accept `runtime_frame=True` for
 their noiseless reference shot.

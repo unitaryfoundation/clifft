@@ -551,9 +551,8 @@ def compile(
             ``False`` raises ``ValueError``. The frame plan replaces the
             original plan, so ``program.original_plan.uses_runtime_frame``
             reports the choice and ``program.runtime_frame_fallback_reason``
-            explains a plan without one. For non-Pauli conditioned gates the
-            compiler can reschedule the circuit to reduce dense storage,
-            including for the noiseless syndrome reference.
+            explains a plan without one. For non-Pauli conditioned gates,
+            the compiler may reschedule independent operations to reduce memory.
             A frame plan's ``peak_active_width`` is an upper bound. It runs on
             the scalar and shared CPU executors and does not support
             instruments or the GPU backends.
