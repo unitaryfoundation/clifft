@@ -222,19 +222,23 @@ class Parser {
         Circuit circuit;
         uint32_t line_num = 0;
 
-        // Reject non-ASCII bytes outside '#' comments with their 1-based line number.
-        uint32_t scan_line = 1;
-        bool in_comment = false;
-        for (char c : text_) {
-            if (c == '\n') {
-                in_comment = false;
-                ++scan_line;
-            } else if (in_comment) {
-                continue;
-            } else if (c == '#') {
-                in_comment = true;
-            } else if (static_cast<unsigned char>(c) > 127) {
-                throw ParseError("Non-ASCII/Unicode character outside a comment", scan_line);
+        // Fast path: pure ASCII needs no comment or line tracking. Only scan
+        // comments when a non-ASCII byte is present anywhere in the input.
+        const auto is_non_ascii = [](char c) { return static_cast<unsigned char>(c) > 127; };
+        if (std::any_of(text_.begin(), text_.end(), is_non_ascii)) {
+            uint32_t scan_line = 1;
+            bool in_comment = false;
+            for (char c : text_) {
+                if (c == '\n') {
+                    in_comment = false;
+                    ++scan_line;
+                } else if (in_comment) {
+                    continue;
+                } else if (c == '#') {
+                    in_comment = true;
+                } else if (is_non_ascii(c)) {
+                    throw ParseError("Non-ASCII/Unicode character outside a comment", scan_line);
+                }
             }
         }
 
