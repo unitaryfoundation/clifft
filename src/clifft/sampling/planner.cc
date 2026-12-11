@@ -832,7 +832,8 @@ class FrameRegions {
         if (!live_) {
             frame_width_ = active_width_;
         }
-        if (const auto pivot = first_x_at_or_above(resolved.body, frame_width_)) {
+        const auto pivot = first_x_at_or_above(resolved.body, frame_width_);
+        if (pivot) {
             coordinates_.promote_dormant(resolved.body, frame_width_, *pivot);
             coordinates_changed_ = true;
             resolved.body = Pauli(hir_.num_qubits);
@@ -847,9 +848,17 @@ class FrameRegions {
             return;
         }
         disturb(resolved.body);
+        // A fresh X axis acts on a dormant |0> in every shot. A variable
+        // sign still promotes it, but a variable condition can skip it.
+        const bool promotes = pivot && condition == AffineBool(true);
         append_frame_action(RotateFramePauli{std::move(pauli), half_turns, std::move(resolved.sign),
                                              std::move(condition)},
                             lines);
+        if (promotes) {
+            ++minimum_active_width_;
+            plan_.frame_peak_width_lower_bound =
+                std::max(plan_.frame_peak_width_lower_bound, minimum_active_width_);
+        }
     }
 
     // Resolves a conditioned gate's Pauli after releasing any frame
@@ -986,6 +995,11 @@ class FrameRegions {
         define_symbol(plan_, branch, SymbolKind::Branch);
         AffineBool outcome = resolved.sign ^ AffineBool::symbol(branch);
         append_frame_action(MeasureFramePauli{std::move(pauli), branch, outcome, record}, lines);
+        // A measurement may remove one active coordinate. A later release
+        // hands back an already dormant coordinate and costs no further width.
+        if (minimum_active_width_ != 0) {
+            --minimum_active_width_;
+        }
         return outcome;
     }
 
@@ -1044,6 +1058,9 @@ class FrameRegions {
   private:
     template <FrameAction T>
     void append_frame_action(T action, std::span<const uint32_t> lines) {
+        if (!live_) {
+            minimum_active_width_ = active_width_;
+        }
         const uint32_t after = width_bound_.after(action, active_width_, frame_width_, !live_);
         append_action(plan_, PlannedAction{active_width_, after, std::move(action)}, lines);
         active_width_ = after;
@@ -1648,6 +1665,7 @@ class FrameRegions {
     KnownStabilizerBasis known_;
 
     FrameWidthBound width_bound_;
+    uint32_t minimum_active_width_ = 0;
     uint32_t frame_width_ = 0;
     // Widest frame the plan has used, across retirements.
     uint32_t max_frame_width_ = 0;
