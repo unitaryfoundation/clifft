@@ -474,3 +474,21 @@ def test_three_qubit_channel_boundaries_noncomp(three_qubit_channel_boundary, no
     text, expected = three_qubit_channel_boundary
     result = noncomp_sampling_api(text, noncomp.Model(), shots=32, seed=3)
     np.testing.assert_array_equal(result.measurements, np.tile(expected, (32, 1)))
+
+
+def test_non_ascii_in_comments_accepted():
+    text = "# detectors D0\u2013D40\nH 0  # \u03b8 rotation\nM 0\n"
+    stim.Circuit(text)
+    circuit = clifft.parse(text)
+    assert circuit.num_qubits == 1
+    assert circuit.num_measurements == 1
+    program = clifft.compile(text)
+    result = clifft.sample(program, shots=16, seed=7)
+    assert result.measurements.shape == (16, 1)
+
+
+def test_non_ascii_outside_comments_rejected_with_line():
+    text = "# header \u2013 ok\nH 0\nX 0 \u2013\nM 0\n"
+    for entry in (clifft.parse, clifft.compile):
+        with pytest.raises(clifft.ParseError, match=r"^Line 3:"):
+            entry(text)

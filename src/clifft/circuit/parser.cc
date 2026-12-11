@@ -222,15 +222,20 @@ class Parser {
         Circuit circuit;
         uint32_t line_num = 0;
 
-        // Defensive check for non-ASCII/Unicode characters
-        auto non_ascii_it = std::find_if(
-            text_.begin(), text_.end(), [](char c) { return static_cast<unsigned char>(c) > 127; });
-
-        if (non_ascii_it != text_.end()) {
-            size_t offset = std::distance(text_.begin(), non_ascii_it);
-            throw ParseError("Non-ASCII/Unicode character detected at byte offset " +
-                                 std::to_string(offset) + ". Only plain ASCII is supported.",
-                             0);
+        // Reject non-ASCII bytes outside '#' comments with their 1-based line number.
+        uint32_t scan_line = 1;
+        bool in_comment = false;
+        for (char c : text_) {
+            if (c == '\n') {
+                in_comment = false;
+                ++scan_line;
+            } else if (in_comment) {
+                continue;
+            } else if (c == '#') {
+                in_comment = true;
+            } else if (static_cast<unsigned char>(c) > 127) {
+                throw ParseError("Non-ASCII/Unicode character outside a comment", scan_line);
+            }
         }
 
         std::string_view remaining = text_;
