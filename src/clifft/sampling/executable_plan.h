@@ -116,8 +116,11 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t initial_capacity_width() const {
         return uses_runtime_frame() ? frame_entry_peak_width_ : peak_active_width_;
     }
+    // Whether sign faults and branching measurements allow automatic sharing of frame probes.
+    [[nodiscard]] bool has_bounded_frame_divergence() const noexcept;
     // Caps shared batch size for the working set of divergent frame trajectories.
-    [[nodiscard]] uint32_t frame_batch_capacity(uint32_t capacity) const noexcept;
+    [[nodiscard]] uint32_t frame_batch_capacity(uint32_t capacity,
+                                                bool automatic_sharing = true) const noexcept;
     [[nodiscard]] uint32_t num_visible_records() const { return num_visible_records_; }
     [[nodiscard]] uint32_t num_hidden_records() const { return num_hidden_records_; }
     [[nodiscard]] uint32_t num_detectors() const { return num_detectors_; }

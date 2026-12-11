@@ -1,6 +1,7 @@
 #include "clifft/sampling/executable_plan.h"
 
 #include "clifft/sampling/executable_plan_builder.h"
+#include "clifft/sampling/online_frame.h"
 #include "clifft/sampling/state.h"
 #include "clifft/util/numeric.h"
 
@@ -325,25 +326,44 @@ bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noe
            (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
 }
 
-uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
+namespace {
+constexpr uint32_t kMaxFrameBranchingMeasurements = 12;
+}  // namespace
+
+bool ExecutablePlan::has_bounded_frame_divergence() const noexcept {
     constexpr double kMaxExpectedSignFaults = 3.0;
-    constexpr uint32_t kMaxBranchingMeasurements = 12;
     const auto& divergence = trajectory_divergence_;
     const uint64_t branches =
         uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
-    if (!uses_runtime_frame() || (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-                                  branches <= kMaxBranchingMeasurements)) {
+    return divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
+           branches <= kMaxFrameBranchingMeasurements;
+}
+
+uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity,
+                                              bool automatic_sharing) const noexcept {
+    if (!uses_runtime_frame()) {
         return capacity;
     }
-    // Divergent shots can each carry a tableau. If one frame also accumulates
-    // branching measurements before further rotations, its wide coefficients
-    // can dominate the batch's working set.
+    const auto working_set_lanes = [](uint64_t bytes_per_lane) {
+        constexpr uint64_t kWorkingSet = 4 * 1024 * 1024;
+        return static_cast<uint32_t>(std::max<uint64_t>(2, kWorkingSet / bytes_per_lane));
+    };
+    if (has_bounded_frame_divergence()) {
+        // Even within the divergence limits, each shot can need its own tableau.
+        if (automatic_sharing && num_exp_vals_ != 0) {
+            return std::min(capacity, working_set_lanes(OnlineFrame::storage_bytes(frame_width_)));
+        }
+        return capacity;
+    }
+    if (has_postselection()) {
+        return capacity;
+    }
     constexpr uint32_t kDivergentFrameLanes = 256;
     capacity = std::min(capacity, kDivergentFrameLanes);
-    if (divergence.frame_branches_before_rotation > kMaxBranchingMeasurements) {
-        constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
-        const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(peak_active_width_);
-        capacity = std::min(capacity, static_cast<uint32_t>(std::max<size_t>(2, slots)));
+    // Branches before further rotations can also leave many wide coefficient states live.
+    if (trajectory_divergence_.frame_branches_before_rotation > kMaxFrameBranchingMeasurements) {
+        capacity =
+            std::min(capacity, working_set_lanes(State::slot_bytes_unchecked(peak_active_width_)));
     }
     return capacity;
 }

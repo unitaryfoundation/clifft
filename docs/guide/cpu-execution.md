@@ -30,9 +30,10 @@ evolution between shots that follow the same quantum trajectory. This is useful
 for sufficiently large postselected workloads, circuits whose shots rarely
 leave a common trajectory, and noiseless circuits with a shared unitary prefix.
 Short calls and uncertain cases use ordinary scalar or packed execution.
-Automatic selection uses ordinary execution for retained expectation-value rows.
-On a runtime Clifford-frame plan, use `sharing=True` to evaluate each probe
-once per shared state and apply each shot's sign.
+When you retain `EXP_VAL` outputs, a runtime Clifford-frame plan can
+[share the probe computation](#shared-trajectory-execution) across shots.
+Clifft evaluates each probe once per shared state and applies each shot's sign.
+Static plans use ordinary execution for retained probes.
 
 Calls can run concurrently on the same `Program` and reuse its preparation.
 For a fixed seed and execution configuration, results are independent of earlier
@@ -126,12 +127,15 @@ workload or machine changes; selections are not cached on the program.
 
 ### Budget and limits
 
-Calibration sweeps eligible batch capacities (comparing ordinary and shared
-execution when `sharing="auto"`), then tries `group_by_noise` and
-`noise_preparation` on the leading candidate. A numeric `batch_size` skips the
-capacity sweep, and any explicit `sharing`, `group_by_noise`, or
-`noise_preparation` override stays fixed. Calibration favors `"auto"` unless an
-alternative is measurably faster.
+Calibration sweeps eligible batch capacities, then tries `group_by_noise` and
+`noise_preparation` on the leading candidate. With `sharing="auto"`, static
+plans compare ordinary and shared execution when both are supported. Runtime
+frames keep the automatic executor choice. Clifft tunes shared settings when
+sharing is selected and skips calibration for scalar frame execution.
+
+A numeric `batch_size` skips the capacity sweep. Explicit `sharing`,
+`group_by_noise`, and `noise_preparation` overrides stay fixed. Calibration
+favors `"auto"` unless an alternative is measurably faster.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
 calibration time: in-progress trials can finish after the deadline before the
@@ -206,8 +210,8 @@ checks before later evolution.
 `sample()`, `sample_detectors()`, and `sample_survivors()` select shared
 execution automatically when `sharing="auto"` and `batch_size="auto"`
 (independent of thread count) in four plan-driven cases—the first three apply
-to nonzero-width static plans, and the fourth applies to runtime-frame plans
-at any width:
+to nonzero-width static plans without retained probes, and the fourth applies
+to runtime-frame plans at any width:
 
 - **Postselected plans** with at least 64 requested shots.
 - **Noiseless unitary-prefix plans** of width at least 8 with at least 16
@@ -233,20 +237,27 @@ at any width:
     the thread count, although each shot worker runs its own smaller batch.
 - **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
   with at least 64 requested shots, at any width and with or without
-  postselection. Their shots share frame updates as well as coefficients. At
-  narrow to moderate active width, a shared batch outpaces or matches the scalar
-  executor—the only other executor that runs a frame—even when every shot ends
-  on a frame of its own; non-postselected plans where random conditions scatter
-  shots across many wide states (`peak_active_width >= 10`) can run slower than
-  scalar (`sharing=False`). The condition of each conditional Clifford or
-  conditioned frame rotation counts as a rotation sign here. When a plan
-  without postselection expects more than three sign faults per shot, or more
-  than 12 potentially branching measurements, automatic batches hold at most
-  256 shots. When more than 12 sign-controlling measurements precede another
-  rotation within one live frame, Clifft also targets 4 MiB of coefficient
-  storage across the batch. Smaller batches help when each shot carries its
-  own wide state through later rotations. Postselected plans discard shots as
-  they diverge and keep full batches.
+  postselection. Shots can share frame updates as well as coefficients. The
+  condition of a conditional Clifford or frame rotation counts as a rotation
+  sign. When the plan expects at most three sign faults per shot and has at
+  most 12 potentially branching measurements, Clifft shares trajectories.
+  When Clifft selects sharing for a call that retains `EXP_VAL` probes, it
+  targets 4 MiB of tableau storage per worker, allowing for a separate
+  tableau on every shot.
+  Wider frames therefore use smaller batches. Above either divergence limit,
+  the choice depends on the requested outputs.
+
+    - **With retained `EXP_VAL` probes**, automatic selection uses the scalar
+      executor, even with postselection. A batch of shots with separate
+      tableaus can run slower than sampling each shot independently.
+    - **Without retained probes**, Clifft still shares trajectories. Postselected
+      plans keep full batches. Their checks can discard shots early, but shots
+      can diverge before the first check. Other plans use at most 256 shots
+      per batch. If more than 12 sign-controlling measurements precede another
+      rotation within one live frame, Clifft also targets 4 MiB of coefficient
+      storage across the batch. Even with smaller batches,
+      shots that spread across many wide states
+      (`peak_active_width >= 10`) can run faster with `sharing=False`.
 
 The third case cannot tell whether a measurement of the active state is random.
 Circuits with many of them before the last rotation therefore run ordinary
