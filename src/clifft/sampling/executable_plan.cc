@@ -339,8 +339,7 @@ bool ExecutablePlan::has_bounded_frame_divergence() const noexcept {
            branches <= kMaxFrameBranchingMeasurements;
 }
 
-uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity,
-                                              bool automatic_sharing) const noexcept {
+uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
     if (!uses_runtime_frame()) {
         return capacity;
     }
@@ -348,14 +347,11 @@ uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity,
         constexpr uint64_t kWorkingSet = 4 * 1024 * 1024;
         return static_cast<uint32_t>(std::max<uint64_t>(2, kWorkingSet / bytes_per_lane));
     };
-    if (has_bounded_frame_divergence()) {
-        // Even within the divergence limits, each shot can need its own tableau.
-        if (automatic_sharing && num_exp_vals_ != 0) {
-            return std::min(capacity, working_set_lanes(OnlineFrame::storage_bytes(frame_width_)));
-        }
-        return capacity;
+    if (num_exp_vals_ != 0) {
+        // Shots on distinct trajectories can each carry a tableau.
+        capacity = std::min(capacity, working_set_lanes(OnlineFrame::storage_bytes(frame_width_)));
     }
-    if (has_postselection()) {
+    if (has_postselection() || has_bounded_frame_divergence()) {
         return capacity;
     }
     constexpr uint32_t kDivergentFrameLanes = 256;

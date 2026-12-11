@@ -311,8 +311,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             execution.group_by_noise = options.group_by_noise.value_or(false);
         }
         execution.noise_preparation = shared_noise_mode;
-        const uint32_t capacity =
-            shared_preparation->plan().frame_batch_capacity(safe, !options.sharing.has_value());
+        const uint32_t capacity = shared_preparation->plan().frame_batch_capacity(safe);
         policy = resolve_shared_execution_policy(capacity, shots, workers);
         if (options.batch_size) {
             if (shots == 0) {

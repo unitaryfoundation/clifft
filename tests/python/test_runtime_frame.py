@@ -940,7 +940,9 @@ def test_wide_circuit_with_exp_val_runs_on_runtime_frame(probability: float, exe
     assert result.execution.executor == executor
     if executor == "shared":
         assert 1 < result.execution.batch_size < shots
-        for controls in ({"sharing": True}, {"keep_records": "measurements"}):
+        shared = clifft.sample(program, shots, seed=5, threads=1, sharing=True)
+        assert shared.execution.batch_size == result.execution.batch_size
+        for controls in ({"sharing": True, "batch_size": shots}, {"keep_records": "measurements"}):
             full = clifft.sample(program, shots, seed=5, threads=1, **controls)
             assert full.execution.batch_size == shots
     assert result.exp_vals.shape == (shots, 4)
