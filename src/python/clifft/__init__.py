@@ -539,6 +539,9 @@ def compile(
             shot updates as it runs, which keeps such a region at the active
             width of its noiseless circuit. This helps wide noisy magic-state
             factories and costs time on circuits that are already narrow.
+            ``True`` keeps the ordinary plan if the compiler can prove that
+            the frame needs a wider dense state. A larger upper bound alone
+            still allows the frame.
             ``"auto"`` plans both ways and keeps the frame when the ordinary
             original plan is too wide for a dense state, or is at least 16
             wide and the frame lowers the active-width bound by 4 or more.

@@ -152,12 +152,11 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> runtime_frame, bool original_hir_unoptimized) {
     const auto plan_on_frame = [&] {
         if (original_hir_unoptimized) {
-            return sampling::ExecutablePlan(
-                sampling::plan_sampling(original_hir, {.runtime_frame = true}));
+            return sampling::plan_sampling(original_hir, {.runtime_frame = true});
         }
         HirModule traced = trace(source);
         traced.postselection = original_hir.postselection;
-        return sampling::ExecutablePlan(sampling::plan_sampling(traced, {.runtime_frame = true}));
+        return sampling::plan_sampling(traced, {.runtime_frame = true});
     };
     // Only a frame plan applies a conditioned gate other than a Pauli, so
     // where a frame is allowed that plan is the original one at any width.
@@ -165,9 +164,8 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     const bool frame_required = runtime_frame != false && original_hir.has_conditioned_gate();
     std::shared_ptr<Data> data;
     try {
-        data = std::make_shared<Data>(
-            frame_required ? plan_on_frame()
-                           : sampling::ExecutablePlan(sampling::plan_sampling(original_hir)));
+        data = std::make_shared<Data>(sampling::ExecutablePlan(
+            frame_required ? plan_on_frame() : sampling::plan_sampling(original_hir)));
         if (frame_required && !data->original->uses_runtime_frame()) {
             data->runtime_frame_fallback_reason =
                 "conditioned gates are planned without a runtime Clifford frame";
@@ -192,8 +190,8 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         constexpr uint32_t kMinRuntimeFrameWidthReduction = 4;
         std::string& reason = data->runtime_frame_fallback_reason;
         reason.clear();
-        const bool compare_widths = !runtime_frame.has_value() && data->original.has_value();
-        if (compare_widths &&
+        const bool compare_upper_bound = !runtime_frame.has_value() && data->original.has_value();
+        if (compare_upper_bound &&
             data->original->peak_active_width() < kMinOrdinaryWidthForRuntimeFrame) {
             // Decided without tracing or planning the circuit a second time.
             reason = "ordinary plan is narrower than " +
@@ -204,7 +202,12 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             reason = unsupported;
         } else {
             try {
-                sampling::ExecutablePlan frame = plan_on_frame();
+                const auto candidate = plan_on_frame();
+                sampling::ExecutablePlan frame(candidate);
+                // The initial allocation covers all static actions. Rotations
+                // on fresh axes can force a larger state while a frame is live.
+                const uint32_t required_width = std::max(frame.initial_capacity_width(),
+                                                         candidate.frame_peak_width_lower_bound);
                 // Signed regions can reduce without leaving a frame action:
                 // their corrections cancel or compose to Paulis. That plan
                 // runs on every executor, so any width it saves is kept.
@@ -213,7 +216,13 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                                                              data->original->peak_active_width();
                 if (!needs_frame && !narrower) {
                     reason = "no signed T region is narrower on a runtime Clifford frame";
-                } else if (needs_frame && compare_widths &&
+                } else if (runtime_frame == true && data->original &&
+                           required_width > data->original->peak_active_width()) {
+                    reason = "runtime Clifford frame requires a dense state of width at least " +
+                             std::to_string(required_width) +
+                             ", but the ordinary plan needs only " +
+                             std::to_string(data->original->peak_active_width());
+                } else if (needs_frame && compare_upper_bound &&
                            frame.peak_active_width() + kMinRuntimeFrameWidthReduction >
                                data->original->peak_active_width()) {
                     reason = "runtime Clifford frame reduces peak active width by fewer than " +

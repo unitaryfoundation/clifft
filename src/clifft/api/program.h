@@ -53,9 +53,9 @@ class Program {
     // An unset reconstruction or runtime_frame selects automatically. With
     // runtime_frame true or unset, the circuit is also planned on a runtime
     // Clifford frame. HIR passes split the regions a frame reduces, so that
-    // plan starts from an unoptimized trace of source. When the plan carries a
-    // frame it becomes the original plan: always for true, and for the
-    // automatic choice when the ordinary plan is unavailable or enough wider.
+    // plan starts from an unoptimized trace of source. True prefers the frame
+    // unless its dense state must grow wider than the ordinary plan. The
+    // automatic choice requires an unavailable or sufficiently wider ordinary plan.
     // A circuit with a conditioned gate other than a Pauli has no ordinary
     // plan: it takes the frame plan under either setting, and runtime_frame
     // false throws std::invalid_argument.

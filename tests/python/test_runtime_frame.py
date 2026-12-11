@@ -571,9 +571,51 @@ def test_runtime_frame_plans_a_circuit_too_wide_for_the_ordinary_plan() -> None:
     assert result.detectors.shape == (256, 70)
 
 
+@pytest.mark.parametrize(
+    ("text", "width"),
+    [
+        (_signed_pairs(pairs=4, plain=3), 1),
+        ("H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nMX 2\nH 3 4 5\nT 3 4 5\nMX 3 4 5\n", 1),
+        ("H 0 2\nCX 0 1\nX_ERROR(0.05) 0\nT 0 2\nT_DAG 1\nMX 3\nH 4\nT 4\nMX 2 4\n", 1),
+        # Measuring and releasing qubit 3 leaves qubit 4 active alongside 5 and 6.
+        (
+            "H 0\nCX 0 1\nX_ERROR(0.05) 0\nT 0\nT_DAG 1\nMX 2\n"
+            "H 3 4\nT 3 4\nMX 3\nH 5 6\nT 5 6\nMPP X4*X5\nMX 6\n",
+            2,
+        ),
+    ],
+    ids=["entry", "live", "entry-and-live", "partial-release"],
+)
+def test_runtime_frame_falls_back_when_every_shot_needs_a_wider_state(
+    text: str, width: int
+) -> None:
+    ordinary = clifft.compile(text, reconstruction=False)
+    requested = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert ordinary.peak_active_width == requested.peak_active_width == width
+    assert not requested.original_plan.uses_runtime_frame
+    assert requested.runtime_frame_fallback_reason
+    np.testing.assert_array_equal(
+        clifft.sample(requested, 64, seed=42).measurements,
+        clifft.sample(ordinary, 64, seed=42).measurements,
+    )
+
+
+def test_runtime_frame_reuses_a_measured_coordinate() -> None:
+    # The signed pair keeps the frame live. Each later T is measured before
+    # the next, so the frame only ever needs one active coordinate.
+    text = "H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nMX 2\n"
+    text += "".join(f"H {q}\nT {q}\nMX {q}\n" for q in range(3, 7))
+    ordinary = clifft.compile(text, reconstruction=False)
+    frame = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert frame.peak_active_width > ordinary.peak_active_width == 1
+    assert frame.original_plan.uses_runtime_frame
+    assert "FRAME_RELEASE" in frame.original_plan.inspect()
+
+
 def test_runtime_frame_is_planned_before_the_passes() -> None:
-    text = _signed_pairs(pairs=4, plain=2)
+    text = _signed_pairs(pairs=4, plain=1)
     frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
+    assert frame.original_plan.uses_runtime_frame
     unoptimized = clifft.compile(text, hir_passes=None, reconstruction=False, runtime_frame=True)
     assert frame.original_plan.inspect() == unoptimized.original_plan.inspect()
     # The passes reorder this circuit: the ordinary plans differ, the frame
@@ -717,6 +759,31 @@ def test_normalized_reference_uses_the_frame_when_the_ordinary_plan_overflows() 
         assert (result.observables == expected).all()
 
 
+def _chained_pairs(pairs: int) -> str:
+    text = "".join(
+        f"H {2 * p} {2 * p + 1}\nMPP Z{2 * p}*Z{2 * p + 1}\nT {2 * p}\nT_DAG {2 * p + 1}\n"
+        for p in range(pairs)
+    )
+    return text + "".join(f"CX {2 * p} {2 * p + 2}\n" for p in range(pairs - 1))
+
+
+def test_runtime_frame_keeps_repeated_rotations_on_one_axis() -> None:
+    pairs = 8
+    text = _chained_pairs(pairs)
+    text += "".join(f"MPP X{2 * p}*X{2 * p + 1}\n" for p in range(pairs))
+    # One more rotation than pairs makes the frame's bound strictly larger,
+    # even though only the first rotation brings in a fresh coordinate.
+    text += "R_X(0.137) 0\n" * (pairs + 1) + "M 0\n"
+    ordinary = clifft.compile(text, reconstruction=False)
+    frame = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert frame.peak_active_width > ordinary.peak_active_width == pairs
+    assert frame.original_plan.uses_runtime_frame
+    record = ["0" * frame.num_measurements]
+    np.testing.assert_allclose(
+        clifft.record_probabilities(frame, record), clifft.record_probabilities(ordinary, record)
+    )
+
+
 @pytest.mark.parametrize("runtime_frame", [True, "auto"])
 def test_normalized_reference_is_traced_from_the_circuit(
     runtime_frame: bool | Literal["auto"],
@@ -727,11 +794,7 @@ def test_normalized_reference_is_traced_from_the_circuit(
     which the planner finds only in the circuit as written.
     """
     pairs = 65
-    text = "".join(
-        f"H {2 * p} {2 * p + 1}\nMPP Z{2 * p}*Z{2 * p + 1}\nT {2 * p}\nT_DAG {2 * p + 1}\n"
-        for p in range(pairs)
-    )
-    text += "".join(f"CX {2 * p} {2 * p + 2}\n" for p in range(pairs - 1))
+    text = _chained_pairs(pairs)
     text += "".join(f"MPP X{2 * p}*X{2 * p + 1}\nDETECTOR rec[-1]\n" for p in range(pairs))
     program = clifft.compile(
         text, runtime_frame=runtime_frame, normalize_syndromes=True, reconstruction=False

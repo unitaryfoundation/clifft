@@ -2038,6 +2038,7 @@ TEST_CASE(
         const SamplingPlan plan = frame_plan(circuit);
         const sampling::ExecutablePlan executable(plan);
         REQUIRE(executable.initial_capacity_width() == 0);
+        REQUIRE(plan.frame_peak_width_lower_bound == 0);
         REQUIRE(executable.peak_active_width() == 4);
         const sampling::PreparedBatchNoise noise(executable, sampling::BatchNoiseMode::Dense);
         const sampling::EarlyPostselection checks(executable);

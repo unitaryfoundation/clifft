@@ -259,11 +259,12 @@ On the Bell pair, `T` and `T_DAG` cancel unless the `X` error flips one sign.
 The ordinary plan needs an active qubit for that case; the frame plan applies
 the leftover Clifford to its frame instead.
 
-- `runtime_frame=True` plans the circuit on a frame wherever a T region is
-  narrower that way. A circuit without such a region keeps its ordinary plan,
-  and `program.runtime_frame_fallback_reason` says why. Where the corrections
-  of every region cancel, the narrower plan needs no frame and runs on every
-  executor; the reason says so.
+- `runtime_frame=True` prefers a frame when it narrows a T region. It keeps
+  the ordinary plan if no region benefits or if the compiler can prove that
+  the frame needs a wider dense state, either at entry or later in the shot.
+  `program.runtime_frame_fallback_reason` explains the choice. If every
+  region's corrections cancel, the narrower plan runs without a frame on
+  every executor.
 - `runtime_frame="auto"` plans both ways and keeps the frame plan when the
   ordinary original plan is too wide for a dense state, or is at least 16 wide
   and the frame lowers the active-width bound by 4 or more. Below those
