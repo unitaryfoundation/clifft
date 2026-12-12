@@ -174,6 +174,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     // falls back to scalar, and noise preparation without sharing has nothing
     // to prepare.
     const bool frame = compiled.uses_runtime_frame();
+    const bool unsupported_probes =
+        !frame && outputs.expectations() && compiled.num_exp_vals() != 0;
     if (frame && options.noise_preparation.has_value() && options.sharing != true) {
         throw std::invalid_argument(
             "noise_preparation on a runtime Clifford frame plan requires sharing=True");
@@ -196,7 +198,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             throw std::invalid_argument(
                 "sharing=True is unavailable in builds without packed batch execution");
         }
-        if (!frame && outputs.expectations() && compiled.num_exp_vals() != 0) {
+        if (unsupported_probes) {
             throw std::invalid_argument(
                 "sharing=True with retained EXP_VAL outputs requires a runtime Clifford frame");
         }
@@ -207,8 +209,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             throw std::invalid_argument("sharing=True is incompatible with intra-shot workers");
         }
     }
-    const bool supported = kPackedBatchExecutionAvailable &&
-                           !(outputs.expectations() && compiled.num_exp_vals() != 0) &&
+    const bool supported = kPackedBatchExecutionAvailable && !unsupported_probes &&
                            options.batch_size != 1 && layout.intra_shot_workers == 1;
 
     const uint32_t workers = std::max(uint32_t{1}, layout.shot_workers);
@@ -224,8 +225,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             should_share_sampling(compiled, shots, outputs, layout, options.max_worker_state_bytes);
     }
     const bool calibrating = shots > 1 && options.tuning_budget_seconds.value_or(0) > 0;
-    // Calibration compares shared with ordinary execution, which on a frame
-    // plan is the scalar executor and has no capacity to calibrate. A plan
+    // Frame plans tune shared settings only when sharing is selected above.
+    // Their only other executor is scalar and has no capacity to tune. A plan
     // without coefficients runs the packed executor either way; the shared
     // candidates then differ in capacity limit and early postselection.
     const bool compare_executors = !options.sharing && supported && !frame && calibrating;
@@ -310,10 +311,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             execution.group_by_noise = options.group_by_noise.value_or(false);
         }
         execution.noise_preparation = shared_noise_mode;
-        // Postselection discards lanes as they diverge, so it keeps full batches.
-        const uint32_t capacity = compiled.has_postselection()
-                                      ? safe
-                                      : shared_preparation->plan().frame_batch_capacity(safe);
+        const uint32_t capacity = shared_preparation->plan().frame_batch_capacity(safe);
         policy = resolve_shared_execution_policy(capacity, shots, workers);
         if (options.batch_size) {
             if (shots == 0) {
@@ -618,8 +616,7 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
     const uint32_t width = compiled.peak_active_width();
     // A plan without coefficients has nothing to share unless its shots share
     // the tableau of a runtime Clifford frame.
-    if (!shares_groups(compiled) || layout.intra_shot_workers != 1 ||
-        (outputs.expectations() && compiled.num_exp_vals() != 0)) {
+    if (!shares_groups(compiled) || layout.intra_shot_workers != 1) {
         return false;
     }
     constexpr uint32_t kMinSharedStates = 2;
@@ -631,6 +628,14 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
     if (state_capacity < kMinSharedStates) {
         return false;
     }
+    // Call-level estimate of the lanes shots share. It ignores the worker
+    // count, although each shot worker runs its own smaller batch.
+    const auto lanes = static_cast<uint32_t>(
+        std::min<uint64_t>({shots, kMaxAutoSharedBatchShots, state_capacity}));
+    if (outputs.expectations() && compiled.num_exp_vals() != 0) {
+        return shots >= kDefaultMinAutoBatchShots &&
+               compiled.should_share_frame_expectations(lanes);
+    }
     // Shots of a frame plan can share both tableau and coefficient work.
     if (compiled.has_postselection() || compiled.uses_runtime_frame()) {
         return shots >= kDefaultMinAutoBatchShots;
@@ -640,10 +645,6 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
         shots >= kMinUnitaryPrefixShots && compiled.has_reusable_unitary_prefix()) {
         return true;
     }
-    // Call-level estimate of the lanes shots share. It ignores the worker
-    // count, although each shot worker runs its own smaller batch.
-    const auto lanes = static_cast<uint32_t>(
-        std::min<uint64_t>({shots, kMaxAutoSharedBatchShots, state_capacity}));
     return shots >= kDefaultMinAutoBatchShots && compiled.has_bounded_trajectory_divergence(lanes);
 }
 

@@ -1,6 +1,7 @@
 #include "clifft/sampling/executable_plan.h"
 
 #include "clifft/sampling/executable_plan_builder.h"
+#include "clifft/sampling/online_frame.h"
 #include "clifft/sampling/state.h"
 #include "clifft/util/numeric.h"
 
@@ -317,33 +318,56 @@ bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noe
     // trajectories. Sharing breaks even at 4 to 8 lanes per trajectory.
     constexpr uint32_t kMinLanesPerDormantBranch = 16;
     const TrajectoryDivergence& divergence = trajectory_divergence_;
-    const uint64_t branching =
-        uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
     return peak_active_width_ >= kMinWidth &&
            divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-           branching <= kMaxBranchingMeasurements &&
+           divergence.branching_measurements() <= kMaxBranchingMeasurements &&
            (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
 }
 
-uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
+namespace {
+constexpr uint32_t kMaxFrameBranchingMeasurements = 12;
+
+uint32_t working_set_lanes(uint64_t bytes_per_lane) noexcept {
+    constexpr uint64_t kWorkingSet = 4 * 1024 * 1024;
+    return static_cast<uint32_t>(std::max<uint64_t>(2, kWorkingSet / bytes_per_lane));
+}
+}  // namespace
+
+bool ExecutablePlan::has_bounded_frame_divergence() const noexcept {
     constexpr double kMaxExpectedSignFaults = 3.0;
-    constexpr uint32_t kMaxBranchingMeasurements = 12;
-    const auto& divergence = trajectory_divergence_;
-    const uint64_t branches =
-        uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
-    if (!uses_runtime_frame() || (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-                                  branches <= kMaxBranchingMeasurements)) {
+    return trajectory_divergence_.expected_sign_faults <= kMaxExpectedSignFaults &&
+           trajectory_divergence_.branching_measurements() <= kMaxFrameBranchingMeasurements;
+}
+
+bool ExecutablePlan::should_share_frame_expectations(uint32_t lanes) const noexcept {
+    if (!uses_runtime_frame() || !has_bounded_frame_divergence()) {
+        return false;
+    }
+    // When separate coefficient states would exceed the working set, look
+    // for at least two shots per trajectory if every measurement branches.
+    lanes = frame_batch_capacity(lanes);
+    constexpr uint32_t kMinLanesPerTrajectory = 2;
+    return lanes <= working_set_lanes(State::slot_bytes_unchecked(peak_active_width_)) ||
+           (lanes >> trajectory_divergence_.branching_measurements()) >= kMinLanesPerTrajectory;
+}
+
+uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
+    if (!uses_runtime_frame()) {
         return capacity;
     }
-    // Divergent shots can each carry a tableau. If one frame also accumulates
-    // branching measurements before further rotations, its wide coefficients
-    // can dominate the batch's working set.
+    if (num_exp_vals_ != 0) {
+        // Shots on distinct trajectories can each carry a tableau.
+        capacity = std::min(capacity, working_set_lanes(OnlineFrame::storage_bytes(frame_width_)));
+    }
+    if (has_postselection() || has_bounded_frame_divergence()) {
+        return capacity;
+    }
     constexpr uint32_t kDivergentFrameLanes = 256;
     capacity = std::min(capacity, kDivergentFrameLanes);
-    if (divergence.frame_branches_before_rotation > kMaxBranchingMeasurements) {
-        constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
-        const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(peak_active_width_);
-        capacity = std::min(capacity, static_cast<uint32_t>(std::max<size_t>(2, slots)));
+    // Branches before further rotations can also leave many wide coefficient states live.
+    if (trajectory_divergence_.frame_branches_before_rotation > kMaxFrameBranchingMeasurements) {
+        capacity =
+            std::min(capacity, working_set_lanes(State::slot_bytes_unchecked(peak_active_width_)));
     }
     return capacity;
 }

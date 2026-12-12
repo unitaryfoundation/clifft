@@ -2,7 +2,7 @@
 
 These tests compare programs compiled with ``runtime_frame=True`` with
 ordinary ones and with Qiskit Aer through the public sampling functions, on
-the scalar executor and with ``sharing=True``.
+the scalar and shared executors.
 """
 
 from typing import Literal
@@ -327,21 +327,27 @@ def test_automatic_selection_without_postselection_sizes_batches_by_divergence()
     quiet = clifft.sample(frame, 4096, seed=1, threads=1)
     assert quiet.execution.executor == "shared"
     assert quiet.execution.batch_size == 4096
-    # A fair coin per pair decides its signs, so nearly every shot has its own
-    # frame. Shared execution still matches the scalar executor there, in
-    # batches small enough to keep their tableaus in the cache.
-    coins = "".join(
-        f"H {a} {b}\nMPP Z{a}*Z{b}\nT {a}\nT_DAG {b}\nH {a} {b}\nM {a} {b}\n"
-        for a, b in ((2 * p, 2 * p + 1) for p in range(13))
-    )
+    # A fair coin per pair decides its signs. Keep all 13 pairs live at the
+    # probe so that nearly every shot has its own frame.
+    pairs = [(2 * p, 2 * p + 1) for p in range(13)]
+    coins = "".join(f"H {a} {b}\nMPP Z{a}*Z{b}\n" for a, b in pairs)
+    coins += "".join(f"T {a}\nT_DAG {b}\n" for a, b in pairs)
+    coins += "EXP_VAL X0*X1\n"
+    coins += "".join(f"H {a} {b}\nM {a} {b}\n" for a, b in pairs)
     _, frame = _programs(coins)
     assert frame.original_plan.uses_runtime_frame
-    divergent = clifft.sample(frame, 4096, seed=1, threads=1)
-    assert divergent.execution.executor == "shared"
-    assert divergent.execution.batch_size == 256
-    # A caller's batch size is kept.
+    retained = clifft.sample(frame, 4096, seed=1, execution="tune")
+    assert retained.execution.executor == "scalar"
+    assert retained.batch_tuning.stop_reason == "single_candidate"
+    omitted = clifft.sample(frame, 4096, seed=1, keep_records="measurements")
+    assert omitted.execution.executor == "shared"
+    assert omitted.execution.batch_size == 256
+    assert omitted.exp_vals.shape == (0, 1)
+    # Explicit sharing keeps the probe and the requested capacity.
     chosen = clifft.sample(frame, 4096, seed=1, threads=1, sharing=True, batch_size=1024)
+    assert chosen.execution.executor == "shared"
     assert chosen.execution.batch_size == 1024
+    assert chosen.exp_vals.shape == (4096, 1)
 
 
 def _rounds(count: int, detector: bool = False) -> str:
@@ -889,7 +895,7 @@ def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
 
     shots = 50_000
     expected = clifft.sample(fixed, shots, seed=61)
-    actual = clifft.sample(frame, shots, seed=62)
+    actual = clifft.sample(frame, shots, seed=62, sharing=False)
     assert actual.execution.executor == "scalar"
     assert actual.exp_vals.shape == (shots, 7)
     np.testing.assert_allclose(actual.exp_vals.mean(axis=0), aer_means, atol=0.025)
@@ -900,7 +906,9 @@ def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
     # Postselected survivor rows and fixed-fault sampling preserve frame expectations.
     fixed_post, frame_post = _programs(text, postselection_mask=[1])
     surv_expected = clifft.sample_survivors(fixed_post, shots, seed=63, keep_records=True)
-    surv_actual = clifft.sample_survivors(frame_post, shots, seed=64, keep_records=True)
+    surv_actual = clifft.sample_survivors(
+        frame_post, shots, seed=64, keep_records=True, sharing=False
+    )
     assert surv_actual.execution.executor == "scalar"
     assert surv_actual.exp_vals.shape == (surv_actual.passed_shots, 7)
     np.testing.assert_allclose(
@@ -915,7 +923,10 @@ def test_exp_val_probes_match_qiskit_and_ordinary_plan() -> None:
         )
 
 
-def test_shared_frame_probe_rows_follow_their_shots() -> None:
+@pytest.mark.parametrize(
+    "controls", [{"threads": 2}, {"sharing": True, "batch_size": 65}], ids=["auto", "fixed"]
+)
+def test_shared_frame_probe_rows_follow_their_shots(controls: dict) -> None:
     # The final Bell parity identifies the X fault, and MX reads the independent
     # sign on qubit 2. These two bits determine every probe on the same shot.
     text = (
@@ -930,10 +941,8 @@ def test_shared_frame_probe_rows_follow_their_shots() -> None:
 
     shots = 1025
     reference = clifft.sample(fixed, shots, seed=1, batch_size=1)
-    shared = clifft.sample(frame, shots, seed=2, sharing=True, batch_size=65)
-    survivors = clifft.sample_survivors(
-        frame_post, shots, seed=3, keep_records=True, sharing=True, batch_size=65
-    )
+    shared = clifft.sample(frame, shots, seed=2, **controls)
+    survivors = clifft.sample_survivors(frame_post, shots, seed=3, keep_records=True, **controls)
     assert shared.execution.executor == survivors.execution.executor == "shared"
     assert 0 < survivors.passed_shots < shots
     assert not survivors.detectors.any()
@@ -958,23 +967,22 @@ def test_shared_frame_probe_rows_follow_their_shots() -> None:
 
     # Omitting the probes preserves the seeded records and survivor counts.
     for records in ("measurements", "syndromes"):
-        selective = clifft.sample(
-            frame, shots, seed=2, sharing=True, batch_size=65, keep_records=records
-        )
+        selective = clifft.sample(frame, shots, seed=2, keep_records=records, **controls)
         assert selective.execution.executor == "shared"
         assert selective.exp_vals.shape == (0, frame.num_exp_vals)
         if records == "measurements":
             np.testing.assert_array_equal(selective.measurements, shared.measurements)
         else:
             np.testing.assert_array_equal(selective.detectors, shared.detectors)
-    counts = clifft.sample_survivors(frame_post, shots, seed=3, sharing=True, batch_size=65)
+    counts = clifft.sample_survivors(frame_post, shots, seed=3, **controls)
     assert counts.execution.executor == "shared"
     assert counts.passed_shots == survivors.passed_shots
 
 
-def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:
+@pytest.mark.parametrize("probability, executor", [(0.02, "shared"), (0.2, "scalar")])
+def test_wide_circuit_with_exp_val_runs_on_runtime_frame(probability: float, executor: str) -> None:
     wires = [(2 * p, 2 * p + 1) for p in range(70)]
-    lines = [f"H {a}\nCX {a} {b}\nX_ERROR(0.2) {a}" for a, b in wires]
+    lines = [f"H {a}\nCX {a} {b}\nX_ERROR({probability}) {a}" for a, b in wires]
     lines += [f"T {a}\nT_DAG {b}" for a, b in wires]
     lines.append("EXP_VAL X0*X1 Y0*X1 Z0")
     lines += [f"MPP X{a}*X{b}\nDETECTOR rec[-1]" for a, b in wires]
@@ -990,10 +998,21 @@ def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:
         assert program.original_plan.uses_runtime_frame
         assert program.peak_active_width == 0
         assert "FRAME_EXPECTATION" in program.original_plan.inspect()
-    result = clifft.sample(program, 256, seed=5)
-    assert result.exp_vals.shape == (256, 4)
+    shots = 1024
+    result = clifft.sample(program, shots, seed=5, threads=1)
+    assert result.execution.executor == executor
+    if executor == "shared":
+        assert 1 < result.execution.batch_size < shots
+        shared = clifft.sample(program, shots, seed=5, threads=1, sharing=True)
+        assert shared.execution.batch_size == result.execution.batch_size
+        for controls in ({"sharing": True, "batch_size": shots}, {"keep_records": "measurements"}):
+            full = clifft.sample(program, shots, seed=5, threads=1, **controls)
+            assert full.execution.batch_size == shots
+    assert result.exp_vals.shape == (shots, 4)
     # Inside the live frame each shot has either X0*X1 = +1 or Y0*X1 = +/-1,
     # Z0 vanishes, and after the MPP check X0*X1 matches the pair's detector.
+    np.testing.assert_array_equal(np.unique(np.abs(result.exp_vals[:, 1]) > 0.5), [False, True])
+    np.testing.assert_array_equal(np.unique(result.detectors[:, 0]), [0, 1])
     np.testing.assert_allclose(
         result.exp_vals[:, 0] ** 2 + result.exp_vals[:, 1] ** 2, 1.0, atol=1e-12
     )
@@ -1001,3 +1020,36 @@ def test_wide_circuit_with_exp_val_runs_on_runtime_frame() -> None:
     np.testing.assert_allclose(
         result.exp_vals[:, 3], np.where(result.detectors[:, 0], -1.0, 1.0), atol=1e-12
     )
+
+
+@pytest.mark.parametrize(
+    "controls, width, executor", [(6, 12, "shared"), (10, 12, "scalar"), (12, 4, "shared")]
+)
+def test_frame_expectations_share_wide_states_only_with_enough_reuse(
+    controls: int, width: int, executor: str
+) -> None:
+    # Each random control can double the number of states before the T gates.
+    # At width 12 the worker budget fits fewer than 1024 states for 2048 shots.
+    coins = " ".join(map(str, range(controls)))
+    targets = " ".join(map(str, range(2 * controls, 2 * controls + width)))
+    text = f"MX {coins}\n"
+    text += "".join(f"CH rec[{i - controls}] {controls + i}\n" for i in range(controls))
+    text += f"H {targets}\nT {targets}\nEXP_VAL X{2 * controls}\nMX {targets}\n"
+    program = clifft.compile(text, runtime_frame="auto")
+    assert program.original_plan.uses_runtime_frame
+    assert program.peak_active_width == width
+    result = clifft.sample(program, 2048, seed=7)
+    assert result.execution.executor == executor
+    np.testing.assert_allclose(result.exp_vals[:, 0], 2**-0.5, atol=1e-12)
+
+
+def test_automatic_frame_probe_calibration_replays_the_selected_rows() -> None:
+    program = clifft.compile("MX 0\nCH rec[-1] 1\nT 1\nEXP_VAL X1\nM 1", runtime_frame=True)
+    tuned = clifft.sample(program, 4096, seed=6, execution="tune")
+    assert tuned.execution.executor == "shared"
+    assert tuned.batch_tuning.trials
+    assert all(trial.sharing for trial in tuned.batch_tuning.trials)
+    replay = clifft.sample(program, 4096, seed=6, execution=tuned.execution)
+    np.testing.assert_array_equal(replay.measurements, tuned.measurements)
+    np.testing.assert_array_equal(replay.exp_vals, tuned.exp_vals)
+    np.testing.assert_allclose(tuned.exp_vals[:, 0], tuned.measurements[:, 0] * 2**-0.5, atol=1e-12)

@@ -5,17 +5,9 @@ changing the sampled distribution.
 
 ## Automatic selection (default)
 
-First choose the function that returns the result you need. The four standard
-samplers share the same CPU controls:
-
-- `clifft.sample()` and its decoder helper `clifft.sample_detectors()`
-- `clifft.sample_survivors()`
-- `clifft.sample_k()`
-- `clifft.sample_k_survivors()`
-
-For most workloads, leave `batch_size="auto"` and the expert layout controls
-unset. Clifft uses one CPU thread by default; set `threads` to use more
-workers:
+Start with automatic execution. Clifft uses one CPU thread by default.
+If you have more cores available, set `threads` to the number of workers
+you want to use.
 
 ```python
 import clifft
@@ -24,19 +16,8 @@ program = clifft.compile("H 0\nT 0\nM 0")
 result = clifft.sample(program, shots=10_000, seed=42, threads=4)
 ```
 
-Clifft chooses whether that budget is better spent across shots or within a
-wide shot. `sample()` and `sample_survivors()` can also share coefficient
-evolution between shots that follow the same quantum trajectory. This is useful
-for sufficiently large postselected workloads, circuits whose shots rarely
-leave a common trajectory, and noiseless circuits with a shared unitary prefix.
-Short calls and uncertain cases use ordinary scalar or packed execution.
-Automatic selection uses ordinary execution for retained expectation-value rows.
-On a runtime Clifford-frame plan, use `sharing=True` to evaluate each probe
-once per shared state and apply each shot's sign.
-
-Calls can run concurrently on the same `Program` and reuse its preparation.
-For a fixed seed and execution configuration, results are independent of earlier
-calls. [Benchmark before overriding](#benchmark-before-overriding) the defaults.
+Clifft can use those threads across shots or within one wide shot. Inspect
+`result.execution` to see which settings the call used.
 
 ## Common controls
 
@@ -49,8 +30,9 @@ calls. [Benchmark before overriding](#benchmark-before-overriding) the defaults.
 | `thread_layout` | `None` | Expert `(shot_workers, intra_shot_workers)` override. |
 | `intra_shot_min_active_width` | `None` | Expert threshold for enabling an explicit intra-shot layout. |
 
-The four standard sampling functions accept all six controls, and `sample()`,
-`sample_detectors()`, and `sample_survivors()` also accept the keyword-only
+`sample()`, its decoder helper `sample_detectors()`, `sample_survivors()`,
+`sample_k()`, and `sample_k_survivors()` accept all six controls.
+`sample()`, `sample_detectors()`, and `sample_survivors()` also accept the keyword-only
 [shared trajectory controls](#shared-trajectory-execution) (`sharing`,
 `group_by_noise`, `noise_preparation`, and `max_worker_state_bytes`). For
 leakage and loss,
@@ -126,12 +108,15 @@ workload or machine changes; selections are not cached on the program.
 
 ### Budget and limits
 
-Calibration sweeps eligible batch capacities (comparing ordinary and shared
-execution when `sharing="auto"`), then tries `group_by_noise` and
-`noise_preparation` on the leading candidate. A numeric `batch_size` skips the
-capacity sweep, and any explicit `sharing`, `group_by_noise`, or
-`noise_preparation` override stays fixed. Calibration favors `"auto"` unless an
-alternative is measurably faster.
+Calibration sweeps eligible batch capacities, then tries `group_by_noise` and
+`noise_preparation` on the leading candidate. With `sharing="auto"`, static
+plans compare ordinary and shared execution when both are supported. Runtime
+frames keep the automatic executor choice. Clifft tunes shared settings when
+sharing is selected and skips calibration for scalar frame execution.
+
+A numeric `batch_size` skips the capacity sweep. Explicit `sharing`,
+`group_by_noise`, and `noise_preparation` overrides stay fixed. Calibration
+favors `"auto"` unless an alternative is measurably faster.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
 calibration time: in-progress trials can finish after the deadline before the
@@ -205,9 +190,9 @@ checks before later evolution.
 
 `sample()`, `sample_detectors()`, and `sample_survivors()` select shared
 execution automatically when `sharing="auto"` and `batch_size="auto"`
-(independent of thread count) in four plan-driven cases—the first three apply
-to nonzero-width static plans, and the fourth applies to runtime-frame plans
-at any width:
+(independent of thread count). The first three cases apply to nonzero-width
+static plans when the circuit has no `EXP_VAL` instructions or the caller
+omits their outputs. The fourth applies to runtime-frame plans at any width.
 
 - **Postselected plans** with at least 64 requested shots.
 - **Noiseless unitary-prefix plans** of width at least 8 with at least 16
@@ -231,22 +216,38 @@ at any width:
     limit is an estimate for the whole call: it is capped at 8192 and at the
     number of states `max_worker_state_bytes` holds, and it does not depend on
     the thread count, although each shot worker runs its own smaller batch.
+
 - **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
   with at least 64 requested shots, at any width and with or without
-  postselection. Their shots share frame updates as well as coefficients. At
-  narrow to moderate active width, a shared batch outpaces or matches the scalar
-  executor—the only other executor that runs a frame—even when every shot ends
-  on a frame of its own; non-postselected plans where random conditions scatter
-  shots across many wide states (`peak_active_width >= 10`) can run slower than
-  scalar (`sharing=False`). The condition of each conditional Clifford or
-  conditioned frame rotation counts as a rotation sign here. When a plan
-  without postselection expects more than three sign faults per shot, or more
-  than 12 potentially branching measurements, automatic batches hold at most
-  256 shots. When more than 12 sign-controlling measurements precede another
-  rotation within one live frame, Clifft also targets 4 MiB of coefficient
-  storage across the batch. Smaller batches help when each shot carries its
-  own wide state through later rotations. Postselected plans discard shots as
-  they diverge and keep full batches.
+  postselection. When the caller requests `EXP_VAL` outputs, shots on the
+  same trajectory can share the work of evaluating each expectation value.
+  Clifft uses smaller batches for wider frames and selects scalar execution
+  when it expects many shots to need separate states.
+
+    ??? note "Runtime-frame batch limits"
+
+        Clifft expects trajectories to diverge when the plan predicts more
+        than three sign faults per shot or has more than 12 potentially
+        branching measurements. The condition of a conditional Clifford or
+        frame rotation counts as a rotation sign.
+
+        **With `EXP_VAL` outputs**, Clifft selects scalar execution above
+        either limit. If the estimated batch could need more than 4 MiB
+        of coefficient storage, Clifft shares only when the batch has room
+        for at least two shots per possible combination of branching
+        outcomes. Automatic batch sizing targets 4 MiB of tableau storage
+        per worker. To choose a specific batch size, pass `sharing=True`
+        and a numeric `batch_size`.
+
+        **Without `EXP_VAL` outputs**, Clifft still shares trajectories
+        above the sign or measurement limit. Postselected plans keep full
+        batches because checks can discard shots early, though shots can
+        diverge before the first check. Other plans above these limits
+        use at most 256 shots per batch. If more than 12 sign-controlling
+        measurements precede another rotation within one live frame,
+        these plans also target 4 MiB of coefficient storage
+        across the batch. When shots spread across many wide states
+        (`peak_active_width >= 10`), `sharing=False` can be faster.
 
 The third case cannot tell whether a measurement of the active state is random.
 Circuits with many of them before the last rotation therefore run ordinary
@@ -301,7 +302,7 @@ print(result.passed_shots, result.execution.executor, result.execution.batch_siz
 ```
 
 Use `sample_k()` or `sample_k_survivors()` for fixed-fault conditioning, and
-`clifft.noncomp` for leakage and loss instruments. Retaining `EXP_VAL` probes
+`clifft.noncomp` for leakage and loss instruments. Requesting `EXP_VAL` outputs
 with `sharing=True` requires a runtime Clifford-frame plan. Shared execution
 also requires a batch size greater than one and one intra-shot worker. Circuits
 whose selected plan has zero active width and no runtime Clifford frame have no
@@ -478,6 +479,7 @@ can differ between machines, so the same seed need not produce the same rows.
 With a numeric `batch_size`, changing only the number of cross-shot workers
 preserves rows and survivor order within ordinary execution.
 
+Calls on the same `Program` can run concurrently and reuse its preparation.
 Untuned selection depends only on the program and call arguments, including the
 requested outputs and worker layout. Cold, warm, and concurrent first use make
 the same choices. For `sample()` and `sample_survivors()`, automatic calls can
