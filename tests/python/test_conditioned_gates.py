@@ -613,6 +613,26 @@ def test_layered_teleportation_matches_exact_record_probabilities(noise: float) 
     assert np.all(np.abs(counts - shots * expected) < 6 * np.sqrt(shots * expected) + 1)
 
 
+@pytest.mark.parametrize("conditional_ts,selected_width", [(15, 23), (16, 32)])
+def test_frame_width_cutoff_with_loose_bounds(conditional_ts: int, selected_width: int) -> None:
+    # One random bit controls all the extra T gates. They raise both upper
+    # bounds without raising either lower bound. Scheduling saves eight axes
+    # in both cases, leaving the optimized width just at or above the cutoff.
+    targets = range(33, 33 + conditional_ts)
+    text = "H 32 " + " ".join(map(str, targets)) + "\nM 32\n"
+    text += "".join(f"CT rec[-1] {q}\n" for q in targets)
+    text += _layered_teleportation(16, 0.001)
+
+    hir = clifft.trace(clifft.parse(text))
+    source = clifft.lower(hir, runtime_frame=True)
+    clifft.default_hir_pass_manager().run(hir)
+    optimized = clifft.lower(hir, runtime_frame=True)
+    assert source.peak_active_width == 16 + conditional_ts
+    assert optimized.peak_active_width == 8 + conditional_ts
+    selected = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert selected.peak_active_width == selected_width
+
+
 def test_wide_optimized_frame_fits_below_required_dense_width() -> None:
     # The first CS starts a live frame. Each unconditional T then promotes a
     # fresh axis while the frame is live. The optimized bound is still large,
