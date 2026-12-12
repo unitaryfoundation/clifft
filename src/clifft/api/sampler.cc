@@ -619,12 +619,6 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
     if (!shares_groups(compiled) || layout.intra_shot_workers != 1) {
         return false;
     }
-    // Shots on distinct frame trajectories can each carry a tableau. A batch
-    // of them can run slower than sampling each shot independently.
-    if (outputs.expectations() && compiled.num_exp_vals() != 0 &&
-        (!compiled.uses_runtime_frame() || !compiled.has_bounded_frame_divergence())) {
-        return false;
-    }
     constexpr uint32_t kMinSharedStates = 2;
     // A frame plan's width is an upper bound that its shots may not reach.
     // Sizing every group for it keeps a batch within the budget however far
@@ -633,6 +627,14 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
         max_worker_state_bytes / SharingExecutor::group_storage_bytes(compiled, width);
     if (state_capacity < kMinSharedStates) {
         return false;
+    }
+    // Call-level estimate of the lanes shots share. It ignores the worker
+    // count, although each shot worker runs its own smaller batch.
+    const auto lanes = static_cast<uint32_t>(
+        std::min<uint64_t>({shots, kMaxAutoSharedBatchShots, state_capacity}));
+    if (outputs.expectations() && compiled.num_exp_vals() != 0) {
+        return shots >= kDefaultMinAutoBatchShots &&
+               compiled.should_share_frame_expectations(lanes);
     }
     // Shots of a frame plan can share both tableau and coefficient work.
     if (compiled.has_postselection() || compiled.uses_runtime_frame()) {
@@ -643,10 +645,6 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
         shots >= kMinUnitaryPrefixShots && compiled.has_reusable_unitary_prefix()) {
         return true;
     }
-    // Call-level estimate of the lanes shots share. It ignores the worker
-    // count, although each shot worker runs its own smaller batch.
-    const auto lanes = static_cast<uint32_t>(
-        std::min<uint64_t>({shots, kMaxAutoSharedBatchShots, state_capacity}));
     return shots >= kDefaultMinAutoBatchShots && compiled.has_bounded_trajectory_divergence(lanes);
 }
 

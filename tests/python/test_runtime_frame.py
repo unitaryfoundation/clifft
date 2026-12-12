@@ -959,6 +959,27 @@ def test_wide_circuit_with_exp_val_runs_on_runtime_frame(probability: float, exe
     )
 
 
+@pytest.mark.parametrize(
+    "controls, width, executor", [(6, 12, "shared"), (10, 12, "scalar"), (12, 4, "shared")]
+)
+def test_frame_expectations_share_wide_states_only_with_enough_reuse(
+    controls: int, width: int, executor: str
+) -> None:
+    # Each random control can double the number of states before the T gates.
+    # At width 12 the worker budget fits fewer than 1024 states for 2048 shots.
+    coins = " ".join(map(str, range(controls)))
+    targets = " ".join(map(str, range(2 * controls, 2 * controls + width)))
+    text = f"MX {coins}\n"
+    text += "".join(f"CH rec[{i - controls}] {controls + i}\n" for i in range(controls))
+    text += f"H {targets}\nT {targets}\nEXP_VAL X{2 * controls}\nMX {targets}\n"
+    program = clifft.compile(text, runtime_frame="auto")
+    assert program.original_plan.uses_runtime_frame
+    assert program.peak_active_width == width
+    result = clifft.sample(program, 2048, seed=7)
+    assert result.execution.executor == executor
+    np.testing.assert_allclose(result.exp_vals[:, 0], 2**-0.5, atol=1e-12)
+
+
 def test_automatic_frame_probe_calibration_replays_the_selected_rows() -> None:
     program = clifft.compile("MX 0\nCH rec[-1] 1\nT 1\nEXP_VAL X1\nM 1", runtime_frame=True)
     tuned = clifft.sample(program, 4096, seed=6, execution="tune")

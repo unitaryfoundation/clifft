@@ -102,6 +102,10 @@ class ExecutablePlan {
         // Sign-controlling frame measurements preceding a rotation in the
         // same live frame, maximized over its rotations.
         uint32_t frame_branches_before_rotation = 0;
+
+        [[nodiscard]] uint64_t branching_measurements() const noexcept {
+            return uint64_t{sign_dormant_measurements} + mid_circuit_active_measurements;
+        }
     };
 
     [[nodiscard]] uint32_t num_qubits() const { return num_qubits_; }
@@ -116,8 +120,8 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t initial_capacity_width() const {
         return uses_runtime_frame() ? frame_entry_peak_width_ : peak_active_width_;
     }
-    // Whether predicted sign faults and branching measurements stay within the frame limits.
-    [[nodiscard]] bool has_bounded_frame_divergence() const noexcept;
+    // Whether to share a call requesting EXP_VAL outputs with room for up to `lanes` shots.
+    [[nodiscard]] bool should_share_frame_expectations(uint32_t lanes) const noexcept;
     // Limits the automatic batch size for shared frame execution.
     [[nodiscard]] uint32_t frame_batch_capacity(uint32_t capacity) const noexcept;
     [[nodiscard]] uint32_t num_visible_records() const { return num_visible_records_; }
@@ -211,6 +215,7 @@ class ExecutablePlan {
     // follows in the same live frame.
     [[nodiscard]] std::vector<uint8_t> rotation_sign_registers(bool frame_signs = false) const;
     [[nodiscard]] TrajectoryDivergence measure_trajectory_divergence() const;
+    [[nodiscard]] bool has_bounded_frame_divergence() const noexcept;
 
     [[nodiscard]] uint32_t frame_words() const noexcept { return (frame_width_ + 63) / 64; }
     [[nodiscard]] MaskView frame_pauli_x(uint32_t pauli) const noexcept {

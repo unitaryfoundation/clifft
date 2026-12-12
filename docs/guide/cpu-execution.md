@@ -216,6 +216,7 @@ omits their outputs. The fourth applies to runtime-frame plans at any width.
     limit is an estimate for the whole call: it is capped at 8192 and at the
     number of states `max_worker_state_bytes` holds, and it does not depend on
     the thread count, although each shot worker runs its own smaller batch.
+
 - **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
   with at least 64 requested shots, at any width and with or without
   postselection. When the caller requests `EXP_VAL` outputs, shots on the
@@ -228,17 +229,23 @@ omits their outputs. The fourth applies to runtime-frame plans at any width.
         Clifft expects trajectories to diverge when the plan predicts more
         than three sign faults per shot or has more than 12 potentially
         branching measurements. The condition of a conditional Clifford or
-        frame rotation counts as a rotation sign. When a shared batch returns
-        `EXP_VAL` outputs, automatic sizing targets 4 MiB of tableau storage
-        per worker, allowing for a separate tableau on every shot. To choose
-        a specific batch size, pass `sharing=True` and a numeric `batch_size`.
+        frame rotation counts as a rotation sign.
 
-        Above either limit, a call with no `EXP_VAL` outputs to return still
-        shares trajectories. Postselected plans keep full batches. Their
-        checks can discard shots early, but shots can diverge before the
-        first check. Other plans use at most 256 shots per batch. If more
-        than 12 sign-controlling measurements precede another rotation within
-        one live frame, these plans also target 4 MiB of coefficient storage
+        **With `EXP_VAL` outputs**, Clifft selects scalar execution above
+        either limit. If the estimated batch could need more than 4 MiB
+        of coefficient storage, Clifft shares only when the batch has room
+        for at least two shots per possible combination of branching
+        outcomes. Automatic batch sizing targets 4 MiB of tableau storage
+        per worker. To choose a specific batch size, pass `sharing=True`
+        and a numeric `batch_size`.
+
+        **Without `EXP_VAL` outputs**, Clifft still shares trajectories
+        above the sign or measurement limit. Postselected plans keep full
+        batches because checks can discard shots early, though shots can
+        diverge before the first check. Other plans above these limits
+        use at most 256 shots per batch. If more than 12 sign-controlling
+        measurements precede another rotation within one live frame,
+        these plans also target 4 MiB of coefficient storage
         across the batch. When shots spread across many wide states
         (`peak_active_width >= 10`), `sharing=False` can be faster.
 
