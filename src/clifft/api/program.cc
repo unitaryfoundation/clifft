@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -133,6 +134,42 @@ sampling::SamplingPlan select_staged_plan(const HirModule& hir,
 
 }  // namespace
 
+sampling::SamplingPlan plan_required_frame(const HirModule& hir) {
+    const auto optimize = [&] {
+        HirModule optimized = hir;
+        default_hir_pass_manager().run(optimized);
+        return sampling::plan_sampling(optimized, {.runtime_frame = true});
+    };
+    sampling::SamplingPlan original;
+    try {
+        original = sampling::plan_sampling(hir, {.runtime_frame = true});
+    } catch (const std::overflow_error&) {
+        return optimize();
+    }
+    if (original.peak_active_width == 0) {
+        return original;
+    }
+
+    // A smaller upper bound can hide a larger guaranteed allocation. When
+    // both lower bounds are loose, width 23 limits one optimized scalar
+    // state's coefficients and scratch to 192 MiB.
+    constexpr uint32_t kMaxOptimizedFrameWidth = 23;
+    try {
+        auto candidate = optimize();
+        const uint32_t width = candidate.peak_active_width;
+        if (width < original.peak_active_width &&
+            candidate.peak_width_lower_bound <= original.peak_width_lower_bound &&
+            (width <= kMaxOptimizedFrameWidth || width < original.peak_width_lower_bound)) {
+            return candidate;
+        }
+    } catch (const std::overflow_error&) {
+        // The original order still fits.
+    } catch (const std::bad_alloc&) {
+        // The optional optimization can run out of memory building the schedule.
+    }
+    return original;
+}
+
 Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions options,
                        HirPassManager* hir_passes) {
     sampling::ExecutablePlan plan(select_staged_plan(hir, options, hir_passes));
@@ -150,18 +187,18 @@ Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions optio
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, const ReconstructionLimits& limits,
                          std::optional<bool> runtime_frame, bool original_hir_unoptimized) {
-    const auto plan_on_frame = [&] {
-        if (original_hir_unoptimized) {
-            return sampling::plan_sampling(original_hir, {.runtime_frame = true});
-        }
-        HirModule traced = trace(source);
-        traced.postselection = original_hir.postselection;
-        return sampling::plan_sampling(traced, {.runtime_frame = true});
-    };
-    // Only a frame plan applies a conditioned gate other than a Pauli, so
-    // where a frame is allowed that plan is the original one at any width.
-    // Without one the planner rejects the circuit.
+    // A conditioned gate other than a Pauli requires a frame at any width.
     const bool frame_required = runtime_frame != false && original_hir.has_conditioned_gate();
+    const auto plan_on_frame = [&] {
+        std::optional<HirModule> traced;
+        if (!original_hir_unoptimized) {
+            traced.emplace(trace(source));
+            traced->postselection = original_hir.postselection;
+        }
+        const HirModule& hir = traced ? *traced : original_hir;
+        return frame_required ? plan_required_frame(hir)
+                              : sampling::plan_sampling(hir, {.runtime_frame = true});
+    };
     std::shared_ptr<Data> data;
     try {
         data = std::make_shared<Data>(sampling::ExecutablePlan(
@@ -206,8 +243,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                 sampling::ExecutablePlan frame(candidate);
                 // The initial allocation covers all static actions. Rotations
                 // on fresh axes can force a larger state while a frame is live.
-                const uint32_t required_width = std::max(frame.initial_capacity_width(),
-                                                         candidate.frame_peak_width_lower_bound);
+                const uint32_t required_width = candidate.peak_width_lower_bound;
                 // Signed regions can reduce without leaving a frame action:
                 // their corrections cancel or compose to Paulis. That plan
                 // runs on every executor, so any width it saves is kept.
