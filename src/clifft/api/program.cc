@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -163,6 +164,8 @@ sampling::SamplingPlan plan_required_frame(const HirModule& hir) {
         }
     } catch (const std::overflow_error&) {
         // The original order still fits.
+    } catch (const std::bad_alloc&) {
+        // The optional optimization can run out of memory building the schedule.
     }
     return original;
 }
