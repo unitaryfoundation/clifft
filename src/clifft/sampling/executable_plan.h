@@ -102,6 +102,10 @@ class ExecutablePlan {
         // Sign-controlling frame measurements preceding a rotation in the
         // same live frame, maximized over its rotations.
         uint32_t frame_branches_before_rotation = 0;
+
+        [[nodiscard]] uint64_t branching_measurements() const noexcept {
+            return uint64_t{sign_dormant_measurements} + mid_circuit_active_measurements;
+        }
     };
 
     [[nodiscard]] uint32_t num_qubits() const { return num_qubits_; }
@@ -165,9 +169,8 @@ class ExecutablePlan {
     [[nodiscard]] const TrajectoryDivergence& trajectory_divergence() const noexcept {
         return trajectory_divergence_;
     }
-    // Whether every source of divergence is small enough that a batch of
-    // `lanes` shots stays on few distinct trajectories, so sharing their
-    // coefficient evolution pays without postselection.
+    // Whether a batch of `lanes` shots is likely to share enough frame or
+    // coefficient work to justify shared execution.
     [[nodiscard]] bool has_bounded_trajectory_divergence(uint32_t lanes) const noexcept;
     [[nodiscard]] uint32_t num_batch_noise_carriers() const noexcept {
         return batch_presampled_program_.has_value() ? batch_presampled_program_->num_carriers()

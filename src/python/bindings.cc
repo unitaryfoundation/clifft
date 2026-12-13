@@ -2242,11 +2242,9 @@ NB_MODULE(_clifft_core, m) {
         "result recorded; the settings it replaces must keep their defaults.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"
         ".total_shots, .passed_shots, .discards, .logical_errors, and\n"
-        ".observable_ones. Per-shot record arrays\n"
-        "(.measurements, .detectors, .observables, .exp_vals) are only\n"
-        "selected by keep_records: True or 'all' retains all outputs; 'syndromes' "
-        "retains detectors and observables; 'measurements' retains measurements; "
-        "False retains no rows. EXP_VAL probes are retained only with all outputs. "
+        ".observable_ones. Set keep_records=True or keep_records='all' to request all\n"
+        "per-shot outputs, including EXP_VAL values in .exp_vals. Use 'syndromes' for\n"
+        "detectors and observables, 'measurements' for measurements, or False for no rows. "
         "bit_packed=True stores uint8 arrays as little-endian b8 rows with zero padding. "
         "Omitted arrays have zero rows and preserve their declared column width.");
 
@@ -2335,11 +2333,9 @@ NB_MODULE(_clifft_core, m) {
         "ignored, and the settings it replaces must keep their defaults.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"
         ".total_shots, .passed_shots, .discards, .logical_errors, and\n"
-        ".observable_ones. Per-shot record arrays\n"
-        "(.measurements, .detectors, .observables, .exp_vals) are only\n"
-        "selected by keep_records: True or 'all' retains all outputs; 'syndromes' "
-        "retains detectors and observables; 'measurements' retains measurements; "
-        "False retains no rows. EXP_VAL probes are retained only with all outputs. "
+        ".observable_ones. Set keep_records=True or keep_records='all' to request all\n"
+        "per-shot outputs, including EXP_VAL values in .exp_vals. Use 'syndromes' for\n"
+        "detectors and observables, 'measurements' for measurements, or False for no rows. "
         "bit_packed=True stores uint8 arrays as little-endian b8 rows with zero padding. "
         "Omitted arrays have zero rows and preserve their declared column width.");
 

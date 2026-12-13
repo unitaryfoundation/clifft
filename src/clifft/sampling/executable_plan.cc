@@ -299,40 +299,53 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
     return divergence;
 }
 
+namespace {
+// Each random measurement can double the number of trajectories. Sharing
+// stays competitive through 12 spread across a full batch's evolution, but
+// can lose when they all precede the coefficient work. The plan cannot tell
+// which active measurements have deterministic outcomes.
+constexpr uint32_t kMaxBranchingMeasurements = 12;
+
+uint32_t coefficient_working_set_lanes(uint32_t width) noexcept {
+    constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
+    const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(width);
+    return static_cast<uint32_t>(std::max<size_t>(2, slots));
+}
+}  // namespace
+
 bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noexcept {
-    // Narrower plans have too little coefficient work to share.
-    constexpr uint32_t kMinWidth = 3;
-    // At one expected sign fault per shot about 63% of a batch leaves the
-    // fault-free trajectory. Sharing then breaks even with AVX-512 packed
-    // batches and is ahead at narrower vector widths.
+    // With many rare independent faults, about a third of shots have no
+    // sign faults at this limit. Static plans then roughly break even with
+    // AVX-512 packed batches.
     constexpr double kMaxExpectedSignFaults = 1.0;
-    // Every dormant sign measurement, and every mid-circuit active measurement
-    // whose outcome is random, doubles the trajectories. With all of them
-    // random and spread through the plan, sharing stays ahead through 12 on a
-    // full batch. It falls behind when they all precede the coefficient work
-    // or the batch is small. A plan does not determine whether an active
-    // outcome is random, so this limit bounds that loss without excluding it.
-    constexpr uint64_t kMaxBranchingMeasurements = 12;
-    // Dormant sign measurements split a batch into equally likely
-    // trajectories. Sharing breaks even at 4 to 8 lanes per trajectory.
+    const auto& divergence = trajectory_divergence_;
+    const auto branches = divergence.branching_measurements();
+    if (divergence.expected_sign_faults > kMaxExpectedSignFaults ||
+        branches > kMaxBranchingMeasurements) {
+        return false;
+    }
+    if (uses_runtime_frame()) {
+        // Even narrow states can share tableau work. For wide states, look
+        // for at least two shots per trajectory if every measurement branches.
+        constexpr uint32_t kMinLanesPerTrajectory = 2;
+        return lanes <= coefficient_working_set_lanes(peak_active_width_) ||
+               (lanes >> branches) >= kMinLanesPerTrajectory;
+    }
+    // Static plans share only coefficient work. Dormant sign measurements
+    // split a batch into equally likely trajectories, with sharing breaking
+    // even at 4 to 8 lanes per trajectory.
+    constexpr uint32_t kMinWidth = 3;
     constexpr uint32_t kMinLanesPerDormantBranch = 16;
-    const TrajectoryDivergence& divergence = trajectory_divergence_;
-    const uint64_t branching =
-        uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
     return peak_active_width_ >= kMinWidth &&
-           divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-           branching <= kMaxBranchingMeasurements &&
            (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
 }
 
 uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
     constexpr double kMaxExpectedSignFaults = 3.0;
-    constexpr uint32_t kMaxBranchingMeasurements = 12;
     const auto& divergence = trajectory_divergence_;
-    const uint64_t branches =
-        uint64_t{divergence.sign_dormant_measurements} + divergence.mid_circuit_active_measurements;
-    if (!uses_runtime_frame() || (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-                                  branches <= kMaxBranchingMeasurements)) {
+    if (!uses_runtime_frame() ||
+        (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
+         divergence.branching_measurements() <= kMaxBranchingMeasurements)) {
         return capacity;
     }
     // Divergent shots can each carry a tableau. If one frame also accumulates
@@ -341,9 +354,7 @@ uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept 
     constexpr uint32_t kDivergentFrameLanes = 256;
     capacity = std::min(capacity, kDivergentFrameLanes);
     if (divergence.frame_branches_before_rotation > kMaxBranchingMeasurements) {
-        constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
-        const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(peak_active_width_);
-        capacity = std::min(capacity, static_cast<uint32_t>(std::max<size_t>(2, slots)));
+        capacity = std::min(capacity, coefficient_working_set_lanes(peak_active_width_));
     }
     return capacity;
 }
