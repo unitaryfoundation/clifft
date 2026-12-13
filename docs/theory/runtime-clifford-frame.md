@@ -205,11 +205,10 @@ reused ancilla carries no sign from its reset.
   commuting $T$ regions, so `clifft.compile()` starts frame planning from
   the source order. In circuits with [conditioned gates](../guide/compilation.md#conditioned-gates),
   rescheduling independent feed-forward operations can reduce the number of
-  coordinates that must be active simultaneously. By default, `clifft.lower()`
-  plans the HIR it receives. With `hir_passes`, it
-  [compares the input and optimized plans](../guide/compilation.md#plan-and-prepare-execution)
-  and keeps the one with the lower peak active width. Transition instruments are
-  not supported on a runtime frame.
+  coordinates that must be active simultaneously. To
+  [compare orders](../guide/compilation.md#plan-and-prepare-execution), use
+  `clifft.lower(hir, runtime_frame=True)` before and after running HIR passes.
+  Transition instruments are not supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot. During a prefix of X products, the planner tracks the
   coordinates supporting the entry coefficients and subsequent rotations.

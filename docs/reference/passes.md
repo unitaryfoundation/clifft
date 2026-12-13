@@ -37,10 +37,7 @@ import clifft
 
 pm = clifft.HirPassManager()
 pm.add(clifft.PeepholeFusionPass())
-pm.add(clifft.PhasePolynomialPass())
-pm.add(clifft.RotationSimplificationPass())
 pm.add(clifft.StatevectorSqueezePass())
-pm.add(clifft.ActiveWidthSchedulePass())
 ```
 
 Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
@@ -48,17 +45,20 @@ defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
 or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
 and reconstructed plans start from the source circuit and manage their own
 optimization, so `compile()` skips `hir_passes` when no ordinary plan is built.
+`compile()` rejects passes that change the sampling distribution.
 
-The width estimates used by individual passes do not account for the
-reductions a runtime frame can make across a commuting $T$ region. In the
-staged API, `clifft.lower(hir, runtime_frame=True, hir_passes=pm)` tries the
-passes on a copy and keeps the plan with the lower peak active width,
-preferring the optimized plan on a tie. See
-[Plan and prepare execution](../guide/compilation.md#plan-and-prepare-execution)
-for the planning cost and ordinary lowering options. Both entry points reject
-passes that change what the circuit samples. Apply those directly with
-`pm.run(hir)` before lowering, as shown in
-[Optimize the HIR](../guide/compilation.md#optimize-the-hir).
+To choose the operation order or [change the circuit](../guide/compilation.md#optimize-the-hir),
+run the manager on the traced HIR. `pm.run(hir)` updates it in place.
+`clifft.lower()` plans that order without global reconstruction.
+
+<!--pytest-codeblocks:cont-->
+
+```python
+hir = clifft.trace(clifft.parse("H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nT_DAG 1\nMX 1 2"))
+pm.run(hir)
+assert hir.num_t_gates == 0
+program = clifft.lower(hir, runtime_frame=True)
+```
 
 Optimization passes end at the HIR boundary; `SamplingPlan` is not a second
 public pass pipeline. See [Software Architecture](../theory/architecture.md)
@@ -101,9 +101,10 @@ analysis and reduction principles.
 
 These are static rewrites shared by all shots. Unresolved affine signs do not
 produce conditional rewrites or per-history specialization. To disable recovered
-constraint rewrites, omit both passes from a custom `HirPassManager`, or use
-`hir_passes=None` to disable all HIR optimization. Equivalent plans preserve
-output distributions but do not guarantee historical fixed-seed samples.
+constraint rewrites on the ordinary plan, omit both passes from a custom
+`HirPassManager` or use `hir_passes=None` to skip all HIR optimization on
+that plan. Equivalent plans preserve output distributions but can change
+samples for a fixed seed.
 
 ---
 
@@ -247,10 +248,8 @@ magic state.
 The [runtime-frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
 bounds the lowered actions separately. A plan's `peak_active_width` can exceed
 the trace's peak for the same order. Reordering can also lower the HIR peak
-while raising the plan bound. Pass the unmodified HIR to
-`clifft.lower(hir, runtime_frame=True, hir_passes=pm)` to
-[compare both plans](../guide/compilation.md#plan-and-prepare-execution).
-Running `pm.run(hir)` first overwrites the original order.
+while raising the plan bound. To [compare both orders](../guide/compilation.md#plan-and-prepare-execution),
+call `clifft.lower(hir, runtime_frame=True)` before and after `pm.run(hir)`.
 {% endif %}
 
 {% endfor %}
