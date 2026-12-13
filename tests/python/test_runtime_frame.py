@@ -803,6 +803,60 @@ def test_normalized_reference_is_traced_from_the_circuit(
     assert clifft.sample(program, 16, seed=3).detectors.shape == (16, pairs)
 
 
+def _conditioned_chained_pairs(pairs: int) -> str:
+    target = 2 * pairs
+    text = _chained_pairs(pairs)
+    text += "".join(f"MPP X{2 * p}*X{2 * p + 1}\nDETECTOR rec[-1]\n" for p in range(pairs))
+    text += "R_X(0.137) 0\n" * pairs
+    return text + f"M 0\nH {target}\nCS rec[-1] {target}\nMX {target}\n"
+
+
+def test_required_frame_keeps_source_order_when_scheduling_raises_the_lower_bound() -> None:
+    text = _conditioned_chained_pairs(30)
+    hir = clifft.trace(clifft.parse(text))
+    original = clifft.lower(hir, runtime_frame=True)
+    clifft.default_hir_pass_manager().run(hir)
+    optimized = clifft.lower(hir, runtime_frame=True)
+
+    # Scheduling lowers the upper bound, but splits the signed pairs and
+    # forces a wider dense state than the repeated rotations on one axis.
+    assert optimized.peak_active_width < original.peak_active_width
+    selected = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert selected.peak_active_width == original.peak_active_width
+
+
+def test_conditioned_chained_pairs_keep_a_sampleable_order_for_normalization() -> None:
+    pairs = 65
+    text = _conditioned_chained_pairs(pairs)
+    text += "X 131\nM(0.25) 131\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+
+    # In source order the repeated rotations use a single axis. Scheduling
+    # splits the signed T pairs and would allocate a wide state on the first shot.
+    hir = clifft.trace(clifft.parse(text))
+    original = clifft.lower(hir, runtime_frame=True)
+    program = clifft.compile(text, runtime_frame=True, reconstruction=False)
+    assert program.peak_active_width == original.peak_active_width
+    raw = clifft.sample(program, 32, seed=42, threads=1, sharing=False)
+    assert raw.observables.any() and not raw.observables.all()
+
+    reference = clifft.compute_reference_syndrome(hir, runtime_frame=True)
+    assert reference["detectors"][-1] == reference["observables"][0] == 1
+    post = clifft.compile(
+        text,
+        runtime_frame="auto",
+        reconstruction=False,
+        normalize_syndromes=True,
+        postselection_mask=[0] * pairs + [1],
+    )
+    survivors = clifft.sample_survivors(
+        post, 32, keep_records=True, threads=1, sharing=False, seed=42
+    )
+    assert 0 < survivors.passed_shots < 32
+    assert survivors.measurements[:, -1].all()
+    assert not survivors.detectors[:, -1].any()
+    assert not survivors.observables.any()
+
+
 def test_reduced_plan_without_a_frame_keeps_the_statevector() -> None:
     """T T reduces to S with no frame action left, and the reduced plan is kept."""
     text = "H 0 1\nCX 0 1\nT 0\nT 0\nT_DAG 1\nH 1\n"

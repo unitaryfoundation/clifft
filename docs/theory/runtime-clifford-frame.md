@@ -201,13 +201,15 @@ reused ancilla carries no sign from its reset.
   most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **HIR passes and transition instruments:** `clifft.compile()` builds frame
-  plans before running HIR passes because moving measurements earlier can
-  split commuting $T$ regions. By default, `clifft.lower()` plans the HIR
-  it receives. With `hir_passes`, it [compares the input and optimized
-  plans](../guide/compilation.md#plan-and-prepare-execution) and keeps the
-  one with the lower peak active width. Transition instruments are not
-  supported on a runtime frame.
+- **HIR passes and transition instruments:** Moving measurements earlier can split
+  commuting $T$ regions, so `clifft.compile()` starts frame planning from
+  the source order. In circuits with [conditioned gates](../guide/compilation.md#conditioned-gates),
+  rescheduling independent feed-forward operations can reduce the number of
+  coordinates that must be active simultaneously. By default, `clifft.lower()`
+  plans the HIR it receives. With `hir_passes`, it
+  [compares the input and optimized plans](../guide/compilation.md#plan-and-prepare-execution)
+  and keeps the one with the lower peak active width. Transition instruments are
+  not supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot. During a prefix of X products, the planner tracks the
   coordinates supporting the entry coefficients and subsequent rotations.

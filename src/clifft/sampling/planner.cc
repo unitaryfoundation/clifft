@@ -489,6 +489,12 @@ std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPla
     return control_table_max_entries;
 }
 
+// Outside a live frame the dense width is known exactly.
+void record_static_width(SamplingPlan& plan, uint32_t width) {
+    plan.peak_active_width = std::max(plan.peak_active_width, width);
+    plan.peak_width_lower_bound = std::max(plan.peak_width_lower_bound, width);
+}
+
 // Emits a rotation about a Pauli already resolved into current coordinates and
 // returns whether it promoted a dormant coordinate.
 bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot, double half_turns,
@@ -519,7 +525,7 @@ bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot
                                 PromoteDormantRotation{half_turns, std::move(resolved.sign)}},
                   source_lines);
     ++active_width;
-    plan.peak_active_width = std::max(plan.peak_active_width, active_width);
+    record_static_width(plan, active_width);
     return true;
 }
 
@@ -675,7 +681,7 @@ void process_instrument(const HirModule& hir, const HeisenbergOp& op, uint32_t n
         symbolic_frame.apply(dense.x(), dense.z(), AffineBool::symbol(*destination_symbol));
     }
     active_width = active_after;
-    plan.peak_active_width = std::max(plan.peak_active_width, active_width);
+    record_static_width(plan, active_width);
     // A trapped shot resumes here so it cannot execute the instrument twice.
     append_action(plan,
                   PlannedAction{active_width, active_width,
@@ -856,8 +862,8 @@ class FrameRegions {
                             lines);
         if (promotes) {
             ++minimum_active_width_;
-            plan_.frame_peak_width_lower_bound =
-                std::max(plan_.frame_peak_width_lower_bound, minimum_active_width_);
+            plan_.peak_width_lower_bound =
+                std::max(plan_.peak_width_lower_bound, minimum_active_width_);
         }
     }
 
