@@ -311,7 +311,10 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             execution.group_by_noise = options.group_by_noise.value_or(false);
         }
         execution.noise_preparation = shared_noise_mode;
-        const uint32_t capacity = shared_preparation->plan().frame_batch_capacity(safe);
+        // Postselection can discard shots early, so it keeps full batches.
+        const uint32_t capacity = compiled.has_postselection()
+                                      ? safe
+                                      : shared_preparation->plan().frame_batch_capacity(safe);
         policy = resolve_shared_execution_policy(capacity, shots, workers);
         if (options.batch_size) {
             if (shots == 0) {
@@ -633,8 +636,8 @@ bool should_share_sampling(const sampling::ExecutablePlan& compiled, uint32_t sh
     const auto lanes = static_cast<uint32_t>(
         std::min<uint64_t>({shots, kMaxAutoSharedBatchShots, state_capacity}));
     if (outputs.expectations() && compiled.num_exp_vals() != 0) {
-        return shots >= kDefaultMinAutoBatchShots &&
-               compiled.should_share_frame_expectations(lanes);
+        return compiled.uses_runtime_frame() && shots >= kDefaultMinAutoBatchShots &&
+               compiled.has_bounded_trajectory_divergence(lanes);
     }
     // Shots of a frame plan can share both tableau and coefficient work.
     if (compiled.has_postselection() || compiled.uses_runtime_frame()) {

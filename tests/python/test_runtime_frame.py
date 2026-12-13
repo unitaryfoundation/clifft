@@ -916,8 +916,9 @@ def test_shared_frame_probe_rows_follow_their_shots(controls: dict) -> None:
     assert counts.passed_shots == survivors.passed_shots
 
 
-@pytest.mark.parametrize("probability, executor", [(0.02, "shared"), (0.2, "scalar")])
+@pytest.mark.parametrize("probability, executor", [(0.01, "shared"), (0.02, "scalar")])
 def test_wide_circuit_with_exp_val_runs_on_runtime_frame(probability: float, executor: str) -> None:
+    # The 70 independent errors give 0.7 or 1.4 expected sign faults per shot.
     wires = [(2 * p, 2 * p + 1) for p in range(70)]
     lines = [f"H {a}\nCX {a} {b}\nX_ERROR({probability}) {a}" for a, b in wires]
     lines += [f"T {a}\nT_DAG {b}" for a, b in wires]
@@ -938,13 +939,11 @@ def test_wide_circuit_with_exp_val_runs_on_runtime_frame(probability: float, exe
     shots = 1024
     result = clifft.sample(program, shots, seed=5, threads=1)
     assert result.execution.executor == executor
-    if executor == "shared":
-        assert 1 < result.execution.batch_size < shots
-        shared = clifft.sample(program, shots, seed=5, threads=1, sharing=True)
-        assert shared.execution.batch_size == result.execution.batch_size
-        for controls in ({"sharing": True, "batch_size": shots}, {"keep_records": "measurements"}):
-            full = clifft.sample(program, shots, seed=5, threads=1, **controls)
-            assert full.execution.batch_size == shots
+    # Both plans fit a full shared batch when the caller selects sharing.
+    shared = clifft.sample(program, shots, seed=5, threads=1, sharing=True)
+    assert shared.execution.batch_size == shots
+    if result.execution.sharing:
+        np.testing.assert_array_equal(result.exp_vals, shared.exp_vals)
     assert result.exp_vals.shape == (shots, 4)
     # Inside the live frame each shot has either X0*X1 = +1 or Y0*X1 = +/-1,
     # Z0 vanishes, and after the MPP check X0*X1 matches the pair's detector.

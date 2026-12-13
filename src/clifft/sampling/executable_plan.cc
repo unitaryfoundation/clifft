@@ -1,7 +1,6 @@
 #include "clifft/sampling/executable_plan.h"
 
 #include "clifft/sampling/executable_plan_builder.h"
-#include "clifft/sampling/online_frame.h"
 #include "clifft/sampling/state.h"
 #include "clifft/util/numeric.h"
 
@@ -300,74 +299,62 @@ ExecutablePlan::TrajectoryDivergence ExecutablePlan::measure_trajectory_divergen
     return divergence;
 }
 
-bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noexcept {
-    // Narrower plans have too little coefficient work to share.
-    constexpr uint32_t kMinWidth = 3;
-    // At one expected sign fault per shot about 63% of a batch leaves the
-    // fault-free trajectory. Sharing then breaks even with AVX-512 packed
-    // batches and is ahead at narrower vector widths.
-    constexpr double kMaxExpectedSignFaults = 1.0;
-    // Every dormant sign measurement, and every mid-circuit active measurement
-    // whose outcome is random, doubles the trajectories. With all of them
-    // random and spread through the plan, sharing stays ahead through 12 on a
-    // full batch. It falls behind when they all precede the coefficient work
-    // or the batch is small. A plan does not determine whether an active
-    // outcome is random, so this limit bounds that loss without excluding it.
-    constexpr uint64_t kMaxBranchingMeasurements = 12;
-    // Dormant sign measurements split a batch into equally likely
-    // trajectories. Sharing breaks even at 4 to 8 lanes per trajectory.
-    constexpr uint32_t kMinLanesPerDormantBranch = 16;
-    const TrajectoryDivergence& divergence = trajectory_divergence_;
-    return peak_active_width_ >= kMinWidth &&
-           divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
-           divergence.branching_measurements() <= kMaxBranchingMeasurements &&
-           (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
-}
-
 namespace {
-constexpr uint32_t kMaxFrameBranchingMeasurements = 12;
+// Each random measurement can double the number of trajectories. Sharing
+// stays competitive through 12 spread across a full batch's evolution, but
+// can lose when they all precede the coefficient work. The plan cannot tell
+// which active measurements have deterministic outcomes.
+constexpr uint32_t kMaxBranchingMeasurements = 12;
 
-uint32_t working_set_lanes(uint64_t bytes_per_lane) noexcept {
-    constexpr uint64_t kWorkingSet = 4 * 1024 * 1024;
-    return static_cast<uint32_t>(std::max<uint64_t>(2, kWorkingSet / bytes_per_lane));
+uint32_t coefficient_working_set_lanes(uint32_t width) noexcept {
+    constexpr size_t kCoefficientWorkingSet = 4 * 1024 * 1024;
+    const auto slots = kCoefficientWorkingSet / State::slot_bytes_unchecked(width);
+    return static_cast<uint32_t>(std::max<size_t>(2, slots));
 }
 }  // namespace
 
-bool ExecutablePlan::has_bounded_frame_divergence() const noexcept {
-    constexpr double kMaxExpectedSignFaults = 3.0;
-    return trajectory_divergence_.expected_sign_faults <= kMaxExpectedSignFaults &&
-           trajectory_divergence_.branching_measurements() <= kMaxFrameBranchingMeasurements;
-}
-
-bool ExecutablePlan::should_share_frame_expectations(uint32_t lanes) const noexcept {
-    if (!uses_runtime_frame() || !has_bounded_frame_divergence()) {
+bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noexcept {
+    // With many rare independent faults, about a third of shots have no
+    // sign faults at this limit. Static plans then roughly break even with
+    // AVX-512 packed batches.
+    constexpr double kMaxExpectedSignFaults = 1.0;
+    const auto& divergence = trajectory_divergence_;
+    const auto branches = divergence.branching_measurements();
+    if (divergence.expected_sign_faults > kMaxExpectedSignFaults ||
+        branches > kMaxBranchingMeasurements) {
         return false;
     }
-    // When separate coefficient states would exceed the working set, look
-    // for at least two shots per trajectory if every measurement branches.
-    lanes = frame_batch_capacity(lanes);
-    constexpr uint32_t kMinLanesPerTrajectory = 2;
-    return lanes <= working_set_lanes(State::slot_bytes_unchecked(peak_active_width_)) ||
-           (lanes >> trajectory_divergence_.branching_measurements()) >= kMinLanesPerTrajectory;
+    if (uses_runtime_frame()) {
+        // Even narrow states can share tableau work. For wide states, look
+        // for at least two shots per trajectory if every measurement branches.
+        constexpr uint32_t kMinLanesPerTrajectory = 2;
+        return lanes <= coefficient_working_set_lanes(peak_active_width_) ||
+               (lanes >> branches) >= kMinLanesPerTrajectory;
+    }
+    // Static plans share only coefficient work. Dormant sign measurements
+    // split a batch into equally likely trajectories, with sharing breaking
+    // even at 4 to 8 lanes per trajectory.
+    constexpr uint32_t kMinWidth = 3;
+    constexpr uint32_t kMinLanesPerDormantBranch = 16;
+    return peak_active_width_ >= kMinWidth &&
+           (lanes >> divergence.sign_dormant_measurements) >= kMinLanesPerDormantBranch;
 }
 
 uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
-    if (!uses_runtime_frame()) {
+    constexpr double kMaxExpectedSignFaults = 3.0;
+    const auto& divergence = trajectory_divergence_;
+    if (!uses_runtime_frame() ||
+        (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
+         divergence.branching_measurements() <= kMaxBranchingMeasurements)) {
         return capacity;
     }
-    if (num_exp_vals_ != 0) {
-        // Shots on distinct trajectories can each carry a tableau.
-        capacity = std::min(capacity, working_set_lanes(OnlineFrame::storage_bytes(frame_width_)));
-    }
-    if (has_postselection() || has_bounded_frame_divergence()) {
-        return capacity;
-    }
+    // Divergent shots can each carry a tableau. If one frame also accumulates
+    // branching measurements before further rotations, its wide coefficients
+    // can dominate the batch's working set.
     constexpr uint32_t kDivergentFrameLanes = 256;
     capacity = std::min(capacity, kDivergentFrameLanes);
-    // Branches before further rotations can also leave many wide coefficient states live.
-    if (trajectory_divergence_.frame_branches_before_rotation > kMaxFrameBranchingMeasurements) {
-        capacity =
-            std::min(capacity, working_set_lanes(State::slot_bytes_unchecked(peak_active_width_)));
+    if (divergence.frame_branches_before_rotation > kMaxBranchingMeasurements) {
+        capacity = std::min(capacity, coefficient_working_set_lanes(peak_active_width_));
     }
     return capacity;
 }

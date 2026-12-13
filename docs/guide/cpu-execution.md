@@ -219,43 +219,22 @@ omits their outputs. The fourth applies to runtime-frame plans at any width.
 
 - **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
   with at least 64 requested shots, at any width and with or without
-  postselection. When the caller requests `EXP_VAL` outputs, shots on the
-  same trajectory can share the work of evaluating each expectation value.
-  Clifft uses smaller batches for wider frames and selects scalar execution
-  when it expects many shots to need separate states.
-
-    ??? note "Runtime-frame batch limits"
-
-        Clifft expects trajectories to diverge when the plan predicts more
-        than three sign faults per shot or has more than 12 potentially
-        branching measurements. The condition of a conditional Clifford or
-        frame rotation counts as a rotation sign.
-
-        **With `EXP_VAL` outputs**, Clifft selects scalar execution above
-        either limit. If the estimated batch could need more than 4 MiB
-        of coefficient storage, Clifft shares only when the batch has room
-        for at least two shots per possible combination of branching
-        outcomes. Automatic batch sizing targets 4 MiB of tableau storage
-        per worker. To choose a specific batch size, pass `sharing=True`
-        and a numeric `batch_size`.
-
-        **Without `EXP_VAL` outputs**, Clifft still shares trajectories
-        above the sign or measurement limit. Postselected plans keep full
-        batches because checks can discard shots early, though shots can
-        diverge before the first check. Other plans above these limits
-        use at most 256 shots per batch. If more than 12 sign-controlling
-        measurements precede another rotation within one live frame,
-        these plans also target 4 MiB of coefficient storage
-        across the batch. When shots spread across many wide states
-        (`peak_active_width >= 10`), `sharing=False` can be faster.
+  postselection. Shots can share frame updates even when the active width
+  is zero. When the caller requests `EXP_VAL` outputs, Clifft can evaluate
+  each expectation value once per shared state and apply each shot's sign.
+  For these calls, Clifft chooses scalar execution if it expects noise or
+  measurements to split the shots across too many states.
 
 The third case cannot tell whether a measurement of the active state is random.
 Circuits with many of them before the last rotation therefore run ordinary
 execution even when most outcomes are deterministic. A circuit within the limit
 whose outcomes are random can run slower shared, most of all on a short call or
-when the measurements all precede the non-Clifford work. Pass `sharing=True` to
-share a circuit the rule declines, or `sharing=False` to keep ordinary
-execution for one that qualifies.
+when the measurements all precede the non-Clifford work.
+
+If many shots need separate states, especially wide ones, try
+`sharing=False`. If you expect many shots to follow the same trajectory,
+try `sharing=True`. [Benchmark both settings](#benchmark-before-overriding)
+with the outputs and shot count you plan to use.
 
 For runtime-frame plans, `peak_active_width` is an upper bound that few shots
 may reach. Shared execution reserves a state of that width for every group, as

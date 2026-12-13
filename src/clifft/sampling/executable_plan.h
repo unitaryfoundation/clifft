@@ -120,9 +120,7 @@ class ExecutablePlan {
     [[nodiscard]] uint32_t initial_capacity_width() const {
         return uses_runtime_frame() ? frame_entry_peak_width_ : peak_active_width_;
     }
-    // Whether to share a call requesting EXP_VAL outputs with room for up to `lanes` shots.
-    [[nodiscard]] bool should_share_frame_expectations(uint32_t lanes) const noexcept;
-    // Limits the automatic batch size for shared frame execution.
+    // Caps shared batch size for the working set of divergent frame trajectories.
     [[nodiscard]] uint32_t frame_batch_capacity(uint32_t capacity) const noexcept;
     [[nodiscard]] uint32_t num_visible_records() const { return num_visible_records_; }
     [[nodiscard]] uint32_t num_hidden_records() const { return num_hidden_records_; }
@@ -171,9 +169,8 @@ class ExecutablePlan {
     [[nodiscard]] const TrajectoryDivergence& trajectory_divergence() const noexcept {
         return trajectory_divergence_;
     }
-    // Whether every source of divergence is small enough that a batch of
-    // `lanes` shots stays on few distinct trajectories, so sharing their
-    // coefficient evolution pays without postselection.
+    // Whether a batch of `lanes` shots is likely to share enough frame or
+    // coefficient work to justify shared execution.
     [[nodiscard]] bool has_bounded_trajectory_divergence(uint32_t lanes) const noexcept;
     [[nodiscard]] uint32_t num_batch_noise_carriers() const noexcept {
         return batch_presampled_program_.has_value() ? batch_presampled_program_->num_carriers()
@@ -215,7 +212,6 @@ class ExecutablePlan {
     // follows in the same live frame.
     [[nodiscard]] std::vector<uint8_t> rotation_sign_registers(bool frame_signs = false) const;
     [[nodiscard]] TrajectoryDivergence measure_trajectory_divergence() const;
-    [[nodiscard]] bool has_bounded_frame_divergence() const noexcept;
 
     [[nodiscard]] uint32_t frame_words() const noexcept { return (frame_width_ + 63) / 64; }
     [[nodiscard]] MaskView frame_pauli_x(uint32_t pauli) const noexcept {
