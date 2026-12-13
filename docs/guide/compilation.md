@@ -8,9 +8,8 @@ active-state transitions, and executable actions before sampling starts.
 circuit input -> parse -> trace to HIR -> optimize -> plan and prepare -> Program
 ```
 
-Most users only need `clifft.compile()`. The lower-level functions expose the
-same pipeline for inspecting intermediate representations or supplying a custom
-optimization sequence.
+Most users only need `clifft.compile()`. Use the [staged API](#inspect-or-customize-the-pipeline)
+to inspect intermediate representations or choose exactly which HIR to lower.
 
 ## Default path
 
@@ -145,8 +144,9 @@ Appending an explicit `ActiveWidthSchedulePass` to
 two schedulers back-to-back. In the playground, **ActiveWidthSchedulePass** is
 enabled by default under **Passes** and can be toggled off there.
 
-To disable only scheduling, pass a `HirPassManager` containing just the other
-passes you want; passing `hir_passes=None` skips all HIR optimization passes.
+To disable scheduling on the ordinary plan, pass a `HirPassManager` containing
+just the other passes you want. Pass `hir_passes=None` to skip all HIR
+optimization on that plan.
 Reordering preserves sampling distributions but can change samples for a given
 random seed.
 
@@ -209,8 +209,8 @@ that reconstruction brings below it. Requesting an unavailable mode or the
 original plan raises `OverflowError`. Exact queries, replay, fixed-fault
 sampling, and `noise_site_probabilities` all need the original plan.
 
-Custom `hir_passes` configure the original pipeline; reconstructed candidates
-run the default fusion, phase, rotation, and squeezing passes without
+Custom `hir_passes` configure the ordinary plan. Reconstructed candidates
+start from the source circuit and run the default HIR passes without
 re-running the active-width scheduler.
 
 Seeded results are reproducible for a fixed configuration, though selecting a
@@ -401,8 +401,8 @@ print(hir)
 
 ### Optimize the HIR
 
-The default pass manager applies the same HIR optimization sequence used by
-`clifft.compile()`:
+The default pass manager applies the same HIR optimizations that
+`clifft.compile()` uses for the ordinary plan. It updates the HIR in place.
 
 ```python
 import clifft
@@ -422,14 +422,14 @@ passes.add(clifft.PeepholeFusionPass())
 passes.run(hir)
 ```
 
-In `clifft.compile()`, `hir_passes` configures HIR optimization for the ordinary
-(sequential) plan; runtime-frame and reconstructed plans start from the source
-circuit and manage their own optimization. Pass `hir_passes=None` to skip HIR
-optimization on the ordinary plan while keeping the one-step API.
+In `clifft.compile()`, `hir_passes` configures only the ordinary (sequential)
+plan. Runtime-frame and reconstructed plans start from the source circuit
+and manage their own optimization. Because these plans can skip your passes,
+`compile()` raises `ValueError` for passes that change the sampling distribution.
 
-Some passes change the circuit instead of optimizing it: `RemoveNoisePass`
-gives the noiseless version of a circuit, and `DropNonUnitaryPass` its unitary
-skeleton. Run them here, on the traced HIR, and lower the result:
+Apply circuit changes directly to the traced HIR. For example,
+`RemoveNoisePass` gives the noiseless circuit and `DropNonUnitaryPass` gives
+its unitary skeleton.
 
 ```python
 import clifft
@@ -441,63 +441,47 @@ passes.run(hir)
 noiseless = clifft.lower(hir)
 ```
 
-Both `compile()` and `lower()` can select a plan that skips the supplied
-passes. Their `hir_passes` argument accepts only optimizations that preserve
-the sampling distribution. Passing a circuit-changing pass raises `ValueError`.
-
 ### Plan and prepare execution
 
-To inspect the optimized HIR and plan it once, run the passes in place
-and pass the result to `clifft.lower()`.
+Use `clifft.lower(hir)` to prepare a program in the operation order you chose.
+It plans the supplied HIR once, without running HIR passes or global
+reconstruction. The default is `runtime_frame=False`. Pass `runtime_frame=True`
+to request a [runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions),
+which non-Pauli [conditioned gates](#conditioned-gates) require.
 
-```python
-import clifft
-
-hir = clifft.trace(clifft.parse("H 0 1\nT 0 1\nMX 0 1"))
-clifft.default_hir_pass_manager().run(hir)
-program = clifft.lower(hir)
-assert program.peak_active_width == 1
-```
-
-When optimizing for survivor sampling or normalized syndromes, pass
-`postselection_mask`, `normalize_syndromes`, `expected_detectors`, or
-`expected_observables` to `clifft.trace()`. The resulting `HirModule` carries
-those settings through HIR optimization and into `clifft.lower(hir)`
-automatically.
-
-Pass `runtime_frame=True` to `clifft.lower()` to plan on a
-[runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)
-(required for non-Pauli [conditioned gates](#conditioned-gates)). A pass
-can split a commuting $T$ region or start a frame earlier. To keep the
-lower peak active width, give `lower()` the unmodified HIR and a pass
-manager. Here the original region reduces to width zero.
+To compare orders, lower the original trace before calling `passes.run(hir)`,
+then lower the transformed HIR. Both programs remain usable.
 
 ```python
 import clifft
 
 hir = clifft.trace(clifft.parse("H 0 1\nMPP Z0*Z1\nT 0\nT_DAG 1\nMX 0 1"))
-program = clifft.lower(hir, runtime_frame=True, hir_passes=clifft.default_hir_pass_manager())
-assert program.original_plan.peak_active_width == 0
+original = clifft.lower(hir, runtime_frame=True)
+passes = clifft.default_hir_pass_manager()
+passes.run(hir)
+transformed = clifft.lower(hir, runtime_frame=True)
+
+assert original.peak_active_width == 0
+assert transformed.peak_active_width == 1
 ```
 
-With `hir_passes`, `lower()` tries the passes on a copy using the same
-postselection mask and expected parities as the planner, including any
-overrides passed to `lower()`. It compares the two whole circuits, prefers
-the optimized plan on a width tie, and uses the other plan if one exceeds
-the dense width limit. This can cost two planning runs. Pass statistics
-describe the attempted rewrites even when the input plan wins.
+Here the passes move a measurement between the two $T$ rotations, so the
+frame planner can reduce them together only in the original order.
+Both programs give the same measurement probabilities.
+A frame plan's peak width is an upper bound. A smaller bound can still mean
+more memory per shot, so benchmark both orders if memory or throughput matters.
 
-The comparison can miss a better ordering that optimizes only part of the
-circuit. A frame plan's peak width is an upper bound, so the narrower plan
-can still sample more slowly. Benchmark both orders if throughput matters.
+For survivor sampling or normalized syndromes, set `postselection_mask`
+and any `expected_detectors` or `expected_observables` on `clifft.trace()`
+so passes can use them. Alternatively, `normalize_syndromes=True` computes
+the expected parities. `lower()` inherits these settings and accepts mask and
+parity overrides consistent with the HIR's postselection assumptions.
 
-`HirModule` does not store the frame setting. Staged lowering accepts a
-boolean and leaves automatic frame selection to `compile()`. To plan a frame
-in source order, pass the unmodified trace to `clifft.lower(hir, runtime_frame=True)`.
-For non-Pauli conditioned gates, `compile()` can choose a different order. Both
-`clifft.trace(..., normalize_syndromes=True)` and
-`clifft.compute_reference_syndrome()` accept `runtime_frame=True` for
-their noiseless reference shot.
+The frame setting applies separately to each call. If the noiseless reference
+shot needs a frame, pass `runtime_frame=True` to
+`clifft.trace(..., normalize_syndromes=True)` or
+`clifft.compute_reference_syndrome()` as well. Automatic frame selection
+is available through `clifft.compile()`.
 
 Internally, lowering first creates a semantic sampling plan that selects active
 coordinates and records expressions, rotations, measurements, width

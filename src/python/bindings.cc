@@ -1847,8 +1847,7 @@ NB_MODULE(_clifft_core, m) {
         "lower",
         [](const clifft::HirModule& hir, std::optional<std::vector<uint8_t>> postselection_mask,
            std::optional<std::vector<uint8_t>> expected_detectors,
-           std::optional<std::vector<uint8_t>> expected_observables, bool runtime_frame,
-           clifft::HirPassManager* hir_passes) {
+           std::optional<std::vector<uint8_t>> expected_observables, bool runtime_frame) {
             nb::gil_scoped_release release;
             static constexpr uint8_t kZeroFlag = 0;
             auto to_span = [&](const std::optional<std::vector<uint8_t>>& opt) {
@@ -1864,13 +1863,14 @@ NB_MODULE(_clifft_core, m) {
                                           {.postselection_mask = to_span(postselection_mask),
                                            .expected_detectors = to_span(expected_detectors),
                                            .expected_observables = to_span(expected_observables),
-                                           .runtime_frame = runtime_frame},
-                                          hir_passes);
+                                           .runtime_frame = runtime_frame});
         },
         nb::arg("hir"), nb::arg("postselection_mask") = nb::none(),
         nb::arg("expected_detectors") = nb::none(), nb::arg("expected_observables") = nb::none(),
-        nb::kw_only(), nb::arg("runtime_frame") = false, nb::arg("hir_passes") = nb::none(),
-        "Lower a Heisenberg IR module to an executable sampling program.\n\n"
+        nb::kw_only(), nb::arg("runtime_frame") = false,
+        "Lower a Heisenberg IR module in its current operation order.\n\n"
+        "To transform the HIR in place, call passes.run(hir) before lowering. "
+        "Use compile() for global reconstruction.\n\n"
         "Args:\n"
         "    hir: The Heisenberg IR module to lower.\n"
         "    postselection_mask: Optional list of uint8 flags, one per detector.\n"
@@ -1882,13 +1882,7 @@ NB_MODULE(_clifft_core, m) {
         "    runtime_frame: If True, plan shot-dependent T regions and conditioned\n"
         "        Clifford gates on a runtime Clifford frame (required for non-Pauli\n"
         "        conditioned gates). When the resulting plan does not use a runtime\n"
-        "        frame, program.runtime_frame_fallback_reason explains why.\n"
-        "    hir_passes: Optional optimization passes to try on a copy of hir.\n"
-        "        Passes see the postselection and expected parities used for\n"
-        "        lowering. Keep the optimized plan if its peak active width is\n"
-        "        no larger than the input plan's. This can require planning twice. Pass\n"
-        "        statistics describe the attempted optimization even when the\n"
-        "        input plan wins. Defaults to None, which plans hir as supplied.\n");
+        "        frame, program.runtime_frame_fallback_reason explains why.\n");
 
     m.def(
         "_prepare_hir_for_lowering",

@@ -484,49 +484,46 @@ def test_lower_plans_on_a_frame_on_request() -> None:
     ],
     ids=["default", "mixed-angle-fusion", "stabilizer-fusion", "early-frame"],
 )
-def test_lower_keeps_a_narrower_input_frame_plan(
+def test_lower_preserves_rewrites_that_increase_peak_width(
     text: str, pass_type: type[clifft.HirPass] | None
 ) -> None:
     hir = clifft.trace(clifft.parse(text))
-    before = hir.as_dict()
-    baseline = clifft.lower(hir, runtime_frame=True)
-    assert baseline.original_plan.peak_active_width == 0
+    before = clifft.lower(hir, runtime_frame=True)
+    assert before.original_plan.uses_runtime_frame
+    assert before.peak_active_width == 0
+
     if pass_type is None:
         passes = clifft.default_hir_pass_manager()
     else:
         passes = clifft.HirPassManager()
         passes.add(pass_type())
+    passes.run(hir)
+    after = clifft.lower(hir, runtime_frame=True)
+    assert after.peak_active_width == 1
 
-    selected = clifft.lower(hir, runtime_frame=True, hir_passes=passes)
-    assert hir.as_dict() == before
-    assert selected.original_plan.peak_active_width == 0
-    assert selected.original_plan.uses_runtime_frame
     records = [f"{i:0{hir.num_measurements}b}" for i in range(1 << hir.num_measurements)]
     np.testing.assert_allclose(
-        clifft.record_probabilities(selected, records),
-        clifft.record_probabilities(baseline, records),
+        clifft.record_probabilities(after, records),
+        clifft.record_probabilities(before, records),
         atol=1e-12,
     )
 
-    # Each rewrite by itself makes the frame plan wider.
-    passes.run(hir)
-    assert clifft.lower(hir, runtime_frame=True).original_plan.peak_active_width == 1
 
-
-def test_lower_uses_a_narrower_optimized_frame_plan() -> None:
+def test_lower_uses_explicit_cancellation_across_a_conditioned_gate() -> None:
     text = "H 0 1 2\nM 0\nT 1\nCS rec[-1] 2\nT_DAG 1\nMX 1 2"
     hir = clifft.trace(clifft.parse(text))
     before = clifft.lower(hir, runtime_frame=True)
-    assert before.original_plan.peak_active_width == 1
+    assert before.peak_active_width == 1
     fusion = clifft.PeepholeFusionPass()
     passes = clifft.default_hir_pass_manager(overrides=[fusion])
-    selected = clifft.lower(hir, runtime_frame=True, hir_passes=passes)
+    passes.run(hir)
     assert fusion.cancellations == 1
-    assert hir.num_t_gates == 2
-    assert selected.original_plan.peak_active_width == 0
+    assert hir.num_t_gates == 0
+    after = clifft.lower(hir, runtime_frame=True)
+    assert after.peak_active_width == 0
     records = [f"{i:03b}" for i in range(8)]
     np.testing.assert_allclose(
-        clifft.record_probabilities(selected, records),
+        clifft.record_probabilities(after, records),
         clifft.record_probabilities(before, records),
         atol=1e-12,
     )

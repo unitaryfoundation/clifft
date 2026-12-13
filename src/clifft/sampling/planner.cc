@@ -1734,22 +1734,6 @@ void resolve_postselection(const HirModule& hir, SamplingPlanOptions& options) {
 
 }  // namespace
 
-HirModule prepare_hir_for_passes(const HirModule& hir, SamplingPlanOptions options) {
-    resolve_postselection(hir, options);
-    if ((!options.runtime_frame || !runtime_frame_unsupported_reason(hir).empty()) &&
-        hir.has_conditioned_gate()) {
-        throw_missing_frame(hir, options.runtime_frame);
-    }
-    HirModule copy = hir;
-    auto& post = copy.postselection;
-    post.mask.assign(options.postselection_mask.begin(), options.postselection_mask.end());
-    post.expected_detectors.assign(options.expected_detectors.begin(),
-                                   options.expected_detectors.end());
-    post.expected_observables.assign(options.expected_observables.begin(),
-                                     options.expected_observables.end());
-    return copy;
-}
-
 SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     resolve_postselection(hir, options);
 

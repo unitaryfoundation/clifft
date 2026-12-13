@@ -1,4 +1,4 @@
-"""Tests for compile() and lower() with configurable HIR optimization passes."""
+"""Tests for HIR optimization in compile() and explicit passes before lower()."""
 
 import gc
 
@@ -136,68 +136,40 @@ def test_duplicate_overrides_are_rejected() -> None:
 
 
 @pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
-def test_plan_selection_rejects_a_pass_that_changes_the_distribution(pass_type: type) -> None:
+def test_compile_rejects_a_pass_that_changes_the_distribution(pass_type: type) -> None:
     passes = clifft.default_hir_pass_manager()
     passes.add(pass_type())
     text = "H 0\nX_ERROR(0.25) 0\nM 0"
     with pytest.raises(ValueError, match="changes the sampling distribution"):
         clifft.compile(text, hir_passes=passes)
-    with pytest.raises(ValueError, match="changes the sampling distribution"):
-        clifft.lower(clifft.trace(clifft.parse(text)), runtime_frame=True, hir_passes=passes)
     # GPU compile() entry points share _prepare_hir_for_lowering and enforce
     # the same optimization-passes-only rule.
     with pytest.raises(ValueError, match="changes the sampling distribution"):
         clifft._prepare_hir_for_lowering(text, hir_passes=passes)
 
 
-def test_lower_prefers_the_optimized_plan_on_a_width_tie() -> None:
-    hir = clifft.trace(clifft.parse("H 0\nR_Z(0.1) 0\nR_Z(0.2) 0\nMX 0\nDETECTOR rec[-1]"))
-    before = clifft.lower(hir)
-    passes = clifft.default_hir_pass_manager()
-    optimized = clifft.lower(hir, postselection_mask=[1], hir_passes=passes)
-    assert optimized.has_postselection
-    assert before.peak_active_width == optimized.peak_active_width == 1
-    assert optimized.num_actions < before.num_actions
-
-
-@pytest.mark.parametrize(("expected", "gate"), [(0, "T"), (1, "T_DAG")])
-def test_lower_uses_postselection_overrides_during_optimization(expected: int, gate: str) -> None:
+def test_lower_applies_postselection_and_expected_parities_after_passes() -> None:
+    # Two conditioned S gates copy the first measurement into the X basis.
     circuit = clifft.parse(
-        f"H 0 1\nM 1\nDETECTOR rec[-1]\nT 0\nCX 0 1\n{gate} 1\nCX 0 1\nMX 0\n"
-        "OBSERVABLE_INCLUDE(0) rec[-1]"
+        "H 0 1\nM 0\nT 1\nCS rec[-1] 1\nCS rec[-1] 1\nT_DAG 1\nMX 1\n"
+        "DETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]"
     )
-    hir = clifft.trace(circuit, postselection_mask=[0])
-    phase = clifft.PhasePolynomialPass()
-    passes = clifft.HirPassManager()
-    passes.add(phase)
-    options = dict(postselection_mask=[1], expected_detectors=[expected], expected_observables=[1])
-    selected = clifft.lower(hir, hir_passes=passes, **options)
-    assert phase.blocks_reduced == 1
-    assert selected.peak_active_width == 0
-    assert hir.postselection_mask == [0]
-    assert hir.expected_detectors == hir.expected_observables == []
-    traced = clifft.trace(circuit, **options)
-    passes.run(traced)
-    assert selected.original_plan.inspect() == clifft.lower(traced).original_plan.inspect()
-
-
-def test_lower_rejects_incompatible_options_before_running_passes() -> None:
-    hir = clifft.trace(
-        clifft.parse("H 0 1 2\nM 0\nDETECTOR rec[-1]\nT 1\nCS rec[-1] 2\nT 1\nMX 1 2"),
+    hir = clifft.trace(circuit)
+    clifft.default_hir_pass_manager().run(hir)
+    assert hir.num_t_gates == 0
+    program = clifft.lower(
+        hir,
+        runtime_frame=True,
         postselection_mask=[1],
+        expected_detectors=[1],
+        expected_observables=[1],
     )
-    fusion = clifft.PeepholeFusionPass()
-    passes = clifft.HirPassManager()
-    passes.add(fusion)
-    with pytest.raises(ValueError, match="runtime_frame"):
-        clifft.lower(hir, hir_passes=passes)
-    with pytest.raises(ValueError, match="postselection_mask"):
-        clifft.lower(hir, runtime_frame=True, postselection_mask=[], hir_passes=passes)
-    with pytest.raises(ValueError, match="expected_detectors"):
-        clifft.lower(hir, runtime_frame=True, expected_detectors=[1], hir_passes=passes)
-    assert fusion.fusions == 0
-    clifft.lower(hir, runtime_frame=True, hir_passes=passes)
-    assert fusion.fusions == 1
+    survivors = clifft.sample_survivors(program, 64, seed=42, keep_records=True)
+    assert 0 < survivors.passed_shots < 64
+    assert survivors.measurements.all()
+    assert not survivors.detectors.any()
+    assert not survivors.observables.any()
+    assert hir.postselection_mask == hir.expected_detectors == hir.expected_observables == []
 
 
 @pytest.mark.parametrize("pass_type", [clifft.RemoveNoisePass, clifft.DropNonUnitaryPass])
