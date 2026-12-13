@@ -29,7 +29,7 @@ struct AstNode {
     // - Plain gates: qubit indices
     // - Measurements with rec references: rec-encoded targets
     // - MPP: Pauli-tagged qubit targets (one product per AstNode)
-    // - CX/CZ with classical control: first target is rec, second is qubit
+    // - Pauli feedback: a possibly inverted record followed by a qubit
     std::vector<Target> targets;
 
     // Gate arguments (e.g., noise probabilities).

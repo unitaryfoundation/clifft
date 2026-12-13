@@ -504,15 +504,19 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 if (!node.targets.empty() && node.targets[0].is_rec()) {
                     // Classical feedback: CX, CY, or CZ rec[-k] q.
                     PauliAxis axis;
+                    GateType pauli;
                     switch (node.gate) {
                         case GateType::CX:
                             axis = PauliAxis::X;
+                            pauli = GateType::X;
                             break;
                         case GateType::CY:
                             axis = PauliAxis::Y;
+                            pauli = GateType::Y;
                             break;
                         case GateType::CZ:
                             axis = PauliAxis::Z;
+                            pauli = GateType::Z;
                             break;
                         default:
                             throw std::runtime_error(
@@ -521,7 +525,11 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                     }
                     for (size_t i = 0; i + 1 < node.targets.size(); i += 2) {
                         const ControllingMeasIdx controlling_meas{node.targets[i].value()};
-                        assign_rewound_axis(mask, inverse, node.targets[i + 1].value(), axis);
+                        const uint32_t q = node.targets[i + 1].value();
+                        if (node.targets[i].is_inverted()) {
+                            apply_single_qubit_clifford(inverse, pauli, q);
+                        }
+                        assign_rewound_axis(mask, inverse, q, axis);
                         hir.append_conditional(controlling_meas, mask);
                     }
                 } else {

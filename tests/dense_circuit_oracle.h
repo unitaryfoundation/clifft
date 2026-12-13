@@ -407,7 +407,7 @@ inline ExactPlanDistribution compute_dense_circuit_distribution(
                             .neg_sign = false,
                         };
                         for (TrajectoryBranch& br : active) {
-                            if (br.records[rec_idx] != 0) {
+                            if (br.records[rec_idx] != node.targets[i].is_inverted()) {
                                 br.psi = apply_pauli_spec(br.psi, circuit.num_qubits, spec);
                             }
                         }

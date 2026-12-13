@@ -6,7 +6,7 @@
 // - Clifford gates: H, S, S_DAG, X, Y, Z, CX, CY, CZ
 // - Non-Clifford gates: T, T_DAG
 // - Measurements: M, MX, MY, MR, MRX, MPP
-// - Classical feedback: CX rec[-k] q, CZ rec[-k] q, CZ q rec[-k]
+// - Record-controlled gates, including inverted controls such as CX !rec[-k] q
 // - Annotations: TICK
 //
 // Parser transformations:

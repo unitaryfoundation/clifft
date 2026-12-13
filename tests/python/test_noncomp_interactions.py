@@ -311,6 +311,26 @@ def test_partner_configuration_preserves_existing_noise_policy(
     np.testing.assert_array_equal(result.measurements, np.tile(expected, (32, 1)))
 
 
+def test_inverted_feedback_skips_physical_pauli_hooks(noncomp_sampling_api):
+    loss = np.zeros((5, 5))
+    loss[noncomp.Level.LOST, [noncomp.Level.G, noncomp.Level.E]] = 1
+    model = noncomp.Model(
+        transitions={"X": loss.tolist(), "Z": loss.tolist()}, classifier=classifier()
+    )
+    # Both corrections fire only when the coin is zero. A physical X still loses its site.
+    result = noncomp_sampling_api(
+        "H 0 2\nM 0\nCX !rec[-1] 1\nCZ !rec[-1] 2\nX 3\nM 1\nMX 2",
+        model,
+        shots=32,
+        seed=10,
+    )
+    coin, x, z = result.measurements.T
+    np.testing.assert_array_equal(x, 1 - coin)
+    np.testing.assert_array_equal(z, 1 - coin)
+    assert (result.final_status[:, 1:3] == noncomp.QubitStatus.COMPUTATIONAL).all()
+    assert (result.final_status[:, 3] == noncomp.QubitStatus.LOST).all()
+
+
 def test_partner_effects_exclude_record_controlled_feedback(noncomp_sampling_api):
     model = noncomp.Model(
         classifier=classifier(),

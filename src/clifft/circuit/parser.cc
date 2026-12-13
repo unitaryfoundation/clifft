@@ -654,12 +654,12 @@ class Parser {
     // Appends the Clifford gate `base` on `qubits` under a record control. A
     // classical condition cannot enter a tableau, so the gate becomes its
     // quarter turns and Pauli, each under the control: CSPP and CSPP_DAG
-    // nodes, then Pauli feedback. A gate under an inverted control is the gate
-    // itself followed by its inverse under the plain control.
+    // nodes, then Pauli feedback. Keep inverted Pauli feedback virtual so
+    // physical gate hooks cannot act on the unconditional part of a rewrite.
     void append_conditioned_clifford(GateType base, Target control,
                                      std::span<const uint32_t> qubits, uint32_t line_num,
                                      Circuit& circuit) {
-        if (control.is_inverted()) {
+        if (control.is_inverted() && !quarter_turn_decomposition(base).turns.empty()) {
             std::vector<Target> targets;
             for (uint32_t qubit : qubits) {
                 targets.push_back(Target::qubit(qubit));
