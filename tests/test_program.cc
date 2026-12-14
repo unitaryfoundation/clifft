@@ -132,6 +132,34 @@ TEST_CASE("Staged lowering respects the dense width limit in the supplied HIR or
     REQUIRE(Program::lower(hir, frame).original().peak_active_width() == 1);
 }
 
+TEST_CASE("A live frame enforces the dense limit on guaranteed promotions",
+          "[runtime_frame][reconstruction]") {
+    // The signed pair starts a frame. Each subsequent rotation acts on a
+    // fresh coordinate, while reconstruction can measure them one at a time.
+    std::string targets;
+    for (uint32_t i = 0; i < kDenseActiveWidthLimit - 1; ++i) {
+        targets += " " + std::to_string(i + 4);
+    }
+    const std::string prefix =
+        "H 0\nCX 0 1\nX_ERROR(0.3) 0\nT 0\nT_DAG 1\nMX 2\nR_X(0.137)" + targets + "\n";
+
+    // The random measurement can disable the last promotion.
+    const auto conditional = trace(parse(prefix + "CR_X(0.137) rec[-1] 3\n"));
+    const auto plan = sampling::plan_sampling(conditional, {.runtime_frame = true});
+    REQUIRE(plan.frame_width >= kDenseActiveWidthLimit);
+    REQUIRE(plan.peak_width_lower_bound == kDenseActiveWidthLimit - 1);
+
+    const Circuit source = parse(prefix + "R_X(0.137) 3\nM 3" + targets + "\n");
+    const HirModule hir = trace(source);
+    REQUIRE_THROWS_AS(Program::lower(hir, {.runtime_frame = true}), std::overflow_error);
+    for (auto frame : {std::optional<bool>{true}, std::optional<bool>{}}) {
+        CAPTURE(frame);
+        const Program program = Program::compile(source, hir, std::nullopt, {}, frame);
+        REQUIRE_FALSE(program.has_original());
+        REQUIRE(program.sampling_plan(true).peak_active_width() == 1);
+    }
+}
+
 TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     const Circuit source = signed_pairs(4, 1);
     const HirModule hir = trace(source);
