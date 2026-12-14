@@ -1,4 +1,4 @@
-# T Gate Teleportation with Classical Feed-Forward
+# Tutorial: T Gate Teleportation with Classical Feed-Forward
 
 With a spare magic state, we can apply a $T$ gate to a data qubit using
 only Clifford gates and a measurement. Half the time the circuit gives us
@@ -83,10 +83,13 @@ The probability of $+Y$ is $(1+1/\sqrt{2})/2 = \cos^2(\pi/8)$.
 
 ## Replace each qubit with a Steane block
 
-Use qubits 0–6 for the data and 7–13 for the magic state. Each block
-encodes one logical qubit. The logical CNOT is transversal, so we apply a
-physical CNOT between each corresponding pair. The parity of the seven
-magic-state measurements gives the logical measurement bit $m$.
+Use qubits 0–6 for the magic state and 7–13 for the data. Each block
+encodes one logical qubit. The logical CNOT is transversal, so each data
+qubit controls a CNOT on its partner in the magic block, starting with
+`CX 7 0`. The parity of the seven magic-state measurements gives the
+logical measurement bit $m$.
+
+<!--pytest-codeblocks:cont-->
 
 ???+ example "Prepare both blocks and apply the transversal CNOT"
 
@@ -94,7 +97,6 @@ magic-state measurements gives the logical measurement bit $m$.
     We prepare the magic state before encoding it. All preparation and
     gate operations in this example are ideal.
 
-    <!--pytest-codeblocks:cont-->
     ```python
     def encode(first):
         a, b, c, d, e, f, g = range(first, first + 7)
@@ -108,11 +110,11 @@ magic-state measurements gives the logical measurement bit $m$.
 
     blocks = f"""
     H 0
+    T 0
     {encode(0)}
     H 7
-    T 7
     {encode(7)}
-    CX 0 7 1 8 2 9 3 10 4 11 5 12 6 13
+    CX 7 0 8 1 9 2 10 3 11 4 12 5 13 6
     """
     ```
 
@@ -138,14 +140,16 @@ block, repeat the same record before each of the seven qubit indices.
 
 <!--pytest-codeblocks:cont-->
 ```python
+readout_error = 0.01
+
 def logical_teleportation(decoder, control):
-    targets = " ".join(f"{control} {q}" for q in range(7))
+    targets = " ".join(f"{control} {q}" for q in range(7, 14))
     circuit = f"""
     {blocks}
-    M(0.01) 7 8 9 10 11 12 13
+    M({readout_error}) 0 1 2 3 4 5 6
     {decoder}
     CS_DAG {targets}
-    EXP_VAL X0*X1*X2*X3*X4*X5*X6 Y0*Y1*Y2*Y3*Y4*Y5*Y6
+    EXP_VAL X7*X8*X9*X10*X11*X12*X13 Y7*Y8*Y9*Y10*Y11*Y12*Y13
     """
     return clifft.compile(circuit, runtime_frame="auto")
 
@@ -221,7 +225,8 @@ bit first. It appends the decoded branch at `rec[-2]` and the flag at
 For example, suppose `0000000` becomes `1000000`. The raw parity is 1
 and the syndrome is `110`. Table entry 64 therefore returns `01`. The
 first bit skips the unnecessary $S$ correction. The second bit fires the
-detector. We keep this shot to check that decoding worked.
+detector. We keep every shot, including those the detector flags.
+Discarding flagged shots would hide the cases where we need the decoder.
 
 ## Check the recovery
 
@@ -240,8 +245,55 @@ fires on all 256 shots. In both cases, the logical state has the desired
 $X_L$ and $Y_L$ expectations. The detector flags a readout error even
 when the logical gate succeeds.
 
-The guarantee covers a single flip among these seven readouts. Two flips
-preserve the raw parity but produce a nonzero syndrome, so this decoder
-would reverse an already correct decision. To estimate the overall failure
-rate, [weight each fault count by its probability](importance-sampling.md#build-the-strata)
-or sample the noisy circuit directly with [`clifft.sample()`](simulation.md).
+Two flips preserve the raw parity but produce a nonzero syndrome, so
+this decoder reverses an already correct decision.
+
+## How much does decoding help?
+
+Switch from a fixed fault count to [`clifft.sample()`](simulation.md).
+Now each of the seven readouts flips independently with probability 1%.
+For this input, a wrong correction makes one of the two logical
+expectations negative. Count those shots to estimate the failure rate.
+
+<!--pytest-codeblocks:cont-->
+```python
+methods = [("Raw parity", parity), ("Decoded lookup", decoded)]
+for name, program in methods:
+    result = clifft.sample(program, shots=200_000, seed=42)
+    x, y = logical_xy(result)
+    wrong = (x < 0) | (y < 0)
+    print(f"{name}: {wrong.mean():.2%}")
+```
+
+| Correction | Sampled failure rate | Exact failure rate |
+|---|---:|---:|
+| Raw parity | 6.63% | 6.59% |
+| Decoded lookup | 0.21% | 0.20% |
+
+With only these readout errors, decoding makes a wrong correction
+**about 33 times less likely**. Raw parity fails on any odd number of
+flips. Decoding corrects every single flip, so pairs of flips dominate
+the remaining failures. At small readout error probability $p$, the
+failure rate drops from approximately $7p$ to $\binom{7}{2}p^2 = 21p^2$.
+
+<!--pytest-codeblocks:cont-->
+
+??? example "Calculate the exact probabilities"
+
+    Every ideal readout has zero syndrome. Flipping bits changes the
+    parity and syndrome by the parity and syndrome of the flips alone.
+    We can therefore start from `0000000` and sum the probabilities of
+    all flip patterns that change the branch to 1.
+
+    ```python
+    raw_rate = decoded_rate = 0.0
+    for flips in product((0, 1), repeat=7):
+        k = sum(flips)
+        probability = readout_error**k * (1 - readout_error)**(7 - k)
+        raw_rate += probability * (k % 2)
+        decoded_rate += probability * (decode(flips) >> 1)
+
+    print(f"Raw parity: {raw_rate:.2%}")
+    print(f"Decoded lookup: {decoded_rate:.2%}")
+    print(f"Reduction factor: {raw_rate / decoded_rate:.1f}")
+    ```
