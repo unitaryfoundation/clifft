@@ -14,10 +14,7 @@ from conftest import (
     assert_statevectors_equiv,
     cross_binomial_tolerance,
 )
-from utils_conformance import (
-    default_scheduled_passes,
-    unitary_reference,
-)
+from utils_conformance import unitary_reference
 from utils_fuzzing import (
     generate_planted_hazard_circuit,
     generate_planted_unitary_circuit,
@@ -40,7 +37,7 @@ def _clifft_statevector(circuit_str: str, **compile_kwargs: Any) -> np.ndarray:
 
 
 class TestDefaultHirStatevectorEquivalence:
-    """Check that the default and scheduled HIR pipelines preserve planted unitary statevectors."""
+    """Check that the default HIR pipeline preserves planted unitary statevectors."""
 
     @pytest.mark.parametrize("seed", _SEEDS)
     @pytest.mark.parametrize("scaffold_kind", ["phase_sandwich", "stabilizer_reduced"])
@@ -52,16 +49,11 @@ class TestDefaultHirStatevectorEquivalence:
             circuit,
             hir_passes=clifft.default_hir_pass_manager(),
         )
-        scheduled_sv = _clifft_statevector(
-            circuit,
-            hir_passes=default_scheduled_passes(),
-        )
         assert_statevectors_equiv(base_sv, aer_sv)
         assert_statevectors_equiv(default_sv, aer_sv)
-        assert_statevectors_equiv(scheduled_sv, aer_sv)
 
 
-# Full default and scheduled pipelines against sampling distributions.
+# Default pipeline against sampling distributions.
 
 _STAT_SHOTS = 10_000
 
@@ -360,20 +352,16 @@ class TestDefaultOptimizerStatisticalEquivalence:
 
         base = clifft.compile(circuit, hir_passes=None)
         default_opt = clifft.compile(circuit)
-        scheduled_opt = clifft.compile(circuit, hir_passes=default_scheduled_passes())
 
         assert base.num_exp_vals > 0
         assert default_opt.peak_active_width <= base.peak_active_width
-        assert scheduled_opt.peak_active_width <= default_opt.peak_active_width
         if scaffold_kind == "multi_round_schedule":
-            assert scheduled_opt.peak_active_width < base.peak_active_width
+            assert default_opt.peak_active_width < base.peak_active_width
 
         base_result = clifft.sample(base, _STAT_SHOTS, seed=seed + 200)
         default_result = clifft.sample(default_opt, _STAT_SHOTS, seed=seed + 300)
-        scheduled_result = clifft.sample(scheduled_opt, _STAT_SHOTS, seed=seed + 400)
 
         self._assert_sample_results_match(base_result, default_result)
-        self._assert_sample_results_match(base_result, scheduled_result)
 
     @classmethod
     def _assert_survivor_results_match(cls, base_result: Any, opt_result: Any) -> None:
@@ -534,24 +522,12 @@ class TestDefaultOptimizerStatisticalEquivalence:
             postselection_mask=mask,
             normalize_syndromes=normalize,
         )
-        scheduled_opt = clifft.compile(
-            circuit,
-            hir_passes=default_scheduled_passes(),
-            postselection_mask=mask,
-            normalize_syndromes=normalize,
-        )
-
         if topology != "intervening_meas_probe":
             assert default_opt.peak_active_width < base.peak_active_width
-        assert scheduled_opt.peak_active_width <= default_opt.peak_active_width
 
         base_res = clifft.sample_survivors(base, _STAT_SHOTS, seed=seed + 500, keep_records=True)
         default_res = clifft.sample_survivors(
             default_opt, _STAT_SHOTS, seed=seed + 600, keep_records=True
         )
-        scheduled_res = clifft.sample_survivors(
-            scheduled_opt, _STAT_SHOTS, seed=seed + 700, keep_records=True
-        )
 
         self._assert_survivor_results_match(base_res, default_res)
-        self._assert_survivor_results_match(base_res, scheduled_res)

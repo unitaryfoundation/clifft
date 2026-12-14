@@ -22,7 +22,6 @@ from utils_conformance import (
     CPU_SAMPLING_MODES,
     CPU_TUNING_MODES,
     DEFAULT,
-    DEFAULT_SCHEDULED,
     FUSION_SQUEEZE,
     NONCOMP_SAMPLING_MODES,
     UNOPTIMIZED,
@@ -315,6 +314,37 @@ def test_noisy_joint_outputs_and_survivor_reuse(
         _assert_noisy_survivors(result, expected, shots, keep_records)
 
 
+def test_noisy_feedback_in_a_shared_runtime_frame(noisy_joint_probabilities: np.ndarray) -> None:
+    # A lookup copies the first record. Four T gates and two S gates each
+    # realize Z, so the original joint distribution still applies.
+    source = "CONTROL_TABLE[copy](0, 1)\n" + (
+        NOISY_INTERFERENCE_SOURCE.replace("CX rec[-3] 3\nM 3", "MCONTROL[copy] rec[-3]")
+        .replace("CZ rec[-4] 4\n", "CT rec[-1] 4\n" * 4)
+        .replace("CZ rec[-3] 5\n", "CS rec[-3] 5\n" * 2)
+    )
+    program = clifft.compile(
+        source,
+        runtime_frame="auto",
+        postselection_mask=[1, 0],
+        expected_detectors=[1, 1],
+        expected_observables=[1, 0],
+    )
+    expected = noisy_joint_probabilities.copy()
+    expected[((np.arange(expected.size) >> 6) & 1) != 0] = 0
+    for keep_records in (False, True):
+        assert program.sampling_plan(keep_records=keep_records).uses_runtime_frame
+        result = clifft.sample_survivors(
+            program,
+            8193,
+            seed=803,
+            batch_size=65,
+            threads=2,
+            sharing=True,
+            keep_records=keep_records,
+        )
+        _assert_noisy_survivors(result, expected, 8193, keep_records)
+
+
 def test_default_reconstructed_syndromes_match_joint_oracle(
     noisy_joint_probabilities: np.ndarray,
 ) -> None:
@@ -476,7 +506,7 @@ def test_active_width_profile_really_transforms_witness() -> None:
 def test_phase_profile_really_transforms_witness() -> None:
     source = PHASE_SOURCE + "\nM 0 1 2 3"
     baseline = ACTIVE_WIDTH.compile(source)
-    reduced = DEFAULT_SCHEDULED.compile(source)
+    reduced = DEFAULT.compile(source)
     assert reduced.peak_active_width == 1 < baseline.peak_active_width
 
 
