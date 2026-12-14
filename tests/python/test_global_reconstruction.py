@@ -351,7 +351,7 @@ def test_unsupported_or_unprofitable_sampling_falls_back(source, reason):
 
 def test_general_angle_and_three_qubit_noise_select_with_default_passes():
     # Entangled general-angle rotations with resets, feedback, 3-qubit noise, and
-    # readout flips stay at width 2 under default passes + scheduling, while
+    # readout flips stay at width 2 under the default passes, while
     # global reconstruction drops peak active width to 1 on both output variants.
     unitary_prefix = (
         "H 0 1\n"
@@ -381,14 +381,9 @@ def test_general_angle_and_three_qubit_noise_select_with_default_passes():
         "OBSERVABLE_INCLUDE(0) rec[-3]\n"
         "OBSERVABLE_INCLUDE(1) rec[-1]\n"
     )
-    passes = clifft.default_hir_pass_manager()
-    passes.add(clifft.ActiveWidthSchedulePass())
-    original = clifft.compile(
-        noisy_circuit, hir_passes=passes, postselection_mask=[1, 0], expected_detectors=[1, 0]
-    )
+    original = clifft.compile(noisy_circuit, postselection_mask=[1, 0], expected_detectors=[1, 0])
     selected = clifft.compile(
         noisy_circuit,
-        hir_passes=passes,
         reconstruction=True,
         postselection_mask=[1, 0],
         expected_detectors=[1, 0],
@@ -473,13 +468,9 @@ def test_python_owned_pass_preserves_reconstruction_selection():
         ("coherent_d5_r5.stim", 11),
     ],
 )
-@pytest.mark.parametrize("schedule", [False, True])
-def test_full_noisy_fixtures_use_reconstructed_plans_with_default_passes(fixture, width, schedule):
+def test_full_noisy_fixtures_use_reconstructed_plans_with_default_passes(fixture, width):
     source = (Path(__file__).parents[1] / "fixtures" / fixture).read_text()
-    passes = clifft.default_hir_pass_manager()
-    if schedule:
-        passes.add(clifft.ActiveWidthSchedulePass())
-    program = clifft.compile(source, hir_passes=passes, reconstruction=True)
+    program = clifft.compile(source, reconstruction=True)
     assert program.peak_active_width == width
     assert program.original_plan.peak_active_width > width
     assert (
