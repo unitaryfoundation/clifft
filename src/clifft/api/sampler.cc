@@ -394,11 +394,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     candidates.swap(alternates.candidates);
                     policy = alternates.baseline;
                 }
-                // If only one executor fits the probe output budget, tune its
-                // settings and keep the automatic policy as the fallback.
-                if (candidates.empty()) {
-                    candidates = std::move(alternates.candidates);
-                } else if (!alternates.candidates.empty()) {
+                if (!candidates.empty() && !alternates.candidates.empty()) {
                     candidates.insert(candidates.begin() + 1, alternates.candidates.front());
                     candidates.insert(candidates.end(), alternates.candidates.begin() + 1,
                                       alternates.candidates.end());
@@ -542,7 +538,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     }
                 }
                 lead(candidates.front(), sweep.confirm_baseline(candidates.front(), make_probe));
-                tuning = sweep.finish(policy);
+                tuning = sweep.finish();
                 // No other setting of the one capacity fit its limits.
                 if (candidates.size() == 1 && tuning->trials.size() == 1 &&
                     tuning->stop_reason == "insufficient_measurements") {
@@ -553,7 +549,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                               .sharing = tuning->sharing,
                                               .noise_mode = tuning->noise_preparation,
                                               .group_by_noise = tuning->group_by_noise};
-                // Only reuse workers when their trial won the sweep.
+                // The sweep keeps the baseline when its timings fall short,
+                // whichever trial led.
                 if (leader_workers && leader.policy == policy) {
                     tuned_workers = std::move(*leader_workers);
                 }

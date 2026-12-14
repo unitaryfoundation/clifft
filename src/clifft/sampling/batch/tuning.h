@@ -145,10 +145,7 @@ class BatchTuningSweep {
     // Whether the budget still has time for another candidate.
     [[nodiscard]] bool has_time() { return !exhausted_ && now_() - start_ < budget_seconds_; }
 
-    // The automatic policy can differ from the first candidate when its
-    // probe would exceed the output budget.
-    [[nodiscard]] BatchTuningReport finish(
-        std::optional<BatchExecutionPolicy> fallback = std::nullopt) {
+    [[nodiscard]] BatchTuningReport finish() {
         report_.elapsed_seconds = now_() - start_;
         // Completing a candidate's repetitions is normal. The budget only leaves
         // the sweep incomplete when it prevents measuring a candidate at all.
@@ -165,7 +162,7 @@ class BatchTuningSweep {
             (baseline_timed_ || std::ranges::none_of(report_.trials, timed));
         report_.sufficient_measurements = measured_ >= 2 && baseline_rated;
         if (!report_.sufficient_measurements) {
-            selection_ = fallback.value_or(baseline_);
+            selection_ = baseline_;
             if (report_.stop_reason != "budget_exhausted") {
                 report_.stop_reason = "insufficient_measurements";
             }
