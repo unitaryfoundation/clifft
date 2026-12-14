@@ -42,7 +42,7 @@ number of qubits and $k$ is the active width. The corresponding active-state
 dimension is $2^k$. Non-Clifford operations can increase $k$, while
 measurements can reduce it. For near-Clifford protocols with frequent
 measurements, such as magic-state preparation circuits, this can provide large
-memory and runtime savings over standard dense state-vector simulation.
+memory and runtime savings over standard dense statevector simulation.
 
 See [Acknowledgments and references](acknowledgments.md) for the research and
 software that shaped Clifft.

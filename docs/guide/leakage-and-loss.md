@@ -442,8 +442,7 @@ and output semantics:
   Select it explicitly as described in [Online execution](#online-execution).
 
 By default (`execution="auto"`), `noncomp.compile()` uses fixed execution when
-possible and falls back to trajectories otherwise. Future releases may also
-select online execution automatically when it is expected to be fastest.
+possible and falls back to trajectories otherwise.
 
 Eligibility for fixed execution is checked against the qubit statuses that can
 actually reach each circuit position, so unused model rules or unreachable
@@ -643,6 +642,11 @@ for how continuations compose with Clifft's simulator.
   ancilla gates and single-qubit measurements instead.
 - **`EXP_VAL` is not supported.** Circuits containing `EXP_VAL` are rejected
   before sampling because `clifft.noncomp` does not compute expectation values.
+- **Record-controlled feedback is limited to `CX` and `CZ`.** For a `Y`
+  correction, apply `CX` and `CZ` to the same qubit with the same record
+  control. `clifft.noncomp` rejects record-controlled `CY`, non-Pauli
+  [conditioned gates](../reference/gates.md#conditioned-gates), and computed
+  record bits (`MPARITY`, `CONTROL_TABLE`, and `MCONTROL`).
 - **Physical measurements require a classifier** whenever the model can produce
   leakage or loss, even if the measured qubit itself never leaks or is lost in
   the circuit.

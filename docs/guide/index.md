@@ -1,9 +1,9 @@
 # User Guide
 
 Clifft separates four decisions that are easy to conflate: how a circuit enters
-Clifft, how it is compiled, which scientific result to request, and how that
-work runs on the available hardware. Start with the result you need; execution
-tuning comes last.
+Clifft, how it is compiled, which result to request, and how that work runs on
+the available hardware. Start with the result you need; execution tuning comes
+last.
 
 See [Performance](performance.md) for near-Clifford comparisons, release
 history, dense Quantum Volume results, and how each benchmark is measured.
@@ -43,9 +43,9 @@ detail when the appropriate API is not obvious.
 ## 4. Choose execution settings
 
 Most users should keep the automatic batching policy and the single-thread
-default. [CPU Execution and Tuning](cpu-execution.md) documents worker budgets,
-packed sampling, reproducibility, and memory tradeoffs for workloads that need
-explicit tuning.
+default. [CPU Execution and Tuning](cpu-execution.md) documents `threads`,
+automatic calibration (`execution="tune"`), shared and packed batching,
+reproducibility, and memory tradeoffs.
 
 The AMD [HIP backend](../development/hip-backend.md) and NVIDIA
 [CUDA backend](../development/cuda-backend.md) are separate, source-build-only

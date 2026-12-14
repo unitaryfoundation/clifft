@@ -218,10 +218,13 @@ string is also accepted and returns a length-one array.
 
 ### Joint probabilities under feedback
 
-`record_probabilities()` handles classical feedback (`CX rec[-1] ...` and
-related conditional gates). For trajectories where later operations depend
-on earlier outcomes, it returns the exact joint probability of the full
-record:
+`record_probabilities()` handles classical Pauli feedback (`CX rec[-1] ...`),
+[computed record bits](../reference/gates.md#computed-record-bits) (`MPARITY`,
+`MCONTROL`), and non-Pauli
+[conditioned gates](compilation.md#conditioned-gates) (such as `CS rec[-1] ...`
+or `CT rec[-1] ...`, compiled with `runtime_frame="auto"` or `True`). For
+trajectories where later operations depend on earlier outcomes, it returns the
+exact joint probability of the full record:
 
 ```python
 import clifft
@@ -304,35 +307,24 @@ log output.
 
 ## Performance on overlapping circuits
 
-When the circuit is a unitary prefix followed by terminal `M`-all, either
-API mathematically applies. They use different execution strategies, so
-performance can differ substantially:
+If you measure every qubit in the computational basis at the end of a
+unitary circuit, you can query the same probabilities two ways.
 
-- `basis_probabilities()` evolves the program once, then walks
-  active-state amplitudes per queried bitstring. The up-front cost is
-  amortized across the batch.
-- `record_probabilities()` forces the requested measurement outcomes and
-  replays the executable plan once per record. No
-  amortization, but the compiler's `StatevectorSqueezePass` can reorder
-  measurements next to their non-Clifford gates to reduce active width early.
+- `basis_probabilities()` evolves the unitary circuit once and reuses the
+  final state for all the requested bitstrings.
+- `record_probabilities()` runs the measured circuit once per record. Moving
+  measurements earlier can reduce the peak active width enough to make each
+  run much cheaper.
 
-A practical way to choose is to compile both forms and compare their
-`program.peak_active_width` values. When the *measured* form has a noticeably
-lower peak active width than the unitary form, that reduction can make
-`record_probabilities()` more efficient per query. When the two widths match,
-`basis_probabilities()` can benefit from amortizing plan execution across the
-batch.
+Compile both forms and compare `program.original_plan.peak_active_width`.
+Exact queries use the original plan even when
+[global reconstruction](compilation.md#global-reconstruction-for-sampling)
+selects a narrower plan for sampling.
 
 ```python
 import clifft
 
-# A circuit with a final H sandwich on every qubit: the squeeze pass can
-# pair each terminal H-T-H with an M and free that qubit's active dim early.
 circuit = """
-H 0 1 2 3 4
-CX 0 1
-CX 2 3
-CX 1 4
 H 0 1 2 3 4
 T 0 1 2 3 4
 H 0 1 2 3 4
@@ -341,20 +333,15 @@ H 0 1 2 3 4
 unitary = clifft.compile(circuit)
 measured = clifft.compile(circuit + "\nM 0 1 2 3 4")
 
-print(f"basis_probabilities()  peak active width: {unitary.peak_active_width}")
-print(f"record_probabilities() peak active width: {measured.peak_active_width}")
+assert unitary.original_plan.peak_active_width == 5
+assert measured.original_plan.peak_active_width == 1
 ```
 
-When reconstruction is active (the default `reconstruction="auto"` or
-`reconstruction=True`), compare `program.original_plan.peak_active_width`
-instead: exact queries use the original executable.
-
-The ratio $2^{(k_{\text{unitary}} - k_{\text{measured}})}$ describes the
-difference in peak active-state dimensions, not a predicted wall-clock
-speedup. Actual performance also depends on plan replay, amplitude walking,
-and batch size. At equal peak width, batching often favors
-`basis_probabilities()` because it reuses one evolved program across the
-queries.
+The five qubits evolve independently. With terminal measurements, Clifft can
+finish one qubit before starting the next. The peak statevector shrinks from
+32 amplitudes to 2. Actual speedup depends on the number of queries and the
+cost of replaying each record. At equal widths, batching often favors
+`basis_probabilities()`.
 
 If neither performance regime dominates your workload, use the circuit
 constraints in the table at the top: unitary programs use
@@ -386,7 +373,7 @@ measure-then-feedback) are also rejected. Recompile without resets, or use
 
 ## How it works
 
-`basis_probabilities()` combines the active state vector with the final
+`basis_probabilities()` combines the active statevector with the final
 Clifford frame. For each queried physical bitstring, it sums over the
 active basis states and evaluates the remaining Clifford matrix elements as
 stabilizer amplitudes. The result is an exact full-register probability
@@ -394,8 +381,7 @@ without expanding the entire physical statevector. See
 [Basis-State Probabilities](../theory/basis_probabilities.md) for the
 algorithm.
 
-`record_probabilities()` replays each requested measurement record through the
-executable sampling plan. Replay replaces each measurement draw with the
-requested outcome and accumulates its log-probability using the same
-dust-clamping convention as ordinary sampling. The plan is immutable and can
-be reused for subsequent samples or queries.
+`record_probabilities()` runs `program.original_plan` once per requested
+record. It replaces each measurement draw with the requested outcome and
+accumulates its log-probability using the same dust-clamping convention as
+ordinary sampling.

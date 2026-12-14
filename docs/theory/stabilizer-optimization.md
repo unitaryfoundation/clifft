@@ -121,29 +121,37 @@ detectors and observables. Calls retaining measurements select the first;
 syndrome and count-only calls select the second. Output preparation removes
 unrequested rows and evaluations from the selected candidate.
 
-When the original plan fits, a candidate must have a smaller peak active width
-both after scheduling and after optimization. If the original plan is too wide,
-the compiler optimizes each candidate within its resource bounds and keeps each
-one that fits. With `normalize_syndromes=True`, the compiler also tries a
-narrower detector plan when a noiseless reference shot would need a large
-dense state. See [Global reconstruction for sampling](../guide/compilation.md#global-reconstruction-for-sampling).
+A schedule that ties the original peak width can still become narrower
+during HIR optimization. With `reconstruction="auto"`, even a tie after
+optimization can be worthwhile if the reconstructed plan takes less work
+to sample. For a runtime Clifford frame, the peak width is only an upper
+bound, so a narrower static plan may still need more memory on most shots.
+See [Global reconstruction for sampling](../guide/compilation.md#global-reconstruction-for-sampling)
+for how to choose and inspect plans.
 
-Dilation and scheduling precede the width check, so unsuccessful attempts can
-remain expensive. Resource bounds cap circuit size, prefix dilation qubits,
-noise channels, scheduling work, and lowered frame memory. Circuits with
-unsupported features, such as leakage, loss, `EXP_VAL` probes, asymmetric
-readout noise, or distribution-altering HIR passes, use the original plan
-when available.
+If the original plan is too wide, Clifft optimizes each candidate within
+its resource bounds and keeps each one that fits. With
+`normalize_syndromes=True`, it also tries a narrower detector plan when a
+noiseless reference shot would need a large dense state.
+
+Dilation and scheduling precede the width check, so unsuccessful attempts
+can still be expensive. Resource bounds cap circuit size, prefix dilation
+qubits, noise channels, scheduling work, and lowered frame memory.
+Unsupported features such as `EXP_VAL` probes or asymmetric readout noise
+leave sampling on the original plan when available.
+
+`clifft.compile()` rejects passes that change the sampling distribution
+because reconstructed candidates start from the source circuit. To apply
+such passes, use [staged compilation](../guide/compilation.md#optimize-the-hir).
 
 ## Stabilizer-Based Simplification
 
-Starting from the circuit's known all-zero input state, Clifft tracks which
-stabilizer constraints hold across all trajectories. These constraints let it
-replace rotations with simpler operations that have the same action on the
-reachable states. Measurement and feedback can restore useful constraints
-after non-Clifford gates have removed them. `PhasePolynomialPass` and
-`RotationSimplificationPass` use this information during HIR optimization,
-before sampling plans are built. Their rewrites apply to every shot.
+Starting from the all-zero input state, Clifft tracks stabilizers that
+constrain the reachable states. These constraints let `PhasePolynomialPass`
+and `RotationSimplificationPass` replace rotations with simpler operations
+that have the same action on those states. Measurement and feedback can
+restore constraints lost to earlier non-Clifford gates. With postselection,
+the compiler can also use constraints that hold on surviving shots.
 
 ### Recovering Fixed Constraints
 
@@ -193,30 +201,31 @@ Clifft uses its own static constraint analysis and
 [Merlin acknowledgment](../acknowledgments.md#merlin) for the design influence
 and reused validation circuits.
 
-These static rewrites require fixed signs across all shots. When Pauli faults,
-readout flips on feedback, or random stabilizer outcomes flip the signs of
-commuting $T$-family rotations between shots, static phase-polynomial
-cancellation can no longer justify a fixed rewrite; see
-[Runtime Clifford Frames](runtime-clifford-frame.md) for how Clifft splits
-those rotations into a fixed-sign core and a bounded per-shot Clifford frame.
+A pair of opposite rotations still cancels if a fault flips both signs.
+If it flips only one, the cancellation holds on some shots and fails on
+others. [Runtime Clifford Frames](runtime-clifford-frame.md) shows how
+Clifft splits commuting $T$ rotations into a fixed-sign core and per-shot
+Clifford corrections.
 
 ### Conservative Analysis and Bounded Search
 
-Constraints tracked by `SymbolicStabilizers` must hold for every trajectory and
-the noiseless reference used for syndrome normalization. For Pauli noise, the
-forward analysis retains only constraints commuting with each possible fault,
-including products unaffected by a shared fault. Instruments clear the analysis
-state. When compiling with detector postselection, `SymbolicStabilizers` and
-`PhasePolynomialPass` also recover constraints from noiseless measurements
-whose outcomes are fixed on surviving shots (directly by a single-record
-detector or by unit propagation across two-record difference detectors).
-Although upstream faults mix stabilizer signs across unconditional shots,
-postselection discards trajectories with the rejected measurement outcome,
-projecting all survivors back into a definite Pauli eigenspace. When a later
-postselected measurement commutes with the intervening prefix (and no
-intervening expectation-value probe depends on a non-commuting prefix),
-conditioning on the accepted outcome allows the corresponding projector to be
-moved to region entry via bounded lookahead.
+For Pauli noise, the forward analysis retains constraints that commute
+with every possible fault. A product of stabilizers can survive a shared
+fault even when its individual factors change sign. Instruments clear
+the known stabilizers.
+
+Detector postselection can fix the outcome of a measurement on surviving
+shots. For example, if acceptance requires $m_0 = 0$ and
+$m_0 \oplus m_1 = 1$, then $m_1 = 1$ on every survivor. `SymbolicStabilizers`
+infers these values by solving detector parities with one unknown record
+at a time. It excludes detectors whose records have readout noise, since
+the recorded bit may then differ from the physical measurement outcome.
+
+Both passes can use the resulting stabilizer after the measurement.
+`PhasePolynomialPass` also looks ahead a bounded distance for measurements
+whose projectors commute back to the start of a region. When intervening
+operations and expectation-value probes allow it, the pass can use the
+accepted eigenspace to simplify rotations before the measurement.
 
 The analysis bounds symbolic expressions, retained records, and elimination
 work. Reaching a limit can lose a constraint and miss an optimization;

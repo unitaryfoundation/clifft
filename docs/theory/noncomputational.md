@@ -204,7 +204,7 @@ noncomputational are sampled as classical status changes while this
 continuation is constructed.
 
 Before execution, preparation expands transition hooks and partner interactions
-and validates annotations and model-dependent measurement contracts, even for
+and validates annotations and measurement requirements, even for
 zero shots. Active-width limits are checked when a continuation is compiled,
 so an unreachable all-computational start cannot reject a valid request.
 

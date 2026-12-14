@@ -66,10 +66,10 @@ $Z^m$ and the Clifford gates remain at the end in the residual frames $P(s)$
 and $C$.
 
 Because $C\,P(s)$ is unitary for every outcome assignment $s$, it cancels out of
-Born-rule measurement probabilities. During sampling, a shot never replays
-Clifford gates or updates an $n$-qubit Pauli frame after each fault; it only
-evaluates the precomputed Boolean parities $\ell_Q(s)$ as outcomes in $s$ become
-available and applies the signed rotations and measurements.
+Born-rule measurement probabilities. In a static plan, each shot evaluates
+the precomputed Boolean parities $\ell_Q(s)$ as outcomes become available
+and applies the signed rotations and measurements. Unconditional Clifford
+gates require no per-shot updates.
 
 ## Stabilizer Coordinates and Active Width
 
@@ -147,50 +147,16 @@ hundreds of physical qubits.
 
 ## Bounded Runtime Clifford Frames
 
-In a static plan, all shots share the same Clifford coordinate map $C_j$ while
-carrying their own Pauli parities and active amplitudes. That changes when noise
-or random measurement outcomes flip the sign of a $T$ gate. Because
-$T^\dagger = S^\dagger T$, a sign flip changes the trajectory by a **Clifford**
-phase gate rather than a Pauli. Under a single static $C_j$, static rewrites
-cannot cancel or merge a rotation whose sign varies across shots, so wide noisy
-$T$ regions retain uncancelled rotations that promote dormant coordinates into
-the dense statevector even when the noiseless circuit cancels them.
+A Pauli fault can flip the sign of a $T$ rotation. Since
+$T^\dagger = S^\dagger T$, the two branches can differ by a Clifford
+phase gate. A measurement-controlled $S$ gate introduces the same kind of
+branching.
 
-Compiling with a [runtime Clifford frame](runtime-clifford-frame.md) isolates
-the $r_j$ coordinates where trajectories diverge by Cliffords and introduces a
-shot-dependent Clifford $R_j(s_{\le j})$ acting only on that bounded subspace:
-
-$$
-|\psi_j(s_{\le j})\rangle
-\sim
-C_j\,
-P_j(s_{\le j})\,
-\Bigl[\,
-R_j(s_{\le j})\,
-\bigl(
-|\phi_j(s_{\le j})\rangle_{A_j(s_{\le j})}
-\otimes
-|0\rangle_{D_j^{\mathrm{frame}}(s_{\le j})}
-\bigr)
-\otimes
-|0\rangle_{D_j^{\mathrm{static}}}
-\,\Bigr],
-$$
-
-with $0 \le k_j(s_{\le j}) \le r_j \le n$.
-
-![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-light.svg#only-light)
-![Comparison of the n-coordinate partition in a static compiled plan (k_j active and n - k_j dormant coordinates) versus a bounded runtime Clifford frame (r_j frame coordinates split into k_j(s) active and r_j - k_j(s) frame-dormant coordinates, plus n - r_j static dormant coordinates).](../assets/theory/coordinate-partition-dark.svg#only-dark)
-
-In short, $C_j$ is the trajectory-independent Clifford frame, while
-$R_j(s_{\le j})$ tracks trajectory-specific conditional Cliffords on a bounded
-subset of $r_j$ coordinates. Compilation resolves $C_j$, selects the $r_j$ frame
-coordinates, and reduces the noiseless $T$ core once for the circuit; during
-sampling, shots never apply $C_j$ and only update the small $2r_j$-row tableau
-for $R_j(s_{\le j})$, keeping per-shot work independent of the total qubit count
-$n$. As measurements or resets pin frame coordinates back to known stabilizers,
-the frame releases them or retires completely; see
-[Runtime Clifford Frames](runtime-clifford-frame.md).
+Clifft can track these differences with a [runtime Clifford frame](runtime-clifford-frame.md)
+on a subset of coordinates chosen at compile time. Each shot updates a
+tableau on those coordinates. Only the active ones need dense amplitudes,
+so the cost of the extra tableau work can be much smaller than the cost of
+a wider statevector.
 
 ## Circuit Optimization and Width Reduction
 
@@ -205,15 +171,10 @@ operation past Pauli noise updates its Boolean sign parity from its original
 circuit position, preserving the exact outcome distribution for every noise
 realization.
 
-A [runtime Clifford frame](runtime-clifford-frame.md) plan is built directly
-from the traced circuit without running the HIR pass pipeline, because moving
-measurements earlier splits the commuting $T$ regions whose fixed-sign cores it
-reduces. When a caller needs only classical measurement records, detectors,
-observables, or postselection statistics, global reconstruction still runs
-independently and replaces the static or runtime-frame plan whenever its
-rewritten circuit achieves a small enough active width. See
-[Optimization for Simulation](stabilizer-optimization.md) and
-[Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options).
+For sampling, [global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction)
+can go further by preserving just the joint distribution of the requested
+classical outputs. See [Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options)
+for how to choose among these optimizations and compare the resulting plans.
 
 ## Leakage, Loss, and Noncomputational States
 
@@ -264,9 +225,10 @@ introduced symbolic Clifford-Pauli frame factorization, adaptive
 stabilizer-coordinate planning, and direct multi-coordinate kernels without
 runtime localization.
 
-Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation
-and adds bounded [runtime Clifford frames](runtime-clifford-frame.md) for noisy
-$T$ regions and [noncomputational leakage and loss models](noncomputational.md).
+Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation,
+adds bounded [runtime Clifford frames](runtime-clifford-frame.md) for noisy $T$
+regions and conditioned gates, and models
+[noncomputational leakage and loss](noncomputational.md).
 Its output-preserving
 [global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction)
 and shared-trajectory execution were informed by

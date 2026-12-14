@@ -1520,10 +1520,9 @@ NB_MODULE(_clifft_core, m) {
 
     nb::class_<clifft::ActiveWidthSchedulePass, clifft::HirPass>(
         m, "ActiveWidthSchedulePass",
-        "State-aware beam search over the schedule-dependence trace class that\n"
-        "reduces peak active width, then a dense-work estimate at width >=\n"
-        "min_equal_width. Included in the default pipeline after\n"
-        "StatevectorSqueezePass.")
+        "Searches legal HIR reorderings to reduce peak active width, then\n"
+        "estimated dense work at width >= min_equal_width. Included in the\n"
+        "default pipeline after StatevectorSqueezePass.")
         .def(
             "__init__",
             [](clifft::ActiveWidthSchedulePass* self, bool noise_transparent, uint32_t beam_width,
@@ -1750,7 +1749,8 @@ NB_MODULE(_clifft_core, m) {
         .def_prop_ro(
             "num_hidden_measurements",
             [](const clifft::Program& p) { return p.num_hidden_records(); },
-            "Hidden measurement count in the original executable used by replay.")
+            "Number of hidden measurements in the original plan. These prevent exact "
+            "record probability queries.")
         .def_prop_ro("num_detectors", [](const clifft::Program& p) { return p.num_detectors(); })
         .def_prop_ro("num_observables",
                      [](const clifft::Program& p) { return p.num_observables(); })
@@ -1792,8 +1792,8 @@ NB_MODULE(_clifft_core, m) {
             "original_plan",
             [](const clifft::Program& p) { return PyPlanView{&p.original(), false, {}}; },
             nb::keep_alive<0, 1>(),
-            "Read-only view of the original executable used by exact queries, replay, "
-            "and fixed-fault sampling. Raises OverflowError if the original plan was too wide.")
+            "Read-only view of the original executable used by exact queries and "
+            "fixed-fault sampling. Raises OverflowError if the original plan was too wide.")
         .def(
             "sampling_plan",
             [](const clifft::Program& p, const RecordOption& option) {
@@ -1879,10 +1879,11 @@ NB_MODULE(_clifft_core, m) {
         "        Defaults to hir.expected_detectors when None.\n"
         "    expected_observables: Optional noiseless reference parities for observables.\n"
         "        Defaults to hir.expected_observables when None.\n"
-        "    runtime_frame: If True, plan shot-dependent T regions and conditioned\n"
-        "        Clifford gates on a runtime Clifford frame (required for non-Pauli\n"
-        "        conditioned gates). When the resulting plan does not use a runtime\n"
-        "        frame, program.runtime_frame_fallback_reason explains why.\n");
+        "    runtime_frame: Set True to enable frame planning for T regions with\n"
+        "        shot-dependent signs. Non-Pauli conditioned gates require this\n"
+        "        setting. Check program.original_plan.uses_runtime_frame to see\n"
+        "        whether the resulting plan needs frame updates. If it does not,\n"
+        "        program.runtime_frame_fallback_reason explains why.\n");
 
     m.def(
         "_prepare_hir_for_lowering",
@@ -1956,11 +1957,8 @@ NB_MODULE(_clifft_core, m) {
         "    hir_passes: Optional HirPassManager of optimization passes for the\n"
         "        ordinary plan. A pass that changes the sampling distribution\n"
         "        raises ValueError.\n"
-        "    reconstruction: 'auto' (default), True, or False. 'auto' selects bounded\n"
-        "        output-specific CPU sampling plans when they reduce active width or\n"
-        "        estimated work without harming postselected rejection. True uses\n"
-        "        the full reconstruction budget for strictly narrower plans; False\n"
-        "        uses the original plan for all outputs.\n"
+        "    reconstruction: 'auto' (default) tries output-specific sampling plans.\n"
+        "        True uses the full search budget. False skips reconstruction.\n"
         "    input_format: 'stim' (default) or 'qasm2'.\n"
         "    runtime_frame: False (default), True, or 'auto'. Plans signed T\n"
         "        regions and conditioned gates on a runtime Clifford frame; see\n"
@@ -2037,24 +2035,28 @@ NB_MODULE(_clifft_core, m) {
         "or intra-shot workers. thread_layout=(shot_workers, intra_shot_workers)\n"
         "overrides that choice and ignores threads; intra-shot counts above 1\n"
         "require OpenMP support. intra_shot_min_active_width overrides the\n"
-        "default threshold of 18 for an explicit layout. batch_size='auto'\n"
-        "selects scalar, packed, or shared execution; 1 forces scalar execution.\n"
-        "With sharing='auto' or False, a positive integer requests an ordinary packed\n"
-        "lane-capacity limit (clamped to 2048); with sharing=True, it sets the shared\n"
-        "batch capacity. Seeded results replay within one execution configuration, but\n"
-        "individual rows may differ between scalar, packed, and shared modes or\n"
+        "default threshold of 18 for an explicit layout.\n\n"
+        "batch_size='auto' selects scalar, packed, or shared execution. Use 1\n"
+        "for scalar execution. Larger integers set the batch capacity for shared\n"
+        "execution with sharing=True or request ordinary packing (up to 2048\n"
+        "lanes). Runtime frames run scalar unless sharing is enabled. Seeded\n"
+        "rows can differ between scalar, packed, and shared modes or with\n"
         "different capacities or noise preparations.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
-        "sharing='auto' lets Clifft select execution, True requires supported shared\n"
-        "execution (using packed classical batches on width-zero plans), and False\n"
-        "disables sharing. group_by_noise=True partitions shots upfront by their effect\n"
-        "on future rotation signs and requires sharing=True. noise_preparation accepts\n"
-        "a NoisePreparation member or 'auto' when batching is active; on width-zero\n"
-        "plans 'auto' selects it from the expected faults in one batch.\n"
+        "sharing='auto' lets Clifft choose. True requires sharing, using packed\n"
+        "classical batches on static width-zero plans. False disables sharing.\n"
+        "group_by_noise=True groups shots by their effect on future rotation\n"
+        "signs and requires sharing=True.\n"
+        "For batched execution, noise_preparation accepts a NoisePreparation\n"
+        "member or 'auto'. Frame plans require sharing=True for an explicit\n"
+        "method. With 'auto', shared batches default to SITE_SPARSE. Ordinary\n"
+        "packed batches use SPARSE for few expected faults. Otherwise they use\n"
+        "SITE_SPARSE with batch_size='auto' or DENSE with a numeric batch size.\n\n"
         "max_worker_state_bytes (default 64 MiB) bounds each shared worker's quantum\n"
-        "state pool (requiring room for at least two states on nonzero-width plans);\n"
-        "exceeding it during a split raises RuntimeError. Effective settings are\n"
-        "recorded on result.execution.\n\n"
+        "state pool. With sharing=True, the budget must hold at least two states\n"
+        "on plans with active qubits or a runtime frame, or the call raises\n"
+        "ValueError. Exceeding the budget during a split raises RuntimeError.\n"
+        "Inspect result.execution for the effective settings.\n\n"
         "execution='tune' times candidate configurations before running all requested "
         "shots with the fastest. It varies any of batch_size, sharing, group_by_noise, "
         "and noise_preparation left on 'auto' and keeps explicit overrides. "
@@ -2139,14 +2141,13 @@ NB_MODULE(_clifft_core, m) {
         "sum(P(K=k)*errors_k/shots_k) / sum(P(K=k)*passed_k/shots_k).\n\n"
         "Raises ValueError if the k-fault stratum has zero probability mass\n"
         "(e.g. k exceeds the number of non-zero-probability sites).\n\n"
-        "When all site probabilities are equal, an O(k) Fisher-Yates\n"
-        "sampler is used automatically. threads is a positive total worker budget\n"
-        "or 'auto' to use the implementation-reported hardware concurrency;\n"
-        "it defaults to 1. thread_layout=(shot_workers, intra_shot_workers)\n"
-        "overrides automatic scheduling. intra_shot_min_active_width overrides\n"
-        "the default threshold of 18 for an explicit layout. batch_size='auto'\n"
-        "uses the conservative plan policy; 1 forces scalar execution,\n"
-        "and a positive integer requests a packed lane-capacity limit.\n\n"
+        "threads is a positive total worker budget or 'auto' to use the\n"
+        "implementation-reported hardware concurrency; it defaults to 1.\n"
+        "thread_layout=(shot_workers, intra_shot_workers) overrides automatic\n"
+        "scheduling. intra_shot_min_active_width overrides the default threshold\n"
+        "of 18 for an explicit layout. batch_size='auto' uses the conservative\n"
+        "plan policy; 1 forces scalar execution, and a positive integer requests\n"
+        "a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
         "execution='tune' times candidate batch sizes before running all requested shots "
         "with the fastest; an explicit batch_size skips calibration. "
@@ -2293,38 +2294,12 @@ NB_MODULE(_clifft_core, m) {
         "compiled sampling variant and its active width. Output preparation can remove "
         "actions from that plan before execution. Match keep_records to this call "
         "(False by default).\n\n"
-        "If seed is None (default), uses hardware entropy. threads is a positive\n"
-        "total worker budget or 'auto' to use the implementation-reported hardware\n"
-        "concurrency; it defaults to 1. thread_layout=(shot_workers,\n"
-        "intra_shot_workers) overrides automatic scheduling.\n"
-        "intra_shot_min_active_width overrides the default threshold of 18 for\n"
-        "an explicit layout. batch_size='auto' selects scalar, packed, or shared execution;\n"
-        "1 forces scalar execution. With sharing='auto' or False, a positive integer\n"
-        "requests an ordinary packed lane-capacity limit (clamped to 2048); with\n"
-        "sharing=True, it sets the shared batch capacity.\n\n"
-        "With batch_size='auto', changing threads can change seeded results.\n\n"
-        "sharing='auto' lets Clifft select execution, True requires supported shared\n"
-        "execution (using packed classical batches on width-zero plans), and False\n"
-        "disables sharing. group_by_noise=True partitions surviving shots upfront by\n"
-        "their effect on future rotation signs and requires sharing=True.\n"
-        "noise_preparation accepts a NoisePreparation member or 'auto' when batching\n"
-        "is active; on width-zero plans 'auto' selects it from the expected faults in\n"
-        "one batch. max_worker_state_bytes (default 64 MiB) bounds each\n"
-        "shared worker's quantum state pool (requiring room for at least two states on\n"
-        "nonzero-width plans); exceeding it during a split raises RuntimeError.\n"
-        "Effective settings are recorded on result.execution.\n\n"
-        "execution='tune' times candidate configurations before running all requested "
-        "shots with the fastest. It varies any of batch_size, sharing, group_by_noise, "
-        "and noise_preparation left on 'auto' and keeps explicit overrides. "
-        "tuning_budget_seconds is a soft calibration deadline, defaulting to 0.25 seconds. "
-        "Trials are extra work and are excluded from returned rows and counts. The selected "
-        "configuration and timings are in result.batch_tuning. Timing-based selection need "
-        "not replay for a fixed seed.\n\n"
-        "execution=result.execution runs with the CPU settings an earlier result recorded: "
-        "its batch size, sharing, grouping, noise preparation, worker layout, and state "
-        "budget. It repeats a calibrated call without calibrating again, and with the same "
-        "program, shots, seed, and outputs it returns the same rows. threads is then "
-        "ignored, and the settings it replaces must keep their defaults.\n\n"
+        "CPU execution settings follow sample(), including threads, batch_size,\n"
+        "sharing, group_by_noise, noise_preparation, and max_worker_state_bytes.\n"
+        "With sharing='auto', Clifft can share quantum states across shots and\n"
+        "discard rejected shots early. Use execution='tune' to compare settings\n"
+        "on this workload. Inspect result.execution for the selected settings\n"
+        "and pass it as execution on later calls to reuse them.\n\n"
         "Returns a SampleResult. Survivor metadata is always populated via\n"
         ".total_shots, .passed_shots, .discards, .logical_errors, and\n"
         ".observable_ones. Set keep_records=True or keep_records='all' to request all\n"

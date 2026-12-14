@@ -80,13 +80,13 @@ the right result.
 
 ### CPU
 
-The regular compilation and sampling APIs execute on the CPU. Their automatic
-batching and single-worker defaults are appropriate starting points for most
-users.
+The regular compilation and sampling APIs execute on the CPU. Start with the
+automatic batching policy, setting `threads` when multiple cores are available
+and `execution="tune"` on longer or repeated sampling jobs.
 
-Advanced callers can tune cross-shot workers, intra-shot OpenMP workers, hybrid
-layouts, and explicit packed capacities. These settings change how a supported
-workflow executes, not its statistical meaning. See
+Advanced callers can also override shared-trajectory controls, cross-shot and
+intra-shot worker layouts, and explicit batch capacities. These settings change
+how sampling executes, not its statistical meaning. See
 [CPU Execution and Tuning](../guide/cpu-execution.md).
 
 ### HIP (experimental)

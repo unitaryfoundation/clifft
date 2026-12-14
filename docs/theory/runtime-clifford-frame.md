@@ -2,28 +2,23 @@
 
 In Clifft's default static plan, all shots share the same Clifford coordinate
 map $C_j$ while carrying their own symbolic Pauli parities and active
-amplitudes. That changes when noise or random measurement outcomes flip the sign
-of a $T$ gate: because $T^\dagger = S^\dagger T$, trajectories diverge by
-**Clifford** operations rather than Paulis. Under a single static $C_j$, static
-rewrites cannot cancel or merge a rotation whose sign varies between shots, so
-wide noisy $T$ regions retain uncancelled rotations that promote dormant
-coordinates into the dense statevector even when the noiseless circuit cancels
-them.
+amplitudes. Suppose two $T$ rotations about the same axis cancel in the
+noiseless circuit. If a Pauli fault between them flips one sign, the pair
+leaves a Clifford phase gate on the faulty shots. The static plan may have
+to keep both rotations, promoting a dormant coordinate into the dense
+statevector.
 
 A **runtime Clifford frame** resolves that bottleneck without evolving an
 $n$-qubit tableau. Compilation isolates the $r$ coordinates where trajectories
 diverge by Cliffords and tracks a per-shot Clifford tableau only on that bounded
 subspace, leaving the remaining $n - r$ coordinates static and confining the
 dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
-superposition. For user-facing options and selection thresholds, see
+superposition. For user-facing options and limits, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
-Classical unitary feed-forward introduces per-shot frame and promotion
-divergence as well: a non-Pauli
-[conditioned gate](../reference/gates.md#conditioned-gates) applies a Clifford
-update or continuous rotation conditioned on a measurement outcome, which the
-planner lowers onto $R_j(s)$ as described in
-[Conditioned Gates](#conditioned-gates).
+A measurement record can also control a Clifford correction or a rotation
+directly. The same frame tracks the resulting differences between shots,
+as described in [Conditioned Gates](#conditioned-gates).
 
 ## Bounded Frame State Model
 
@@ -66,10 +61,10 @@ keeping per-action work independent of the total physical qubit count $n$.
 
 ## Sign-Splitting Commuting T Regions
 
-Static [stabilizer optimization](stabilizer-optimization.md#simplifying-rotations)
-cancels or merges commuting $T$-family rotations only when their signs match
-across all shots. When a Pauli fault, a readout flip on feedback, or a random
-stabilizer outcome flips a rotation's sign relative to the noiseless reference
+Even when the [static simplifications](stabilizer-optimization.md#simplifying-rotations)
+of a noiseless $T$ region fail on some shots, we can still simplify its
+fixed-sign part. If a Pauli fault, a readout flip on feedback, or a random
+stabilizer outcome changes a rotation's sign relative to the noiseless reference
 by a Boolean parity $f(s_{\le j}) \in \{0, 1\}$, a generalized $T$ gate
 $T_P = \exp(-i\tfrac{\pi}{8} P)$ splits into its fixed-sign rotation and a
 conditional Clifford phase gate ($T_P^\dagger = S_P^\dagger T_P$):
@@ -100,9 +95,10 @@ enter without prior shot-dependent Clifford divergence, the planner:
 
 Unitary feed-forward such as `CS rec[-1] q` or `CR_Z(alpha) rec[-1] q` applies a
 unitary gate conditioned on a classical measurement record $m(s) \in \{0, 1\}$.
-Because no single static coordinate map $C_j$ can represent a Clifford update or
-dormant promotion applied only on a subset of trajectories, non-Pauli
-conditioned gates lower onto the runtime frame $R_j(s)$.
+If the record is fixed, the planner can resolve the condition at compile
+time. When a non-Pauli gate acts differently across trajectories, Clifft
+can use $R_j(s)$ to track the Clifford update or the change in active
+coordinates.
 
 Up to global phase, every Clifford unitary factors into Pauli-product quarter
 turns $S_P = \exp(-i\tfrac{\pi}{4} P)$ followed by a Pauli operator—for example,
@@ -139,7 +135,7 @@ update: a turn supported purely as $Z$ on dormant $|0\rangle$ coordinates acts
 as an unobservable branch phase and is elided, and a controlling record with a
 known constant value splits via $U^{1 \oplus m'} = U\,(U^{-1})^{m'}$ so the
 unconditional factor $U$ is absorbed into $C_j$. Any known frame stabilizers
-from earlier measurements that anticommute with $Q$ are discarded (`intersect`)
+from earlier measurements that anticommute with $Q$ are discarded
 because they no longer hold across both branches of $m$. Conditioned Clifford
 gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
 tableau work without increasing dense active width.
@@ -182,8 +178,9 @@ resets leave stabilizers with known symbolic signs until a later operation
 anticommutes with them. When such stabilizers pin every coordinate of the
 frame—for instance, after measuring or resetting all qubits of a magic-state
 factory—the planner moves their signs back into $P_j(s)$ and resets each shot's
-tableau to the identity so the next $T$ region starts cleanly. When measurements pin only part of the frame (such as factory ancillas while
-output qubits stay unmeasured), the planner decouples and releases those
+tableau to the identity so the next $T$ region starts cleanly. When measurements
+pin only part of the frame (such as factory ancillas while output qubits stay
+unmeasured), the planner decouples and releases those
 pinned coordinates before the next $T$ region or conditioned gate. Static core
 reduction can then still apply to later $T$ regions on the released qubits.
 Repeated rounds of ancilla feed-forward, measurement, and reset keep $r_j$
@@ -192,24 +189,26 @@ reused ancilla carries no sign from its reset.
 
 ## Limitations and Tradeoffs
 
-- **$T$-family rotations only for region synthesis:** Doubling the $\pi/8$
+- **$T$-family rotations only for region synthesis.** Doubling the $\pi/8$
   exponent yields a Clifford $\pi/4$ rotation. Flipping the sign of a generic
   continuous rotation $\exp(-i\theta P / 2)$ leaves $\exp(+i\theta f P)$, which
   is non-Clifford and cannot be absorbed into a stabilizer tableau.
-- **Later rotations on live frame coordinates:** Phase-polynomial reduction
+- **Later rotations on live frame coordinates.** Phase-polynomial reduction
   requires incoming trajectories on the region's coordinates to differ by at
   most Paulis. Operations overlapping coordinates that still carry live
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
-- **HIR passes and transition instruments:** Moving measurements earlier can split
-  commuting $T$ regions, so `clifft.compile()` starts frame planning from
-  the source order. In circuits with [conditioned gates](../guide/compilation.md#conditioned-gates),
-  rescheduling independent feed-forward operations can reduce the number of
-  coordinates that must be active simultaneously. To
-  [compare orders](../guide/compilation.md#plan-and-prepare-execution), use
-  `clifft.lower(hir, runtime_frame=True)` before and after running HIR passes.
-  Transition instruments are not supported on a runtime frame.
-- **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
+- **Operation order.** Moving measurements earlier can split commuting $T$
+  regions, so `clifft.compile()` starts optional frame planning from source
+  order. For non-Pauli [conditioned gates](../guide/compilation.md#conditioned-gates),
+  it can also try the default HIR passes to release active coordinates
+  earlier. A smaller upper bound can still hide larger allocations on
+  individual shots. When the bounds leave too much uncertainty about memory
+  use, Clifft can keep the source order. To
+  [compare orders](../guide/compilation.md#plan-and-prepare-execution),
+  call `clifft.lower(hir, runtime_frame=True)` before and after running HIR
+  passes.
+- **Upper-bound active width.** Once a frame starts, active width $k_j(s)$
   varies by shot. During a prefix of X products, the planner tracks the
   coordinates supporting the entry coefficients and subsequent rotations.
   Conditional X quarter turns commute with these directions. Measuring an X
@@ -219,11 +218,9 @@ reused ancilla carries no sign from its reset.
   operation, each rotation can add at most one active coordinate. Shared
   sampling budgets for `peak_active_width` across all shots, while the scalar
   executor grows its coefficient buffer as a shot needs it.
-- **Tableau overhead vs. dense-state savings:** Updating a $2r$-row tableau
+- **Tableau overhead and dense-state savings.** Updating a $2r$-row tableau
   costs $O(r^2)$ bit operations per frame action. On narrow circuits, that
-  overhead exceeds the cost of updating a small dense vector; on wide noisy $T$
-  regions—where static planning grows $k$ into the tens or exceeds the dense
-  limit—trading $O(2^r)$ amplitudes for $O(r^2)$ tableau work plus $O(2^k)$ core
-  amplitudes yields large memory and runtime reductions. `runtime_frame="auto"`
-  therefore selects a frame plan only when the static plan exceeds the dense
-  limit or is wide enough for the width reduction to pay back tableau overhead.
+  can cost more than updating a small dense vector. In wide noisy $T$ regions,
+  reducing the dense state to $O(2^k)$ amplitudes can more than pay for
+  the extra work. For these regions, `runtime_frame="auto"` favors frames
+  when the static plan is too wide or the estimated savings are substantial.

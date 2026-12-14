@@ -33,14 +33,13 @@ how the implementation moved to the pipeline above.
 
 ### Clifford Trace and HIR Optimization
 
-The front end uses Clifft's native tableau implementation to absorb Clifford
-gates and express the remaining rotations, measurements, noise, feedback, and
-outputs in the Heisenberg frame. HIR passes then simplify this representation
-using Pauli algebra and dataflow without fixing a runtime memory layout.
+The front end uses Clifft's native tableau to absorb unconditional Clifford
+gates and express rotations, measurements, noise, feedback, and outputs in
+the Heisenberg frame. HIR passes then simplify this representation using
+Pauli algebra and dataflow without fixing a runtime memory layout.
 
-The phase-polynomial and rotation-simplification passes recover stabilizer
-constraints through measurement and feedback, using fixed-sign constraints to
-justify static rewrites shared by all shots. See
+Measurement, feedback, and postselection can restore stabilizer constraints
+that allow further simplification. See
 [Optimization for Simulation](stabilizer-optimization.md) for the rewrite model
 and [Optimization Passes](../reference/passes.md) for configuration and limits.
 
@@ -163,9 +162,9 @@ for a circuit:
 
 - **Original plan (`program.original_plan`):** Holds the static executable, or
   the runtime-frame executable when `runtime_frame=True` or
-  `runtime_frame="auto"` selects one. Exact state and probability queries,
-  replay, and fixed-fault sampling always run on this plan because they require
-  full state or fault semantics.
+  `runtime_frame="auto"` selects one. Exact state and probability queries
+  (including record-probability replay) and fixed-fault sampling always run on
+  this plan because they require full state or fault semantics.
 - **Reconstructed sampling plans:** With `reconstruction="auto"` (default) or
   `reconstruction=True`, `Program` can also own separate closed-output plans for
   sampling with and without measurement records, selected via `keep_records` in

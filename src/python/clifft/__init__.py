@@ -227,7 +227,8 @@ def sample_detectors(
     compilation settings; by default they are raw parities, not reference-normalized
     detection events. Other options, including ``sharing``, ``group_by_noise``,
     ``noise_preparation``, ``max_worker_state_bytes``, and ``execution``, follow
-    ``sample``.
+    ``sample``. To inspect or reuse the execution settings, call
+    ``sample(..., keep_records="syndromes")`` and use ``result.execution``.
     For postselected programs, use ``sample_survivors(..., keep_records="syndromes")``.
     """
     result: SampleResult = sample(
@@ -523,39 +524,28 @@ def compile(
             traced HIR and call ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
             ``"qasm2"`` for the supported unitary OpenQASM 2 subset.
-        reconstruction: By default, ``"auto"`` selects bounded output-specific
-            CPU sampling plans when they reduce active width or estimated work
-            without harming postselected rejection. Pass ``True`` to use the
-            full reconstruction budget for strictly narrower plans, or ``False``
-            to use the original plan for all outputs. Inspect each plan with
-            ``program.sampling_plan(keep_records=...)``. If the original plan
-            is too wide, sampling can still use a reconstructed plan. State
-            queries, exact probabilities, replay, and fixed-fault sampling
-            then raise ``OverflowError``.
-        runtime_frame: Noise and random measurement outcomes can flip the
-            signs of T-like rotations, and the original plan then keeps one
-            active qubit for every rotation whose sign varies. ``True``
-            instead tracks those sign flips in a Clifford frame that each
-            shot updates as it runs, which keeps such a region at the active
-            width of its noiseless circuit. This helps wide noisy magic-state
-            factories and costs time on circuits that are already narrow.
-            ``True`` keeps the ordinary plan if the compiler can prove that
-            the frame needs a wider dense state. A larger upper bound alone
-            still allows the frame.
-            ``"auto"`` plans both ways and keeps the frame when the ordinary
-            original plan is too wide for a dense state, or is at least 16
-            wide and the frame lowers the active-width bound by 4 or more.
-            ``False`` (default) never uses it. Non-Pauli conditioned gates
-            (such as ``CS rec[-1] 0`` or ``CT rec[-1] 0``) require a runtime
-            frame: ``True`` and ``"auto"`` always select the frame plan, while
-            ``False`` raises ``ValueError``. The frame plan replaces the
-            original plan, so ``program.original_plan.uses_runtime_frame``
-            reports the choice and ``program.runtime_frame_fallback_reason``
-            explains a plan without one. For non-Pauli conditioned gates,
-            the compiler may reschedule independent operations to reduce memory.
-            A frame plan's ``peak_active_width`` is an upper bound. It runs on
-            the scalar and shared CPU executors and does not support
-            instruments or the GPU backends.
+        reconstruction: ``"auto"`` (default) looks for output-specific CPU
+            sampling plans that reduce active width or estimated work. Pass
+            ``True`` to use the full search budget for a narrower plan,
+            or ``False`` to use the original plan for all outputs. A runtime
+            frame can stay preferable even when a reconstructed plan is
+            narrower than its width bound. Inspect the selected plan with
+            ``program.sampling_plan(keep_records=...)``. If only a reconstructed
+            plan fits, exact queries and fixed-fault sampling raise
+            ``OverflowError``.
+        runtime_frame: Enable runtime Clifford frame planning for commuting
+            T rotations whose signs vary across shots. Tracking sign changes
+            in a frame can reduce active width in noisy magic-state factories
+            at the cost of per-shot tableau updates. ``"auto"`` favors frames
+            on wide circuits with substantial savings. ``True`` also tries
+            them on narrower circuits. ``False`` (default) disables them.
+            Non-Pauli conditioned gates such as ``CS rec[-1] 0`` require
+            ``True`` or ``"auto"``. The compiler may reschedule independent
+            operations or simplify away all frame updates. Check
+            ``program.original_plan.uses_runtime_frame`` and
+            ``program.runtime_frame_fallback_reason``. Frame plans run on the
+            scalar and shared CPU executors. Their ``peak_active_width`` is an
+            upper bound across shots.
     """
     if isinstance(hir_passes, _DefaultPasses):
         hir_passes = default_hir_pass_manager()

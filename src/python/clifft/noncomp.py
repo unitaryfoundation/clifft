@@ -207,8 +207,8 @@ class Model:
             vacated site and is dropped.
         damping: handling of the no-transition update when the total
             transition probability differs between ``g`` and ``e`` for a
-            coherent qubit that is not yet represented in the state vector.
-            ``"exact"`` (the default) adds the qubit to the state vector at
+            coherent qubit that is not yet represented in the statevector.
+            ``"exact"`` (the default) adds the qubit to the statevector at
             that site, increasing peak active width by one. ``"neglect"`` avoids the
             expansion but omits the state update caused by observing that no
             transition occurred. It is exact when ``g`` and ``e`` have the
@@ -498,33 +498,28 @@ class NonComputationalProgram:
         collect_stats: bool = False,
         tuning_budget_seconds: float | None = None,
     ) -> NonComputationalSample:
-        """Sample this program with fresh per-call workers and RNG.
+        """Sample the compiled program, reusing its circuit and model.
 
-        ``batch_size="auto"`` uses conservative shared heuristics for a fixed
-        plan and scalar execution for trajectory and online modes. ``1`` forces scalar;
-        larger integers request packing under the existing capacity limits and
-        fail for trajectory and online modes, including for zero shots.
-        ``"tune"`` calibrates fixed execution before each call, using a soft
-        ``tuning_budget_seconds`` deadline (default 0.25 seconds). Probes include
-        classical inputs, worker setup, quantum execution, and output generation.
-        Workers are constructed once per candidate and reused across probes.
-        Selection estimates setup and first-use costs once, plus execution time
-        for ``shots``; report throughput excludes separately recorded setup.
-        Their shots and randomness are separate from the returned samples.
-        Trajectory programs reject tuning, including for zero shots. Zero shots
-        and a zero budget run no probes; a zero budget uses the auto policy.
+        With fixed execution, ``batch_size="auto"`` chooses scalar or packed
+        execution. Set ``batch_size=1`` for scalar execution or request a larger
+        integer for packed batches. Trajectory and online execution run one
+        shot at a time and accept only ``"auto"`` or ``1``.
 
-        The tuning report is always available as ``result.batch_tuning``. Timing
-        can select different configurations between calls. Reuse its ``batch_size``
-        as an explicit integer to avoid repeated calibration and replay that
-        configuration. Tuning never mutates or caches state on this program.
+        For fixed execution, ``batch_size="tune"`` tries several batch sizes
+        before sampling. ``tuning_budget_seconds`` sets a soft time limit
+        (default 0.25 seconds). Trial shots use a separate random stream and
+        are discarded. Zero shots or a zero budget skip the trials.
 
-        ``threads`` selects cross-shot workers; ``"auto"`` uses hardware
-        concurrency. Automatic batch selection depends on this budget and can
-        change seeded results. With a fixed seed, shot count, and numeric batch
-        size, results are independent of cross-shot worker count and scheduling.
-        Different strategies or batch configurations need not produce identical rows.
-        A missing seed uses fresh entropy; zero shots use none.
+        Tuning returns a report in ``result.batch_tuning``. Reuse its
+        ``batch_size`` on later calls to avoid repeating the trials and to
+        reproduce seeded results. Without tuning, the report is ``None``.
+
+        ``threads`` sets the number of cross-shot workers. Use ``"auto"`` for
+        hardware concurrency. Changing the worker count can change automatic
+        batch selection. With a fixed seed, shot count, and numeric batch
+        size, results are independent of worker count and scheduling.
+        Different strategies or batch sizes can produce different rows.
+        A missing seed uses fresh entropy, except for zero shots.
         """
         values, report, tuning = self._handle.sample(
             shots,
@@ -546,29 +541,22 @@ def compile(
     execution: Literal["auto", "fixed", "trajectory", "online"] = "auto",
     max_active_width: int | None = None,
 ) -> NonComputationalProgram:
-    """Prepare an owned sampling strategy without drawing shot randomness.
+    """Compile a circuit and model for repeated sampling.
 
-    ``execution="auto"`` chooses a supported exact fixed plan when its width
-    fits; otherwise it retains a validated trajectory request. ``"fixed"``
-    requires fixed execution and raises with the rejection reason before
-    sampling. ``"trajectory"`` forces the general compiled driver. ``"online"``
-    explicitly selects runtime Clifford coordinates with a compact active state,
-    without continuation compilation. Auto does not select online execution.
-    Invalid circuits or models always raise ``ValueError`` rather than falling
-    back to trajectories.
+    ``execution="auto"`` uses fixed execution when possible and falls back to
+    trajectory execution otherwise. With ``"fixed"``, an ineligible circuit
+    or model raises ``ValueError``. Use ``"trajectory"`` to recompile
+    after jumps that change later operations, or ``"online"`` to handle them
+    as each shot runs. Online execution rejects ``MPP`` and ``U3``.
 
-    ``final_status=True`` requests the existing detailed QubitStatus values and
-    can require trajectories when leaked labels remain unresolved. The default
-    omits that output. This requirement is fixed at preparation.
+    Set ``final_status=True`` to return each qubit's final ``QubitStatus``.
+    Distinguishing leaked levels at the end can require trajectory execution.
 
-    ``max_active_width`` caps the fixed candidate or each compiled trajectory
-    continuation. Under auto, an over-cap fixed candidate falls back; trajectory
-    width errors can still arise when sampling. Online execution checks the cap
-    before growing active-state storage; it may require a different width from
-    compiled modes because it does not apply HIR optimizations. Initial states,
-    spreading, classifiers, and partner channels outside the fixed subset can
-    use trajectory or online execution. Online currently rejects MPP and U3.
-    The existing noncomputational measurement restrictions remain in force.
+    ``max_active_width`` limits the dense state. With ``"auto"``, a fixed plan
+    that exceeds the cap falls back to trajectory execution. Trajectory and
+    online execution raise ``ValueError`` if they exceed the cap during
+    sampling. Online execution skips HIR optimization and can need a
+    different width for the same circuit.
     """
     if isinstance(circuit, str):
         circuit = _clifft_core.parse(circuit)
@@ -597,16 +585,16 @@ def sample(
 
     Equivalent to [compile][clifft.noncomp.compile] followed by
     [NonComputationalProgram.sample][clifft.noncomp.NonComputationalProgram.sample].
-    Each call repeats preparation; reuse a compiled program to amortize it.
-    Existing positional arguments retain their meaning. Detailed final status
-    is opt-in: add ``final_status=True`` when consuming that output.
+    Reuse a compiled program to avoid repeating preparation. Set
+    ``final_status=True`` to include the final status of each qubit.
 
     On an inactive site, M/MX/MY and their reset variants sample the classifier
     independently of basis. A model capable of leakage/loss requires a
     classifier for physical measurements and does not support MPP.
     EXP_VAL is unsupported. Status probes append ordinary records without
-    classifier heralds. Feedback consumes reported bits; detectors and
-    observables retain raw parities without reference normalization.
+    classifier heralds. Record-controlled feedback supports ``CX`` and ``CZ``
+    and uses the reported bits. Detectors and observables retain raw
+    parities without reference normalization.
 
     Returns:
         Measurement, detector, observable, and herald arrays; optional detailed
