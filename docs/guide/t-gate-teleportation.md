@@ -126,6 +126,8 @@ Each pair gives $(\langle X\rangle, \langle Y\rangle)$ for the data qubit.
 
 Adding `CS rec[-1] 1` leaves the $m = 0$ branch untouched and rotates the
 $m = 1$ branch into place, so every shot ends in $T|+\rangle$.
+[Open this circuit in the Playground]({{ playground_url }}?code=BIAgDCCMBQAq7QMIA0oILIMQZRAJwFMBjAbQFpIBdKaAUWQAUB9ANQEEAZEZSEATRhA)
+to inspect the runtime-frame HIR and toggle `CS rec[-1] 1` interactively.
 
 ## Teleporting a logical T gate
 
@@ -207,29 +209,55 @@ us fix the exact number of readout flips $k$ in every shot. Starting with `k=0`
 verifies that our encoded circuit reproduces the ideal two-qubit result:
 
 <!--pytest-codeblocks:cont-->
-```python
-readout_error = 0.01
 
-def logical_teleportation(decoder, control):
-    targets = " ".join(f"{control} {q}" for q in range(7, 14))
-    circuit = f"""
-    {blocks}
-    M({readout_error}) 0 1 2 3 4 5 6
-    {decoder}
-    CS_DAG {targets}
+=== "Python"
+
+    ```python
+    readout_error = 0.01
+
+    def logical_teleportation(decoder, control):
+        targets = " ".join(f"{control} {q}" for q in range(7, 14))
+        circuit = f"""
+        {blocks}
+        M({readout_error}) 0 1 2 3 4 5 6
+        {decoder}
+        CS_DAG {targets}
+        EXP_VAL X7*X8*X9*X10*X11*X12*X13 Y7*Y8*Y9*Y10*Y11*Y12*Y13
+        """
+        return clifft.compile(circuit, runtime_frame="auto")
+
+    def logical_xy(result):
+        x, minus_y = result.exp_vals.T
+        return x, -minus_y
+
+    readouts = "rec[-7] rec[-6] rec[-5] rec[-4] rec[-3] rec[-2] rec[-1]"
+    parity = logical_teleportation(f"MPARITY {readouts}", "rec[-1]")
+    clean = clifft.sample_k(parity, shots=256, k=0, seed=42)
+    np.testing.assert_allclose(logical_xy(clean), target)
+    ```
+
+=== "Generated circuit"
+
+    ~~~stim
+    H 0
+    T 0
+    CX 0 1 0 2
+    H 3 4 5
+    CX 4 0 4 2 4 6
+    CX 5 1 5 2 5 6
+    CX 3 0 3 1 3 6
+    H 7
+    CX 7 8 7 9
+    H 10 11 12
+    CX 11 7 11 9 11 13
+    CX 12 8 12 9 12 13
+    CX 10 7 10 8 10 13
+    CX 7 0 8 1 9 2 10 3 11 4 12 5 13 6
+    M(0.01) 0 1 2 3 4 5 6
+    MPARITY rec[-7] rec[-6] rec[-5] rec[-4] rec[-3] rec[-2] rec[-1]
+    CS_DAG rec[-1] 7 rec[-1] 8 rec[-1] 9 rec[-1] 10 rec[-1] 11 rec[-1] 12 rec[-1] 13
     EXP_VAL X7*X8*X9*X10*X11*X12*X13 Y7*Y8*Y9*Y10*Y11*Y12*Y13
-    """
-    return clifft.compile(circuit, runtime_frame="auto")
-
-def logical_xy(result):
-    x, minus_y = result.exp_vals.T
-    return x, -minus_y
-
-readouts = "rec[-7] rec[-6] rec[-5] rec[-4] rec[-3] rec[-2] rec[-1]"
-parity = logical_teleportation(f"MPARITY {readouts}", "rec[-1]")
-clean = clifft.sample_k(parity, shots=256, k=0, seed=42)
-np.testing.assert_allclose(logical_xy(clean), target)
-```
+    ~~~
 
 With zero readout flips, both logical expectations equal $1/\sqrt{2}$ on every
 shot, matching the physical $T|+\rangle$ state.
@@ -305,15 +333,45 @@ the most significant bit, so `1000000` selects entry `64` and appends the two
 result bits (`0` and `1`) to the measurement record.
 
 <!--pytest-codeblocks:cont-->
-```python
-entries = ", ".join(str(decode(bits)) for bits in product((0, 1), repeat=7))
-lookup = f"""
-CONTROL_TABLE[steane]({entries})
-MCONTROL[steane](2) {readouts}
-DETECTOR rec[-1]
-"""
-decoded = logical_teleportation(lookup, "rec[-2]")
-```
+
+=== "Python"
+
+    ```python
+    entries = ", ".join(str(decode(bits)) for bits in product((0, 1), repeat=7))
+    lookup = f"""
+    CONTROL_TABLE[steane]({entries})
+    MCONTROL[steane](2) {readouts}
+    DETECTOR rec[-1]
+    """
+    decoded = logical_teleportation(lookup, "rec[-2]")
+    ```
+
+=== "Generated circuit"
+
+    ~~~stim
+    H 0
+    T 0
+    CX 0 1 0 2
+    H 3 4 5
+    CX 4 0 4 2 4 6
+    CX 5 1 5 2 5 6
+    CX 3 0 3 1 3 6
+    H 7
+    CX 7 8 7 9
+    H 10 11 12
+    CX 11 7 11 9 11 13
+    CX 12 8 12 9 12 13
+    CX 10 7 10 8 10 13
+    CX 7 0 8 1 9 2 10 3 11 4 12 5 13 6
+    M(0.01) 0 1 2 3 4 5 6
+    CONTROL_TABLE[steane](0, 1, 1, 3, 1, 3, 3, 1, 1, 3, 3, 1, 3, 1, 1, 0, 1, 3, 3, 1, 3, 1, 2, 3, 3, 2, 1, 3, 1, 3, 3, 1, 1, 3, 3, 1, 3, 2, 1, 3, 3, 1, 2, 3, 1, 3, 3, 1, 3, 1, 1, 0, 1, 3, 3, 1, 1, 3, 3, 1, 0, 1, 1, 3, 1, 3, 3, 2, 3, 1, 1, 3, 3, 1, 1, 3, 2, 3, 3, 1, 3, 1, 1, 3, 1, 0, 3, 1, 1, 3, 0, 1, 3, 1, 1, 3, 3, 1, 1, 3, 1, 3, 0, 1, 1, 0, 3, 1, 3, 1, 1, 3, 2, 3, 3, 1, 3, 1, 1, 3, 3, 1, 1, 3, 1, 3, 3, 2)
+    MCONTROL[steane](2) rec[-7] rec[-6] rec[-5] rec[-4] rec[-3] rec[-2] rec[-1]
+    DETECTOR rec[-1]
+    CS_DAG rec[-2] 7 rec[-2] 8 rec[-2] 9 rec[-2] 10 rec[-2] 11 rec[-2] 12 rec[-2] 13
+    EXP_VAL X7*X8*X9*X10*X11*X12*X13 Y7*Y8*Y9*Y10*Y11*Y12*Y13
+    ~~~
+
+[Open the decoded Steane circuit in the Playground]({{ playground_url }}?code=BIAgDAUAKuEMIA1wgIzIEwVAZhAFhAFZ4kCx8R0KA2Eo1eqwkWxEXc3NXW0Adjp8QADhBCAnFlTkUaFJjayxqNOJWpsdeSNRU12lJsXkhKcqLMbByCyDVVLXNAW3NDLCAFkAFGAB0YCgAlMhoVLgEzKwA8gByUABK0QAyAPpQAIIAQskAogDaAM4ALgCmAIYAdqUAur4ANKiNKI3Yza0dTV1t7O29XS3gfT09g6ON6J09k93DnYNj850zi-2DM%2BP9m5uDYHNr%2B5t7A0tbE6erO8tT%2Bwunx1f9x6t3ZycHT327p4-TN7PvEZfH7LIJeOBxRIpIplKq1bzoEIAJ1KAGN8gBaPg1EAo9EY6g4vGYwhEtGYvBk-HYKmY9C0jEoGoQAAiuSguTgUGiCVx5MZzLgAGVUiyMgBxPn4%2BnKYkYmWiOUytRKnGWVXqDXaLWaXIIAAKqQAahlkiAEHwAFQIYTW8TWswOlAO9AO3AATSt7tt7vt7sd-ud-td-s0QA).
 
 Here the decoded decision (`rec[-2]`) controls `CS_DAG`, while the syndrome
 flag (`rec[-1]`) triggers a `DETECTOR` so we can observe how often the decoder
