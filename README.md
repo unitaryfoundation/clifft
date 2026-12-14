@@ -53,8 +53,9 @@ for the v0.8 migration benchmarks.
 ## Why Clifft?
 
 - **Stim-compatible format and API**: parse Stim-format circuits with noise,
-  detectors, observables, and repeat blocks, plus non-Clifford and
-  conditioned-gate extensions.
+  detectors, observables, and repeat blocks. Combine non-Clifford gates and
+  measurement-controlled corrections in the
+  [T gate teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/).
 - **Exact near-Clifford simulation**: simulate localized non-Clifford effects
   without approximating the quantum state.
 - **Optimizing compiler pipeline**: resolve Clifford coordinates and symbolic

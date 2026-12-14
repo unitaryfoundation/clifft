@@ -321,6 +321,10 @@ assert program.original_plan.uses_runtime_frame
 assert program.original_plan.peak_active_width == 1
 ```
 
+Follow [T Gate Teleportation with Classical Feed-Forward](t-gate-teleportation.md)
+to check both measurement branches and decode a noisy logical measurement
+before applying the correction.
+
 When independent teleportations are written in layers, preparing every
 magic state before measuring any of them can keep many qubits active at
 once. `compile()` may reschedule independent operations so that one
