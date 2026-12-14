@@ -255,6 +255,8 @@ unknown instructions rather than silently ignoring them.
 When a correction depends on multiple measurements—such as a logical readout
 parity or a syndrome-decoded correction—`MPARITY` and `CONTROL_TABLE` /
 `MCONTROL` derive new classical record bits from earlier `rec[-k]` entries.
+The [T gate teleportation tutorial](../guide/t-gate-teleportation.md)
+compares both approaches on a Steane block with a readout error.
 
 `MPARITY` computes the XOR parity of the listed `rec[-k]` targets and appends
 one bit to the measurement record:

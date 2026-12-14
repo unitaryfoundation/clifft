@@ -79,7 +79,9 @@ print(result.measurements[:5])  # First 5 shots.
 
 - **Exact Near-Clifford Simulation**
 
-    Simulate circuits with localized non-Clifford operations exactly, without approximating the quantum state.
+    Simulate circuits with localized non-Clifford operations exactly. Try
+    [teleporting a T gate](guide/t-gate-teleportation.md) with a correction
+    controlled by a measurement.
 
 - **Leakage and Loss**
 

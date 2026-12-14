@@ -122,6 +122,7 @@ nav:
       - CPU Execution and Tuning: guide/cpu-execution.md
     - Tutorials:
       - Surface Code: guide/surface-code.md
+      - T Gate Teleportation: guide/t-gate-teleportation.md
       - Delayed Loss: guide/delayed-loss.md
       - Logical Shor Noise Sweep: guide/neutral-atom-leakage.md
       - Magic State Cultivation with Importance Sampling: guide/importance-sampling-tutorial.md
