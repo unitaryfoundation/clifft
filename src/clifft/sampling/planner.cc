@@ -489,6 +489,14 @@ std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPla
     return control_table_max_entries;
 }
 
+void require_dense_width(uint32_t width) {
+    if (width >= kDenseActiveWidthLimit) {
+        throw std::overflow_error("sampling planner active width would reach " +
+                                  std::to_string(width) + ", but the dense-state limit is " +
+                                  std::to_string(kDenseActiveWidthLimit));
+    }
+}
+
 // Outside a live frame the dense width is known exactly.
 void record_static_width(SamplingPlan& plan, uint32_t width) {
     plan.peak_active_width = std::max(plan.peak_active_width, width);
@@ -513,12 +521,7 @@ bool emit_rotation(ResolvedPauli resolved, std::optional<uint32_t> dormant_pivot
         return false;
     }
 
-    if (active_width + 1 >= kDenseActiveWidthLimit) {
-        throw std::overflow_error(
-            "sampling planner active width would reach " + std::to_string(active_width + 1) +
-            ", but the dense-state limit is " + std::to_string(kDenseActiveWidthLimit));
-    }
-
+    require_dense_width(active_width + 1);
     coordinates.promote_dormant(resolved.body, active_width, *dormant_pivot);
     append_action(plan,
                   PlannedAction{active_width, active_width + 1,
@@ -644,12 +647,7 @@ void process_instrument(const HirModule& hir, const HeisenbergOp& op, uint32_t n
             mode = InstrumentMode::DormantTrap;
             sign = AffineBool{};
         } else {
-            if (active_width + 1 >= kDenseActiveWidthLimit) {
-                throw std::overflow_error("sampling planner active width would reach " +
-                                          std::to_string(active_width + 1) +
-                                          ", but the dense-state limit is " +
-                                          std::to_string(kDenseActiveWidthLimit));
-            }
+            require_dense_width(active_width + 1);
             coordinates.promote_dormant(resolved.body, active_width, *dormant_pivot);
             ++active_after;
             mode = InstrumentMode::Activate;
@@ -862,6 +860,7 @@ class FrameRegions {
                             lines);
         if (promotes) {
             ++minimum_active_width_;
+            require_dense_width(minimum_active_width_);
             plan_.peak_width_lower_bound =
                 std::max(plan_.peak_width_lower_bound, minimum_active_width_);
         }
@@ -1454,12 +1453,15 @@ class FrameRegions {
         phase_detail::WideBudget budget;
         const auto reduced = phase_detail::reduce_rotations(n, rotations, dormant,
                                                             phase_detail::kMaxParityAxes, budget);
+        // Only coordinates that every shot needs count against the remaining
+        // room. The frame can also contain dormant and conditional axes.
+        const uint32_t room =
+            kDenseActiveWidthLimit - (live_ ? minimum_active_width_ : active_width_);
         if (const auto* limit = std::get_if<phase_detail::ReductionLimit>(&reduced)) {
             // Unreduced, each rotation about a new axis promotes a coordinate
             // in every shot, also where a live frame leaves that to the
             // executor. A region that cannot fit a dense state this way fails
             // here, where the error can name the limit.
-            const uint32_t room = kDenseActiveWidthLimit - (live_ ? 0 : active_width_);
             if (count_promotions(signed_axes, first_dormant, room) == room) {
                 throw std::overflow_error(
                     "sampling planner active width would reach " +
@@ -1497,8 +1499,7 @@ class FrameRegions {
         const uint32_t core_promotions = count_promotions(core_axes, first_dormant);
         const uint32_t signed_promotions =
             count_promotions(std::span(signed_axes).first(rewrite->end), first_dormant);
-        if (core_promotions >= signed_promotions ||
-            (!live_ && active_width_ + core_promotions >= kDenseActiveWidthLimit)) {
+        if (core_promotions >= signed_promotions || core_promotions >= room) {
             return {};
         }
 
