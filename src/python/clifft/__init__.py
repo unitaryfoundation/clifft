@@ -227,7 +227,8 @@ def sample_detectors(
     compilation settings; by default they are raw parities, not reference-normalized
     detection events. Other options, including ``sharing``, ``group_by_noise``,
     ``noise_preparation``, ``max_worker_state_bytes``, and ``execution``, follow
-    ``sample``.
+    ``sample``. To inspect or reuse the execution settings, call
+    ``sample(..., keep_records="syndromes")`` and use ``result.execution``.
     For postselected programs, use ``sample_survivors(..., keep_records="syndromes")``.
     """
     result: SampleResult = sample(
@@ -523,35 +524,28 @@ def compile(
             traced HIR and call ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
             ``"qasm2"`` for the supported unitary OpenQASM 2 subset.
-        reconstruction: By default, ``"auto"`` selects bounded output-specific
-            CPU sampling plans when they reduce active width or estimated work
-            without harming postselected rejection. Pass ``True`` to use the
-            full reconstruction budget for strictly narrower plans, or ``False``
-            to use the original plan for all outputs. Inspect each plan with
-            ``program.sampling_plan(keep_records=...)``. If the original plan
-            is too wide, sampling can still use a reconstructed plan, while
-            state queries, exact probabilities, and fixed-fault sampling raise
+        reconstruction: ``"auto"`` (default) looks for output-specific CPU
+            sampling plans that reduce active width or estimated work. Pass
+            ``True`` to use the full search budget for a narrower plan,
+            or ``False`` to use the original plan for all outputs. A runtime
+            frame can stay preferable even when a reconstructed plan is
+            narrower than its width bound. Inspect the selected plan with
+            ``program.sampling_plan(keep_records=...)``. If only a reconstructed
+            plan fits, exact queries and fixed-fault sampling raise
             ``OverflowError``.
-        runtime_frame: ``False`` (default), ``True``, or ``"auto"``. Noise and
-            random measurement outcomes can flip the signs of T-family
-            rotations, forcing a static plan to keep an active coordinate per
-            varying-sign rotation. A runtime Clifford frame tracks those sign
-            flips per shot so commuting T regions stay at their noiseless core
-            width, benefiting wide noisy factories while adding per-shot tableau
-            updates on narrow circuits. ``True`` uses a frame whenever a signed
-            T region narrows without requiring a wider dense state than the
-            ordinary plan. ``"auto"`` selects the frame only when the ordinary
-            plan exceeds the dense-state limit or is wide enough for the width
-            bound reduction to outweigh tableau overhead. Non-Pauli conditioned
-            gates (such as ``CS rec[-1] 0`` or ``CT rec[-1] 0``) always require
-            a frame (``True`` and ``"auto"`` select it and may reschedule
-            independent operations; ``False`` raises ``ValueError``). The frame
-            plan becomes ``program.original_plan`` with ``peak_active_width`` as
-            an upper bound across shots; inspect
+        runtime_frame: Enable runtime Clifford frame planning for commuting
+            T rotations whose signs vary across shots. Tracking sign changes
+            in a frame can reduce active width in noisy magic-state factories
+            at the cost of per-shot tableau updates. ``"auto"`` favors frames
+            on wide circuits with substantial savings. ``True`` also tries
+            them on narrower circuits. ``False`` (default) disables them.
+            Non-Pauli conditioned gates such as ``CS rec[-1] 0`` require
+            ``True`` or ``"auto"``. The compiler may reschedule independent
+            operations or simplify away all frame updates. Check
             ``program.original_plan.uses_runtime_frame`` and
             ``program.runtime_frame_fallback_reason``. Frame plans run on the
-            scalar and shared CPU executors and do not support instruments or
-            experimental GPU backends.
+            scalar and shared CPU executors. Their ``peak_active_width`` is an
+            upper bound across shots.
     """
     if isinstance(hir_passes, _DefaultPasses):
         hir_passes = default_hir_pass_manager()

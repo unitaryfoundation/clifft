@@ -21,9 +21,10 @@ The same data powers the hover tooltips in the
 ## HIR Operation Types
 
 The Heisenberg IR is the intermediate representation produced by the front-end.
-Clifford gates are absorbed into the offline Clifford frame $U_C$ and do not
-appear in the HIR. What remains are non-Clifford operations, measurements,
-noise, feedback, and output metadata.
+The front end absorbs unconditional Clifford gates into the offline Clifford
+frame $U_C$. [Record-controlled gates](gates.md#conditioned-gates) remain
+explicit in the HIR, alongside rotations, measurements, noise, and output
+metadata.
 
 {% for cat in hir_categories %}
 ### {{ cat }}

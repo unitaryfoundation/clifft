@@ -24,7 +24,7 @@ Clifft can use those threads across shots or within one wide shot. Inspect
 | Argument | Default | Meaning |
 |---|---|---|
 | `threads` | `1` | Total CPU worker budget; `"auto"` uses reported hardware concurrency. |
-| `batch_size` | `"auto"` | Select the batch size automatically; `1` forces scalar execution, and another integer requests ordinary packed execution. |
+| `batch_size` | `"auto"` | Choose a batch size automatically, use `1` for scalar execution, or request a larger batch on supported plans. |
 | `execution` | `"auto"` | Keyword-only. `"tune"` [measures candidate configurations](#budgeted-calibration) before sampling, and the `result.execution` of an earlier call [runs with the same settings](#reusing-a-calibrated-configuration). |
 | `tuning_budget_seconds` | `None` | Keyword-only soft calibration budget for `execution="tune"`; `None` uses 0.25 seconds. |
 | `thread_layout` | `None` | Expert `(shot_workers, intra_shot_workers)` override. |
@@ -34,17 +34,14 @@ Clifft can use those threads across shots or within one wide shot. Inspect
 `sample_k()`, and `sample_k_survivors()` accept all six controls.
 `sample()`, `sample_detectors()`, and `sample_survivors()` also accept the keyword-only
 [shared trajectory controls](#shared-trajectory-execution) (`sharing`,
-`group_by_noise`, `noise_preparation`, and `max_worker_state_bytes`). For
-leakage and loss,
-`clifft.noncomp.sample()` and `NonComputationalProgram.sample()` accept
-cross-shot `threads`, `batch_size`, and `tuning_budget_seconds`. Their
-`execution` argument selects the leakage executor, so they calibrate batch
-sizes with `batch_size="tune"`. Compile-once fixed execution supports batching
-and batch-size tuning, whereas trajectory execution runs one shot at a time
-(`batch_size=1`) and rejects `batch_size > 1` or `"tune"` (see
-[Leakage and Loss](leakage-and-loss.md#compiling-and-execution)). Intra-shot
-thread layouts are not supported by `clifft.noncomp`, and exact probability
-queries and `get_statevector()` do not expose these sampling controls.
+`group_by_noise`, `noise_preparation`, and `max_worker_state_bytes`).
+
+For [leakage and loss](leakage-and-loss.md#compiling-and-execution),
+`execution` selects the simulation strategy. All strategies accept cross-shot
+`threads`. Fixed execution also supports batching and uses `batch_size="tune"`
+for calibration. Trajectory and online execution run one shot at a time.
+Exact probability queries and `get_statevector()` do not expose these
+sampling controls.
 
 The execution mechanisms are:
 
@@ -55,10 +52,7 @@ The execution mechanisms are:
 - **Packed execution** represents several shots as SIMD lanes within one
   worker.
 - **Shared execution** keeps per-shot classical data while reusing coefficient
-  states across equivalent trajectories. The default state budget is 64 MiB per
-  worker; classical storage and output rows are additional. Automatic and tuned
-  capacities fit even when every shot needs its own state, and are capped at
-  8192 lanes.
+  states across equivalent trajectories.
 
 Packed and shared execution cannot be combined with intra-shot workers.
 
@@ -69,9 +63,8 @@ miss a faster configuration for your circuit. Set `execution="tune"` to briefly
 measure candidate configurations for your circuit, machine, and call settings,
 then run all requested shots with the fastest choice. Calibration varies any of
 `batch_size`, `sharing`, `group_by_noise`, and `noise_preparation` left on
-`"auto"` and keeps explicit overrides. Because calibration adds up to
-`tuning_budget_seconds` of overhead, it pays off on longer sampling jobs and on
-repeated calls that reuse its selection.
+`"auto"` and keeps explicit overrides. Calibration adds overhead, so it pays
+off most on longer sampling jobs and on repeated calls that reuse its selection.
 
 ```python
 import clifft
@@ -98,35 +91,34 @@ later = clifft.sample(program, shots=100_000, execution=result.execution)
 assert later.execution == result.execution
 ```
 
-Passing a recorded `SamplingExecution` reuses its batch size, sharing,
-grouping, noise preparation, worker layout, and state budget, so leave those
-arguments at their defaults (`threads` is ignored). Any result's `execution`
-works, tuned or not. With the same program, shots, seed, and `keep_records`, it
-also reproduces the exact rows of a calibrated run. Pass
-`intra_shot_min_active_width` again if you set one explicitly. Retune when the
-workload or machine changes; selections are not cached on the program.
+A recorded `SamplingExecution` sets the batch size, sharing, grouping, noise
+preparation, worker layout, and state budget. Leave those arguments at their
+defaults (`threads` is ignored). With the same program, shots, seed, and
+outputs, the call reproduces the calibrated rows. Pass
+`intra_shot_min_active_width` again if you set it explicitly. Retune when the
+workload or machine changes.
+
+`sample_detectors()` returns arrays. To inspect or reuse its settings, call
+`sample(..., keep_records="syndromes")` with the same options and pass
+`result.execution` to subsequent `sample_detectors()` calls.
 
 ### Budget and limits
 
-Calibration sweeps eligible batch capacities, then tries `group_by_noise` and
-`noise_preparation` on the leading candidate. With `sharing="auto"`, static
-plans compare ordinary and shared execution when both are supported. Runtime
-frames keep the automatic executor choice. Clifft tunes shared settings when
-sharing is selected and skips calibration for scalar frame execution.
-
-A numeric `batch_size` skips the capacity sweep. Explicit `sharing`,
-`group_by_noise`, and `noise_preparation` overrides stay fixed. Calibration
-favors `"auto"` unless an alternative is measurably faster.
+Clifft can compare ordinary and shared execution on static plans with
+`sharing="auto"`. On runtime-frame plans, it tunes shared settings if
+sharing is selected and skips calibration for scalar execution. A numeric
+`batch_size` fixes the requested capacity but still allows tuning other
+settings left on `"auto"`.
 
 `tuning_budget_seconds` defaults to 0.25 seconds. It is a **soft limit** on
 calibration time: in-progress trials can finish after the deadline before the
 requested shots run, and each trial runs at least one full batch per worker, so
 slow batches can overrun the budget. Keep these points in mind:
 
-- Calibration shots are extra and discarded; all requested shots still run.
-  Trial results are excluded from the returned counts and estimates.
-- Batch sizes that exceed the worker memory limits are excluded. If none fit,
-  Clifft samples without batching and skips calibration.
+- Calibration shots are extra and discarded. All requested shots still run.
+- Automatic batch selection excludes capacities that exceed worker memory
+  limits. If no batch fits, Clifft falls back to scalar execution. Explicit
+  requests can raise an error instead (see [state memory](#batch-size-and-state-memory)).
 - Shared calibration can temporarily use up to twice the per-call shared state
   memory while comparing candidates. Calibration also skips `SITE_ROWS` when
   its preparation table would be large; pass
@@ -181,53 +173,41 @@ and the resolved settings appear on `result.execution`.
 
 ## Shared trajectory execution
 
-Many shots in a noisy or postselected circuit follow the same quantum
-trajectory, and noiseless circuits with measurements share their unitary prefix
-before branching. Shared execution reuses quantum state evolution across
-equivalent shots while keeping per-shot classical records, and discards
-postselected shots that fail noise-only entrance checks or completed detector
-checks before later evolution.
+When many shots follow the same quantum trajectory, Clifft can evolve the
+state once for the whole group while keeping separate classical records.
+For postselection, it can often discard shots before the next expensive
+operation.
 
-`sample()`, `sample_detectors()`, and `sample_survivors()` select shared
-execution automatically when `sharing="auto"` and `batch_size="auto"` (provided
-`max_worker_state_bytes` holds at least two states and intra-shot threading is
-not requested):
+With `sharing="auto"` and `batch_size="auto"`, Clifft considers sharing for
+`sample()`, `sample_detectors()`, and `sample_survivors()`. Short calls may
+run faster on the scalar executor. Sharing is most useful for the following
+workloads.
 
-- **Postselected plans**, where early entrance and detector checks prune failed
-  shots before later quantum evolution.
-- **[Runtime Clifford-frame plans](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
-  at any active width, sharing both frame-tableau and active-state updates
-  (including calls that retain `EXP_VAL` outputs when trajectory branching stays
-  bounded).
-- **Wider noiseless unitary-prefix plans** whose active width shrinks as
-  measurements proceed after the unitary prefix.
-- **Noisy static plans with bounded trajectory branching**, where few expected
-  faults or mid-circuit measurements flip later non-Clifford rotation signs.
-  Noise that only flips measurement records does not split quantum trajectories,
-  so circuits with many noise sites can still qualify.
+- **Postselected circuits** can reject many shots before the expensive part
+  of the circuit.
+- **[Runtime Clifford frames](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
+  can share tableau updates even at zero active width. When retaining `EXP_VAL`
+  outputs, Clifft favors sharing if it expects few distinct trajectories.
+- **Noiseless circuits with a wide unitary prefix** can share the work of
+  preparing the state before measurements begin to shrink it.
+- **Circuits with little branching** can share most of the quantum evolution.
+  A circuit can have many noise sites and still benefit if faults mainly flip
+  output bits without changing later rotations.
 
-Static plans do not use shared execution when `EXP_VAL` outputs are retained,
-and static heuristics conservatively treat mid-circuit active measurements as
-branching even when their outcomes are nearly deterministic. Check
-`result.execution.executor` to see which mode ran: use `execution="tune"` or
-`sharing=True` when you expect shots to share trajectories, or `sharing=False`
-when most shots diverge into separate wide states.
-[Benchmark overrides](#benchmark-before-overriding) with your target outputs and
-shot count.
+On static plans, retaining `EXP_VAL` outputs rules out sharing. Clifft also
+treats mid-circuit measurements of the active state as potential branches,
+even if their outcomes are nearly deterministic. Try `sharing=True` if you
+expect many shots to stay together, or `sharing=False` if they quickly diverge
+into separate wide states. [Benchmark both](#benchmark-before-overriding)
+with your target outputs and shot count.
 
-For runtime-frame plans, `peak_active_width` is an upper bound that few shots
-may reach. Shared execution reserves group capacity for that bound within
-`max_worker_state_bytes` (leaving untouched amplitudes uninitialized) and falls
-back to scalar execution if fewer than two states fit, where the single state
-grows only as needed. Because ordinary packed execution cannot run a runtime
-frame, passing a numeric `batch_size` without `sharing=True` runs scalar
-execution on a frame plan, and `noise_preparation` requires `sharing=True`.
+Runtime-frame plans run on the scalar and shared executors. A numeric
+`batch_size` without `sharing=True` selects scalar execution on these plans.
+To specify a noise preparation method on a frame plan, pass `sharing=True`.
 
-On first use, `Program` caches output preparation, noise metadata, entrance
-checks, and any grouping key. Repeated calls on a `Program` with matching
-settings also reuse idle shared workers from a bounded process-wide cache,
-releasing a program's cached workers when settings change or the `Program` is
-dropped. Pass keyword overrides when benchmarking or pinning shared settings:
+Repeated calls with the same `Program` and settings can reuse preparation
+work and idle shared workers. To benchmark a specific configuration, pass
+the shared settings explicitly.
 
 ```python
 import clifft
@@ -251,64 +231,51 @@ result = clifft.sample_survivors(
 print(result.passed_shots, result.execution.executor, result.execution.batch_size)
 ```
 
-Use `sample_k()` or `sample_k_survivors()` for fixed-fault conditioning, and
-`clifft.noncomp` for leakage and loss instruments. Requesting `EXP_VAL` outputs
-with `sharing=True` requires a runtime Clifford-frame plan. Shared execution
-also requires a batch size greater than one and one intra-shot worker. Circuits
-whose selected plan has zero active width and no runtime Clifford frame have no
-quantum state to share; with `sharing=True`, they run on the packed classical
-executor under the shared batching and noise policy
-(`result.execution.executor == "packed"` and `result.execution.sharing is True`).
+Shared execution requires a batch size greater than one and one intra-shot
+worker. A static plan with zero active width has no quantum state to share.
+With `sharing=True`, it runs packed classical batches under the shared
+batching and noise policy (`result.execution.executor == "packed"` and
+`result.execution.sharing is True`).
 
 ### Batch size and state memory
 
 Because equivalent shots share quantum states, shared execution can run larger
-classical batches than ordinary packed execution:
-
-- **`batch_size`**: With `sharing="auto"` or `False`, a numeric `batch_size`
-  keeps ordinary execution (clamped to 2048 lanes, or scalar at `1`). Pass
-  `sharing=True` with a numeric `batch_size` to request an explicit shared
-  batch capacity. With `batch_size="auto"`, shared execution chooses a capacity
-  up to 8192 for the call, sized so every lane could split into its own quantum
-  state within `max_worker_state_bytes` and balanced across requested workers.
-  `execution="tune"` measures candidate capacities up to that safe limit for
-  the call. An explicit shared capacity can exceed the safe limit when you know
-  trajectories share states.
-- **`max_worker_state_bytes`** (default `64 MiB`): Memory limit per worker for
-  quantum coefficient storage and measurement-collapse scratch, counting each
-  state at page granularity (classical buffers, output rows, and compiled plans
-  are separate; narrow states are packed into contiguous slabs so actual state
-  memory can be lower than the limit). The limit applies per worker rather than
-  across all threads, so active state storage can reach
-  `max_worker_state_bytes * shot_workers` when every lane diverges; states grow
-  at explicit suspension boundaries as trajectories split. With
-  `sharing=True` on nonzero-width plans, the budget must hold at least two
-  states. Automatic and tuned capacities fit one state per lane within this
-  budget. With a larger explicit capacity, Clifft checks a conservative bound
-  on the states an action's possible splits could require; if that bound
-  exceeds the budget, the call raises `RuntimeError` and leaves the `Program`
-  reusable, even if the sampled outcomes would have needed fewer states. Reduce
-  `batch_size` or raise `max_worker_state_bytes` before retrying.
-
-The default budget holds 8192 states through active width 8, 2730 at width 10,
-and 341 at width 13. For wider circuits, raise `max_worker_state_bytes` if the
-additional per-worker memory is acceptable so automatic and tuned selection can
+classical batches than ordinary packed execution. With `batch_size="auto"`,
+Clifft chooses a capacity of up to 8192 lanes. Automatic selection and
+calibration leave room for every lane to split into its own state.
+For wider circuits, increasing `max_worker_state_bytes` lets Clifft
 consider larger batches.
+
+`max_worker_state_bytes` (default 64 MiB) limits the quantum state pool of
+each shared worker. Classical buffers, output rows, and compiled plans use
+additional memory. If every lane diverges, the pools together can use up to
+`max_worker_state_bytes * shot_workers` bytes.
+
+Shared workers budget for each state's `peak_active_width`. On runtime-frame
+plans this is an upper bound that few shots may reach. If fewer than two
+states fit, `sharing="auto"` falls back to ordinary execution. For a frame
+plan, that means a single state per scalar worker that grows as needed.
+Forcing `sharing=True` with too little space raises `ValueError`.
+
+If you expect few distinct trajectories, you can request a larger capacity
+with `sharing=True` and a numeric `batch_size`. Before splitting a group,
+Clifft checks that the possible outcomes fit the pool. If they could exceed
+the budget, the call raises `RuntimeError`. Reduce `batch_size` or raise
+`max_worker_state_bytes` and retry with the same `Program`.
 
 ### Sharing and noise overrides
 
 | Option | Default | Meaning and when to change |
 |---|---|---|
-| `sharing` | `"auto"` | `"auto"` lets Clifft choose; `True` requires shared execution (or packed classical batches at width zero); `False` keeps ordinary scalar or packed execution, such as when sparse postselection rejects few shots and most trajectories diverge. |
-| `group_by_noise` | `"auto"` | `"auto"` resolves to `False`, and `execution="tune"` also times `True`. Set `True` (with `sharing=True`) to partition shots upfront by their effect on future rotation signs, avoiding per-rotation sign scans at the cost of earlier measurement splits. |
-| `noise_preparation` | `"auto"` | `"auto"` uses `SITE_SPARSE` on the shared path, and chooses `SPARSE` or `SITE_SPARSE` on the ordinary packed path from [expected faults per batch](#automatic-noise-preparation); `execution="tune"` also times `SPARSE`, `SITE_SPARSE`, and `SITE_ROWS`. `SPARSE` shares `DENSE`'s random stream while skipping non-firing faults when few faults occur per batch; `SITE_ROWS` accumulates per-shot fault effects before transposing when individual faults touch many expressions. |
-| `max_worker_state_bytes` | `67108864` | Per-worker quantum state pool limit (64 MiB) when `result.execution.executor == "shared"`. |
+| `sharing` | `"auto"` | `True` requires sharing on a supported plan. `False` keeps ordinary scalar or packed execution. |
+| `group_by_noise` | `"auto"` | Set `True` with `sharing=True` to group shots upfront by their effect on future rotation signs. This can save repeated sign checks at the cost of earlier measurement splits. |
+| `noise_preparation` | `"auto"` | Shared batches default to `SITE_SPARSE`. See [automatic noise preparation](#automatic-noise-preparation) for ordinary packed batches and when to try another method. |
+| `max_worker_state_bytes` | `67108864` | [Quantum state pool limit](#batch-size-and-state-memory) per shared worker (64 MiB). |
 
-Inspection of the resolved choices is available on `result.execution`
-(`SamplingExecution`), including `executor` (`"scalar"`, `"packed"`, or
-`"shared"`), `sharing`, `batch_size`, `shot_workers`, `intra_shot_workers`,
-resolved `keep_records` and `bit_packed`, `noise_preparation`, `group_by_noise`,
-and `max_worker_state_bytes`.
+Check `result.execution.executor` to see whether a call ran in `"scalar"`,
+`"packed"`, or `"shared"` mode. The same
+[execution summary](../reference/python-api.md#clifft.SamplingExecution)
+reports the selected batch size, workers, outputs, and noise settings.
 
 ## Power-user tuning
 
@@ -319,12 +286,9 @@ sampling function, and output options you plan to run.
 
 Pass a positive `threads` count to set the total worker budget, or
 `threads="auto"` to use implementation-reported hardware concurrency. The
-automatic scheduler chooses one layout:
-
-- With at least as many shots as workers, use cross-shot workers.
-- With fewer shots and a selected executable's peak active width of at least 18,
-  an OpenMP-enabled build can spend the budget within shots.
-- Otherwise use cross-shot workers bounded by the shot count.
+automatic scheduler normally distributes shots across workers. If you have
+fewer shots than workers and a wide active state, an OpenMP-enabled build
+can use the workers within each shot instead.
 
 Automatic scheduling does not create a hybrid layout. Builds without OpenMP
 and noncomputational trajectories use cross-shot workers only. In containers
@@ -354,18 +318,16 @@ active.
 
 ### Packed batch sampling
 
-When shared execution is not selected, `batch_size="auto"` uses SIMD-packed
-batches (up to 2048 lanes) on narrow static plans within worker memory
-budgets—through peak active width 8 without early postselection, or width 4
-when postselected detectors can reject shots before later quantum work—and uses
-scalar execution on wider plans. Width refers to the selected executable plan
-(`program.sampling_plan(keep_records=...)`). When early detectors reject most
-shots, ordinary packed execution carries rejected lanes until batch compaction
-and can be slower than shared or scalar execution.
+When sharing is off, `batch_size="auto"` favors SIMD-packed batches for
+large shot counts on narrow static plans. Short calls and wide states often
+favor scalar execution. If early detectors reject most shots, packed batches
+carry rejected lanes until compaction and can be slower than shared or scalar
+execution.
 
-Set `batch_size=1` to require scalar execution. With `sharing="auto"` or
-`False`, a positive integer requests an ordinary packed capacity of up to 2048
-lanes, bounded by the shot count and the 64 MiB packed-state limit:
+Set `batch_size=1` to require scalar execution. For ordinary packed execution,
+request a larger integer with `sharing=False`. Clifft caps the capacity at the
+shot count or 2048 lanes, whichever is smaller. If the resulting batch exceeds
+the 64 MiB packed-state limit, the call raises `ValueError`.
 
 ```python
 import clifft
@@ -381,21 +343,15 @@ for runtime-frame plans, transition instruments, and WebAssembly.
 
 #### Automatic noise preparation
 
-On the ordinary packed path, `noise_preparation="auto"` chooses how faults are
-drawn from the expected number of faults in one batch:
+On the ordinary packed path, `noise_preparation="auto"` favors `SPARSE` when
+few faults are expected per batch. For more frequent faults it uses
+`SITE_SPARSE` with `batch_size="auto"` or `DENSE` with a numeric batch size.
+`DENSE` and `SPARSE` produce the same seeded rows at a fixed capacity.
+`SITE_SPARSE` uses a different random stream.
 
-- **`SPARSE`** while a batch expects no more faults than the plan has noise
-  sites. It draws once per fault, which suits low noise rates and short calls.
-- **`SITE_SPARSE`** above that. It draws once per site in each batch and
-  updates the affected expressions site by site.
-
-The batch here is the smaller of the shot count and the capacity limit, so the
-same program can use `SPARSE` for a short call and `SITE_SPARSE` for a long
-one. Those two use different random streams. With a numeric `batch_size`,
-`"auto"` uses `DENSE` in place of `SITE_SPARSE`; `SPARSE` and `DENSE` return
-the same rows, so a numeric `batch_size` keeps seeded rows fixed. Circuits in
-which one fault flips many later outcomes, such as long stretches without
-resets, can run faster with an explicit `SITE_ROWS`.
+If a single fault can flip many later outcomes, as in long stretches without
+resets, try `clifft.NoisePreparation.SITE_ROWS`. You can also let
+`execution="tune"` compare noise preparation methods on your workload.
 
 ### Reproducibility
 
@@ -410,10 +366,7 @@ preserves rows and survivor order within ordinary execution.
 Calls on the same `Program` can run concurrently and reuse its preparation.
 Untuned selection depends only on the program and call arguments, including the
 requested outputs and worker layout. Cold, warm, and concurrent first use make
-the same choices. For `sample()` and `sample_survivors()`, automatic calls can
-select shared execution; pass `sharing=False` or an ordinary numeric
-`batch_size` (with `sharing="auto"`) to select ordinary execution, or pass
-`sharing=True` to pin shared execution.
+the same choices.
 
 Scalar, packed, and shared execution use separate random streams, and different
 capacities or noise preparations can produce different rows (`SITE_SPARSE` and

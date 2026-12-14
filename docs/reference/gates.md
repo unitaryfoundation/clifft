@@ -10,9 +10,8 @@ Clifft parses [Stim circuit format](https://github.com/quantumlib/Stim/blob/main
 | `Y`  | Pauli Y |
 | `Z`  | Pauli Z |
 
-All Pauli gates are single-qubit Cliffords absorbed at compile time, so they
-do not become active-state actions unless a later dynamic dependency requires
-one.
+Clifft absorbs unconditional Pauli gates at compile time. For Pauli feedback
+from a measurement record, see [Conditioned Gates](#conditioned-gates).
 
 ## Single-Qubit Clifford Gates
 
@@ -28,8 +27,9 @@ one.
 | `H_NXZ` | Hadamard variant swapping -X and +Z axes |
 | `C_XYZ`, `C_ZYX`, `C_NXYZ`, `C_NZYX`, `C_XNYZ`, `C_XYNZ`, `C_ZNYX`, `C_ZYNX` | Period-3 Clifford rotations |
 
-All single-qubit Cliffords update the Clifford frame $U_C$ at compile time and
-have zero runtime cost.
+Unconditional single-qubit Cliffords update the Clifford frame $U_C$ at
+compile time and have zero runtime cost. See [Conditioned Gates](#conditioned-gates)
+for gates controlled by a measurement record.
 
 ## Pauli-Product Clifford Gates
 
@@ -168,7 +168,7 @@ about the same axis, it rounds their total angle using the same rule.
 | `XCX`, `XCY`, `XCZ` | X-controlled gates |
 | `YCX`, `YCY`, `YCZ` | Y-controlled gates |
 
-Two-qubit Cliffords are also absorbed at compile time.
+Clifft also absorbs unconditional two-qubit Cliffords at compile time.
 
 ## Conditioned Gates
 
@@ -221,10 +221,9 @@ Target and control rules:
   (contributing only an unobservable global phase on that classical branch).
 
 Conditioned Pauli gates (`CX`, `CY`, `CZ` with a record control) compile as
-symbolic Pauli feedback without extra runtime structures. All other conditioned
-gates require a
-[runtime Clifford frame](../guide/compilation.md#conditioned-gates); compile
-such circuits with `runtime_frame=True` or `runtime_frame="auto"`.
+symbolic Pauli feedback. For all other conditioned gates, enable
+[runtime Clifford frame planning](../guide/compilation.md#conditioned-gates)
+with `runtime_frame=True` or `runtime_frame="auto"`.
 
 ```
 H 0 1

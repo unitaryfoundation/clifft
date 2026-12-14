@@ -88,17 +88,16 @@ for how continuations are compiled and resumed.
 
 ## Constraints from Measurement and Feedback
 
-`PhasePolynomialPass` and `RotationSimplificationPass` recover fixed-sign
-stabilizer constraints through measurement and feedback, including after earlier
-non-Clifford work. Constraints in `SymbolicStabilizers` must hold for every
-trajectory and the noiseless reference; `PhasePolynomialPass` can additionally
-recover region-entry constraints from postselected single-record detectors
-without readout noise when their measurements commute back to the region entry.
-See [Optimization for Simulation](../theory/stabilizer-optimization.md) for the
-analysis and reduction principles.
+`PhasePolynomialPass` and `RotationSimplificationPass` can recover fixed-sign
+stabilizers through measurement and feedback, even after non-Clifford gates.
+With detector postselection, both passes can use measurement outcomes fixed
+on surviving shots, provided the records have no readout noise.
+`PhasePolynomialPass` can also use a later fixed measurement at the start of
+a region if it commutes back to that point. Instruments clear the known
+stabilizers. See [Optimization for Simulation](../theory/stabilizer-optimization.md#conservative-analysis-and-bounded-search)
+for how Clifft infers these constraints.
 
-These are static rewrites shared by all shots. Unresolved affine signs do not
-produce conditional rewrites or per-history specialization. To disable recovered
+Both passes rewrite the circuit at compile time. To disable recovered
 constraint rewrites on the ordinary plan, omit both passes from a custom
 `HirPassManager` or use `hir_passes=None` to skip all HIR optimization on
 that plan. Equivalent plans preserve output distributions but can change
@@ -128,10 +127,7 @@ circuit. Pauli measurements, expectation-value probes, and classically
 controlled gates can move before a phase prefix only when their conjugated axes
 remain Paulis and all required constraints survive. Pauli noise can cross only
 when its nonzero-probability channels commute with that prefix and preserve
-those constraints. Forward constraints must hold on every trajectory and the
-noiseless reference, while postselected noiseless measurements can supply
-additional constraints on surviving trajectories; instruments clear all
-constraints. See
+those constraints. See
 [Optimization for Simulation](../theory/stabilizer-optimization.md#simplifying-rotations)
 for how phase-polynomial synthesis and wide-region basis selection work.
 
@@ -160,9 +156,9 @@ reset on each run.
 Run this pass on complete circuits before squeezing or scheduling. It skips
 circuits whose noise has already been rescheduled.
 
-Stabilizer constraints must hold for every measurement outcome and noise
-trajectory, including the noiseless reference. Every nonrotation operation ends
-a region; instruments discard the known stabilizers and postselection adds none.
+Each nonrotation operation ends the current region. The pass uses
+[constraints from measurement and feedback](#constraints-from-measurement-and-feedback)
+known at the start of the next region.
 
 | Option | Default | Meaning |
 |---|---|---|
