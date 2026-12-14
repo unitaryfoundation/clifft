@@ -41,6 +41,8 @@ struct OrdinaryTuningPlan {
                                                           const PreparedBatchNoise* noise);
 
 // Calibration bounds row allocations independently of worker storage budgets.
+[[nodiscard]] uint64_t output_row_bytes(const ExecutablePlan& plan, SamplingOutputs outputs);
+
 [[nodiscard]] inline uint32_t max_batch_probe_shots(uint32_t shots, uint64_t row_bytes) noexcept {
     constexpr uint64_t kProbeOutputBudget = 8 * 1024 * 1024;
     return static_cast<uint32_t>(
@@ -56,7 +58,7 @@ void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
 
 [[nodiscard]] std::vector<BatchTuningCandidate> batch_tuning_candidates(
     const ExecutablePlan& plan, uint32_t shots, uint32_t shot_workers, uint32_t intra_shot_workers,
-    BatchOutputMode output_mode, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
+    SamplingOutputs outputs, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
     BatchExecutionPolicy baseline, uint64_t additional_worker_bit_columns = 0,
     uint64_t additional_output_row_bytes = 0, const PreparedBatchNoise* noise = nullptr);
 
@@ -143,7 +145,10 @@ class BatchTuningSweep {
     // Whether the budget still has time for another candidate.
     [[nodiscard]] bool has_time() { return !exhausted_ && now_() - start_ < budget_seconds_; }
 
-    [[nodiscard]] BatchTuningReport finish() {
+    // The automatic policy can differ from the first candidate when its
+    // probe would exceed the output budget.
+    [[nodiscard]] BatchTuningReport finish(
+        std::optional<BatchExecutionPolicy> fallback = std::nullopt) {
         report_.elapsed_seconds = now_() - start_;
         // Completing a candidate's repetitions is normal. The budget only leaves
         // the sweep incomplete when it prevents measuring a candidate at all.
@@ -160,7 +165,7 @@ class BatchTuningSweep {
             (baseline_timed_ || std::ranges::none_of(report_.trials, timed));
         report_.sufficient_measurements = measured_ >= 2 && baseline_rated;
         if (!report_.sufficient_measurements) {
-            selection_ = baseline_;
+            selection_ = fallback.value_or(baseline_);
             if (report_.stop_reason != "budget_exhausted") {
                 report_.stop_reason = "insufficient_measurements";
             }

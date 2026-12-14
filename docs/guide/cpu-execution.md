@@ -132,10 +132,11 @@ slow batches can overrun the budget. Keep these points in mind:
   its preparation table would exceed 64 MiB; pass
   `noise_preparation=clifft.NoisePreparation.SITE_ROWS` explicitly to use a
   larger table.
-- Shared calibration limits each probe's output size to 8 MiB. If a full batch
-  per worker exceeds that limit at the automatic capacity, Clifft keeps `"auto"`
-  and warns that calibration could not fit. Fewer workers or fewer retained
-  record types can make calibration fit; a longer time budget does not help.
+- Calibration limits each probe's output to 8 MiB, accounting for the requested
+  records and bit packing. If a full batch per worker exceeds the limit for one
+  executor, Clifft can still tune the other when both are allowed. If neither
+  fits, Clifft keeps `"auto"` and warns. Fewer workers or fewer retained record
+  types can make calibration fit.
 - If timing data cannot support a useful comparison, Clifft keeps `"auto"` and
   returns the samples with a `RuntimeWarning` suggesting a larger time budget.
   A budget overrun alone does not cause a warning.
@@ -151,7 +152,7 @@ and the resolved settings appear on `result.execution`.
     | Field | Meaning |
     |---|---|
     | `sharing` | Whether the winning configuration uses shared execution. |
-    | `batch_size`, `baseline_batch_size` | Selected and automatic batch sizes; `1` means scalar. |
+    | `batch_size`, `baseline_batch_size` | Selected batch size and the starting size for calibration. The latter is the automatic size unless its probe exceeds the output limit. `1` means scalar. |
     | `shot_workers`, `intra_shot_workers` | Resolved worker layout. |
     | `noise_preparation`, `group_by_noise` | Selected noise preparation (`None` for scalar execution) and grouping. |
     | `elapsed_seconds` | Total calibration time, including setup and cleanup. |
@@ -167,7 +168,7 @@ and the resolved settings appear on `result.execution`.
     means usable timing data was missing without a candidate being excluded
     for lack of time.
 
-    `output_budget` means a shared baseline probe exceeded the output-size
+    `output_budget` means no eligible executor's baseline probe fit the output
     limit. No trials ran, and a `RuntimeWarning` explains the fallback.
 
     `zero_shots`, `zero_budget`, and `single_candidate` indicate that no

@@ -29,22 +29,29 @@ void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
     validate_tuning_budget(tuning_budget_seconds);
 }
 
+uint64_t output_row_bytes(const ExecutablePlan& plan, SamplingOutputs outputs) {
+    uint64_t bytes = outputs.measurements() ? outputs.stride(plan.num_visible_records()) : 0;
+    if (outputs.syndromes()) {
+        bytes += outputs.stride(plan.num_detectors());
+        bytes += outputs.stride(plan.num_observables());
+    }
+    if (outputs.expectations()) {
+        bytes += uint64_t{plan.num_exp_vals()} * sizeof(double);
+    }
+    return bytes;
+}
+
 std::vector<BatchTuningCandidate> batch_tuning_candidates(
     const ExecutablePlan& plan, uint32_t shots, uint32_t shot_workers, uint32_t intra_shot_workers,
-    BatchOutputMode output_mode, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
+    SamplingOutputs outputs, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
     BatchExecutionPolicy baseline, uint64_t additional_worker_bit_columns,
     uint64_t additional_output_row_bytes, const PreparedBatchNoise* noise) {
     std::vector<BatchTuningCandidate> candidates;
     if (shots == 0) {
         return candidates;
     }
-    const uint64_t ordinary_row_bytes =
-        output_mode == BatchOutputMode::Rows
-            ? static_cast<uint64_t>(plan.num_visible_records()) + plan.num_detectors() +
-                  plan.num_observables() +
-                  static_cast<uint64_t>(plan.num_exp_vals()) * sizeof(double) + 1
-            : 0;
-    const uint64_t row_bytes = saturating_add_u64(ordinary_row_bytes, additional_output_row_bytes);
+    const uint64_t row_bytes =
+        saturating_add_u64(output_row_bytes(plan, outputs), additional_output_row_bytes);
     const uint32_t max_probe_shots = max_batch_probe_shots(shots, row_bytes);
     const auto append = [&](BatchExecutionPolicy policy) {
         const uint64_t minimum = std::min<uint64_t>(
@@ -71,6 +78,8 @@ std::vector<BatchTuningCandidate> batch_tuning_candidates(
     if (candidates.empty() || intra_shot_workers > 1 || plan.uses_runtime_frame()) {
         return candidates;
     }
+    const auto output_mode =
+        outputs.rows() ? BatchOutputMode::Rows : BatchOutputMode::AggregateSurvivors;
     for (const uint32_t size : std::array<uint32_t, 7>{1, 64, 128, 256, 512, 1024, 2048}) {
         const uint32_t capacity = std::min(size, shots);
         const uint32_t workers = static_cast<uint32_t>(std::min<uint64_t>(

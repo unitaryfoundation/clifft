@@ -447,6 +447,18 @@ def test_shared_row_tuning_reports_when_the_baseline_exceeds_the_output_budget()
     assert result.measurements.shape == (65536, 8)
     assert result.observables.shape == (65536, 128)
 
+    # Automatic sharing can still try the smaller ordinary batches. Exhaust
+    # the time budget before timing them to check the automatic fallback.
+    with pytest.warns(RuntimeWarning):
+        automatic = clifft.sample(
+            program, 65536, seed=42, threads=8, execution="tune", tuning_budget_seconds=1e-12
+        )
+    report = automatic.batch_tuning
+    assert report is not None
+    assert report.stop_reason == "budget_exhausted"
+    assert report.baseline_batch_size < result.batch_tuning.batch_size
+    assert automatic.execution == result.execution
+
 
 def test_auto_sharing_tuning_compares_ordinary_and_shared_candidates() -> None:
     source = (Path(__file__).parents[1] / "fixtures" / "msc_d3.stim").read_text()

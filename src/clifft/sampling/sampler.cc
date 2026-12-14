@@ -508,7 +508,7 @@ Result sample_configured(const ExecutablePlan& plan, uint32_t shots, std::option
                 batch_size
                     ? std::vector<batch_detail::BatchTuningCandidate>{}
                     : batch_detail::batch_tuning_candidates(
-                          plan, shots, layout.shot_workers, layout.intra_shot_workers, output_mode,
+                          plan, shots, layout.shot_workers, layout.intra_shot_workers, outputs,
                           sampling_mode, additional_worker_bytes, policy, 0, 0, noise);
             if (candidates.size() < 2) {
                 tuning->stop_reason = "single_candidate";
@@ -559,9 +559,9 @@ batch_detail::OrdinaryTuningPlan batch_detail::ordinary_tuning_plan(
         baseline.worker_count = shot_workers;
     }
     // The baseline comes first, followed by the capacity ladder.
-    auto candidates = batch_tuning_candidates(plan, shots, shot_workers, 1, output_mode,
-                                              BatchSamplingMode::Ordinary, additional_worker_bytes,
-                                              baseline, 0, 0, noise);
+    auto candidates =
+        batch_tuning_candidates(plan, shots, shot_workers, 1, outputs, BatchSamplingMode::Ordinary,
+                                additional_worker_bytes, baseline, 0, 0, noise);
     if (batch_size && !candidates.empty()) {
         candidates.resize(1);
     }

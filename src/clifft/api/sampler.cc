@@ -358,12 +358,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             std::vector<batch_detail::BatchTuningCandidate> candidates;
             if (safe >= 2) {
                 const auto& plan = shared_preparation->plan();
-                const uint64_t row_bytes =
-                    (outputs.measurements() ? outputs.stride(plan.num_visible_records()) : 0) +
-                    (outputs.syndromes() ? uint64_t{outputs.stride(plan.num_detectors())} +
-                                               outputs.stride(plan.num_observables())
-                                         : 0) +
-                    (outputs.expectations() ? uint64_t{plan.num_exp_vals()} * sizeof(double) : 0);
+                const uint64_t row_bytes = batch_detail::output_row_bytes(plan, outputs);
                 // A requested capacity is the only shared candidate. Without
                 // sharing=True, calibration offers it only where every lane
                 // can hold its own state.
@@ -399,7 +394,11 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     candidates.swap(alternates.candidates);
                     policy = alternates.baseline;
                 }
-                if (!candidates.empty() && !alternates.candidates.empty()) {
+                // If only one executor fits the probe output budget, tune its
+                // settings and keep the automatic policy as the fallback.
+                if (candidates.empty()) {
+                    candidates = std::move(alternates.candidates);
+                } else if (!alternates.candidates.empty()) {
                     candidates.insert(candidates.begin() + 1, alternates.candidates.front());
                     candidates.insert(candidates.end(), alternates.candidates.begin() + 1,
                                       alternates.candidates.end());
@@ -543,7 +542,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                     }
                 }
                 lead(candidates.front(), sweep.confirm_baseline(candidates.front(), make_probe));
-                tuning = sweep.finish();
+                tuning = sweep.finish(policy);
                 // No other setting of the one capacity fit its limits.
                 if (candidates.size() == 1 && tuning->trials.size() == 1 &&
                     tuning->stop_reason == "insufficient_measurements") {
@@ -554,8 +553,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                                               .sharing = tuning->sharing,
                                               .noise_mode = tuning->noise_preparation,
                                               .group_by_noise = tuning->group_by_noise};
-                // The sweep keeps the baseline when its timings fall short,
-                // whichever trial led.
+                // Only reuse workers when their trial won the sweep.
                 if (leader_workers && leader.policy == policy) {
                     tuned_workers = std::move(*leader_workers);
                 }
