@@ -41,6 +41,8 @@ struct OrdinaryTuningPlan {
                                                           const PreparedBatchNoise* noise);
 
 // Calibration bounds row allocations independently of worker storage budgets.
+[[nodiscard]] uint64_t output_row_bytes(const ExecutablePlan& plan, SamplingOutputs outputs);
+
 [[nodiscard]] inline uint32_t max_batch_probe_shots(uint32_t shots, uint64_t row_bytes) noexcept {
     constexpr uint64_t kProbeOutputBudget = 8 * 1024 * 1024;
     return static_cast<uint32_t>(
@@ -56,7 +58,7 @@ void validate_batch_tuning_options(std::optional<uint32_t> batch_size,
 
 [[nodiscard]] std::vector<BatchTuningCandidate> batch_tuning_candidates(
     const ExecutablePlan& plan, uint32_t shots, uint32_t shot_workers, uint32_t intra_shot_workers,
-    BatchOutputMode output_mode, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
+    SamplingOutputs outputs, BatchSamplingMode sampling_mode, uint64_t additional_worker_bytes,
     BatchExecutionPolicy baseline, uint64_t additional_worker_bit_columns = 0,
     uint64_t additional_output_row_bytes = 0, const PreparedBatchNoise* noise = nullptr);
 

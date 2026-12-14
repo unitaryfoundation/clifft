@@ -965,7 +965,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 entries.reserve(node.args.size());
                 uint32_t max_entry = 0;
                 for (const double raw_entry : node.args) {
-                    if (!std::isfinite(raw_entry) || raw_entry < 0.0 ||
+                    if (!is_finite_robust(raw_entry) || raw_entry < 0.0 ||
                         raw_entry > static_cast<double>(std::numeric_limits<uint32_t>::max()) ||
                         std::trunc(raw_entry) != raw_entry) {
                         throw std::invalid_argument(
@@ -998,7 +998,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                 uint32_t num_outputs = 1;
                 if (!node.args.empty()) {
                     const double raw_outputs = node.args[0];
-                    if (!std::isfinite(raw_outputs) || raw_outputs < 1.0 ||
+                    if (!is_finite_robust(raw_outputs) || raw_outputs < 1.0 ||
                         raw_outputs > kMaxControlTableOutputs ||
                         std::trunc(raw_outputs) != raw_outputs) {
                         throw std::invalid_argument(

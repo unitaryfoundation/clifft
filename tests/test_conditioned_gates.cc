@@ -30,6 +30,7 @@
 #include "clifft/util/xoshiro.h"
 
 #include "dense_circuit_oracle.h"
+#include "test_helpers.h"
 
 #include <algorithm>
 #include <array>
@@ -384,6 +385,14 @@ TEST_CASE("Frontend resolves control tables and validates call widths", "[condit
             "cannot represent table entry 4");
     rejects("CONTROL_TABLE[flag](0, 2)\nM 0\nMCONTROL[flag] rec[-1]",
             "cannot represent table entry 2");
+
+    // A caller can construct a circuit without going through the integer parser.
+    auto circuit = clifft::parse("CONTROL_TABLE[t](0, 1)\nM 0\nMCONTROL[t](1) rec[-1]");
+    circuit.nodes.front().args[0] = opaque_nan();
+    REQUIRE_THROWS_AS(clifft::trace(circuit), std::invalid_argument);
+    circuit.nodes.front().args[0] = 0;
+    circuit.nodes.back().args[0] = opaque_nan();
+    REQUIRE_THROWS_AS(clifft::trace(circuit), std::invalid_argument);
 }
 
 TEST_CASE("Frontend emits a conditional quarter turn about the rewound Pauli",

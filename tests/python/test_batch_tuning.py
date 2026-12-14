@@ -422,7 +422,10 @@ def test_tuned_noise_matches_stim_joint_distribution() -> None:
     assert_joint_distribution(result.measurements, expected)
 
 
-def test_shared_row_tuning_reports_when_the_baseline_exceeds_the_output_budget():
+@pytest.mark.parametrize("sharing", ["auto", True])
+def test_shared_row_tuning_reports_when_the_baseline_exceeds_the_output_budget(
+    sharing: Any,
+) -> None:
     program = clifft.compile(
         "H 0 1 2 3 4 5 6 7\nT 0 1 2 3 4 5 6 7\nM 0 1 2 3 4 5 6 7\n"
         "OBSERVABLE_INCLUDE(127) rec[-1]",
@@ -438,12 +441,16 @@ def test_shared_row_tuning_reports_when_the_baseline_exceeds_the_output_budget()
             threads=8,
             execution="tune",
             tuning_budget_seconds=0.1,
-            sharing=True,
+            sharing=sharing,
         )
-    assert result.batch_tuning.stop_reason == "output_budget"
-    assert result.batch_tuning.trial_shots == 0
-    assert result.batch_tuning.batch_size == 8192
-    assert result.batch_tuning.shot_workers == 8
+    report = result.batch_tuning
+    assert report is not None
+    assert report.stop_reason == "output_budget"
+    assert not report.sufficient_measurements
+    assert report.trial_shots == 0
+    assert report.sharing and result.execution.sharing
+    assert report.baseline_batch_size == report.batch_size == result.execution.batch_size == 8192
+    assert report.shot_workers == 8
     assert result.measurements.shape == (65536, 8)
     assert result.observables.shape == (65536, 128)
 

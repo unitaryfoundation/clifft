@@ -856,7 +856,7 @@ FixedNonComputationalResult FixedNonComputationalProgram::sample(
                 (data.final_status ? uint64_t{data.dimensions.num_qubits} * sizeof(QubitStatus)
                                    : 0);
             const auto candidates = sampling::batch_detail::batch_tuning_candidates(
-                *data.plan, shots, shot_workers, 1, sampling::BatchOutputMode::Rows,
+                *data.plan, shots, shot_workers, 1, sampling::RecordOutputs::All,
                 sampling_mode(data), 0, policy, classical_bit_columns(data), sidecar_row_bytes);
             if (candidates.size() < 2) {
                 tuning->stop_reason = "single_candidate";

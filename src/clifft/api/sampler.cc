@@ -358,12 +358,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             std::vector<batch_detail::BatchTuningCandidate> candidates;
             if (safe >= 2) {
                 const auto& plan = shared_preparation->plan();
-                const uint64_t row_bytes =
-                    (outputs.measurements() ? outputs.stride(plan.num_visible_records()) : 0) +
-                    (outputs.syndromes() ? uint64_t{outputs.stride(plan.num_detectors())} +
-                                               outputs.stride(plan.num_observables())
-                                         : 0) +
-                    (outputs.expectations() ? uint64_t{plan.num_exp_vals()} * sizeof(double) : 0);
+                const uint64_t row_bytes = batch_detail::output_row_bytes(plan, outputs);
                 // A requested capacity is the only shared candidate. Without
                 // sharing=True, calibration offers it only where every lane
                 // can hold its own state.

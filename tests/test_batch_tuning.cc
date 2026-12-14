@@ -516,7 +516,7 @@ TEST_CASE("Batch tuning sweep reports each new selection and its noise settings"
 
 TEST_CASE("Batch tuning packed capacities leave no gap wider than a factor of two") {
     const auto plan = compile_tuning_plan("H 0\nT 0\nM 0");
-    const auto candidates = batch_tuning_candidates(plan, 1 << 20, 1, 1, BatchOutputMode::Rows,
+    const auto candidates = batch_tuning_candidates(plan, 1 << 20, 1, 1, RecordOutputs::All,
                                                     BatchSamplingMode::Ordinary, 0, {1, 1});
     std::vector<uint32_t> capacities;
     for (const auto& candidate : candidates) {
@@ -642,7 +642,7 @@ TEST_CASE("Batch tuning explores above the automatic width cutoff with bounded s
         resolve_batch_execution_policy(plan, 8193, 2, 1, BatchOutputMode::Rows, std::nullopt);
     REQUIRE(baseline.lane_capacity == 1);
     baseline.worker_count = 2;
-    const auto candidates = batch_tuning_candidates(plan, 8193, 2, 1, BatchOutputMode::Rows,
+    const auto candidates = batch_tuning_candidates(plan, 8193, 2, 1, RecordOutputs::All,
                                                     BatchSamplingMode::Ordinary, 0, baseline);
     REQUIRE(candidates.size() >= 3);
     for (const auto& candidate : candidates) {
@@ -656,25 +656,25 @@ TEST_CASE("Batch tuning explores above the automatic width cutoff with bounded s
             REQUIRE(bytes * candidate.policy.worker_count <= kDefaultBatchTotalWorkerBudget);
         }
     }
-    const auto constrained = batch_tuning_candidates(plan, 8193, 2, 1, BatchOutputMode::Rows,
+    const auto constrained = batch_tuning_candidates(plan, 8193, 2, 1, RecordOutputs::All,
                                                      BatchSamplingMode::FixedFaults,
                                                      kDefaultBatchWorkerBudget, baseline);
     REQUIRE(constrained.size() == 1);
     REQUIRE(constrained.front().policy.lane_capacity == 1);
-    REQUIRE(batch_tuning_candidates(plan, 8193, 2, 2, BatchOutputMode::Rows,
+    REQUIRE(batch_tuning_candidates(plan, 8193, 2, 2, RecordOutputs::All,
                                     BatchSamplingMode::Ordinary, 0, baseline)
                 .size() == 1);
 }
 
 TEST_CASE("Batch tuning deduplicates clipped capacities and respects total worker memory") {
     const auto plan = compile_tuning_plan("H 0\nT 0\nM 0");
-    const auto small = batch_tuning_candidates(plan, 7, 2, 1, BatchOutputMode::Rows,
+    const auto small = batch_tuning_candidates(plan, 7, 2, 1, RecordOutputs::All,
                                                BatchSamplingMode::Ordinary, 0, {1, 2});
     REQUIRE(small.size() == 2);
     REQUIRE(small.back().policy.lane_capacity == 7);
     REQUIRE(small.back().policy.worker_count == 1);
     REQUIRE(small.back().min_probe_shots == 7);
-    const auto constrained = batch_tuning_candidates(plan, 100000, 16, 1, BatchOutputMode::Rows,
+    const auto constrained = batch_tuning_candidates(plan, 100000, 16, 1, RecordOutputs::All,
                                                      BatchSamplingMode::Ordinary,
                                                      kDefaultBatchWorkerBudget / 2, {1, 16});
     REQUIRE(constrained.size() == 1);
@@ -690,7 +690,7 @@ TEST_CASE("Batch tuning charges page rounded classical workspace at each capacit
     REQUIRE(column_bytes > columns * sizeof(uint64_t));
     const auto extra = kDefaultBatchWorkerBudget - executor_bytes - column_bytes + 1;
     const auto candidates =
-        batch_tuning_candidates(plan, 10000, 1, 1, BatchOutputMode::Rows,
+        batch_tuning_candidates(plan, 10000, 1, 1, RecordOutputs::All,
                                 BatchSamplingMode::ExternalInputs, extra, {1, 1}, columns);
     REQUIRE(candidates.size() == 1);
     CHECK(candidates.front().policy.lane_capacity == 1);
@@ -698,21 +698,41 @@ TEST_CASE("Batch tuning charges page rounded classical workspace at each capacit
     constexpr uint32_t workers = 9;
     const auto total_extra =
         kDefaultBatchTotalWorkerBudget / workers - executor_bytes - columns * sizeof(uint64_t);
-    const auto total_limited = batch_tuning_candidates(
-        plan, 100000, workers, 1, BatchOutputMode::Rows, BatchSamplingMode::ExternalInputs,
-        total_extra, {1, workers}, columns);
+    const auto total_limited = batch_tuning_candidates(plan, 100000, workers, 1, RecordOutputs::All,
+                                                       BatchSamplingMode::ExternalInputs,
+                                                       total_extra, {1, workers}, columns);
     REQUIRE(total_limited.size() == 1);
+}
+
+TEST_CASE("Batch tuning budgets only the requested output columns") {
+    const auto plan = compile_tuning_plan(
+        "EXP_VAL Z0\nM 0\nMPAD 0 0 0 0 0 0 0 0\n"
+        "DETECTOR rec[-9]\nOBSERVABLE_INCLUDE(8) rec[-9]");
+    constexpr uint32_t shots = 1 << 23;
+    const auto check = [&](SamplingOutputs outputs, uint64_t bytes) {
+        const auto tuning =
+            batch_detail::ordinary_tuning_plan(plan, shots, 1, outputs, true, nullptr);
+        REQUIRE_FALSE(tuning.candidates.empty());
+        CHECK(tuning.candidates.front().max_probe_shots ==
+              batch_detail::max_batch_probe_shots(shots, bytes));
+    };
+    // Each bit array starts on a new byte. Expectation values stay doubles.
+    check(RecordOutputs::All, 9 + 1 + 9 + sizeof(double));
+    check({RecordOutputs::All, true}, 2 + 1 + 2 + sizeof(double));
+    check({RecordOutputs::Measurements, true}, 2);
+    check({RecordOutputs::Syndromes, true}, 1 + 2);
+    check(RecordOutputs::None, 0);
 }
 
 TEST_CASE("Batch tuning bounds herald and final status probe outputs") {
     const auto plan = compile_tuning_plan("M 0");
     constexpr uint64_t sidecar_bytes = 1024 * 1024;
     const auto candidates =
-        batch_tuning_candidates(plan, 10000, 1, 1, BatchOutputMode::Rows,
-                                BatchSamplingMode::Ordinary, 0, {1, 1}, 0, sidecar_bytes);
+        batch_tuning_candidates(plan, 10000, 1, 1, RecordOutputs::All, BatchSamplingMode::Ordinary,
+                                0, {1, 1}, 0, sidecar_bytes);
     REQUIRE(candidates.size() == 1);
     CHECK(candidates.front().max_probe_shots == 7);
-    CHECK(batch_tuning_candidates(plan, 10000, 1, 1, BatchOutputMode::Rows,
+    CHECK(batch_tuning_candidates(plan, 10000, 1, 1, RecordOutputs::All,
                                   BatchSamplingMode::Ordinary, 0, {1, 1}, 0, 8 * sidecar_bytes)
               .empty());
 }

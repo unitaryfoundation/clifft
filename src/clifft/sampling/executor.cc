@@ -56,7 +56,6 @@ Executor::Executor(const ExecutablePlan& plan, uint64_t seed, uint32_t intra_sho
       intra_shot_workers_(
           resolve_intra_shot_workers(plan, intra_shot_workers, intra_shot_min_active_width)),
       intra_shot_min_active_width_(intra_shot_min_active_width) {
-    previous_presampled_ones_.reserve(plan.presampled_symbols_.size());
     if (plan.frame_width_ != 0) {
         frame_.emplace(plan.frame_width_);
     }
@@ -229,7 +228,6 @@ void Executor::resume(const ExecutablePlan& continuation,
     records_.resize(std::max(records_.size(), record_count), 0);
     forced_record_mask_.resize(records_.size(), 0);
     forced_record_values_.resize(records_.size(), 0);
-    previous_presampled_ones_.reserve(continuation.presampled_symbols_.size());
 
     if (forced_trace_out.has_value()) {
         if (forced_trace_out->source > 1 || index(forced_trace_out->record) >= record_count) {
@@ -277,10 +275,8 @@ void Executor::reset_shot() noexcept {
     state_.reset_parallel(intra_shot_workers_, intra_shot_min_active_width_);
     // A continuation assigns symbols under its own numbering, so after a
     // resumed shot a stale true value can sit at an index the root plan never
-    // overwrites before the next resume replays the prefix. Clear every
-    // symbol rather than only the tracked nonfiring noise symbols.
+    // overwrites before the next resume replays the prefix.
     std::ranges::fill(symbols_, uint8_t{0});
-    previous_presampled_ones_.clear();
     next_noise_site_ = kNoNoiseSite;
     next_noise_action_ = std::numeric_limits<uint32_t>::max();
     initialize_expression_registers(*plan_, 0);
@@ -329,11 +325,7 @@ void Executor::assign_presampled_values(std::span<const uint8_t> presampled_valu
            "one value is required for every presampled symbol");
     for (size_t i = 0; i < presampled_values.size(); ++i) {
         assert(presampled_values[i] <= 1 && "presampled symbols must be Boolean");
-        const uint32_t symbol = plan_->presampled_symbols_[i];
-        assign_symbol(symbol, presampled_values[i] != 0);
-        if (presampled_values[i] != 0) {
-            previous_presampled_ones_.push_back(symbol);
-        }
+        assign_symbol(plan_->presampled_symbols_[i], presampled_values[i] != 0);
     }
 }
 
@@ -400,7 +392,6 @@ void Executor::activate_noise_site(uint32_t site_index) noexcept {
     assert(symbol < symbols_.size() && symbols_[symbol] == 0 &&
            "a noise site may define only one fresh symbol per shot");
     assign_symbol(symbol, true);
-    previous_presampled_ones_.push_back(symbol);
 }
 
 void Executor::assign_forced_quantum_faults() noexcept {

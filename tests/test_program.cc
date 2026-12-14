@@ -739,7 +739,7 @@ TEST_CASE("Count only sampling reuses dense noise with bounded packed storage") 
         REQUIRE(resolve_batch_execution_policy(plan, 4096, 1, 1, output, std::nullopt, mode, extra)
                     .lane_capacity < capacity);
         const auto candidates = batch_detail::batch_tuning_candidates(
-            plan, 4096, 1, 1, output, mode, extra, {1, 1}, 0, 0, &dense);
+            plan, 4096, 1, 1, RecordOutputs::None, mode, extra, {1, 1}, 0, 0, &dense);
         REQUIRE(std::ranges::any_of(candidates, [](const auto& candidate) {
             return candidate.policy.lane_capacity == capacity;
         }));
