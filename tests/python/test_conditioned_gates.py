@@ -15,7 +15,9 @@ from typing import Literal
 import numpy as np
 import pytest
 import stim
+from conftest import binomial_tolerance
 from qiskit.circuit.library import UnitaryGate
+from utils_conformance import unpack_bits
 from utils_qiskit import qiskit_statevector, stim_to_qiskit_noiseless
 
 import clifft
@@ -1207,6 +1209,74 @@ def test_star_teleported_small_angle_rotation_supports_sampling_replay_and_sampl
     rec_plan = rec_program.sampling_plan(keep_records="syndromes")
     assert not rec_plan.reconstruction_selected
     assert "conditioned gates" in rec_plan.fallback_reason
+
+
+@pytest.mark.parametrize("k", [None, 0, 1], ids=["shared", "no-fault", "one-fault"])
+@pytest.mark.parametrize("bit_packed", [False, True])
+def test_repeated_lookup_controls_a_postselected_rotation(k: int | None, bit_packed: bool) -> None:
+    # Each lookup emits the input and its complement. Their parity flips
+    # the input, so after 33 rounds the inverted control is the fault bit.
+    text = """
+        CONTROL_TABLE[split](1, 2)
+        X_ERROR(0.25) 0
+        M 0
+        REPEAT 33 {
+            MCONTROL[split](2) rec[-1]
+            MPARITY rec[-3] rec[-2] rec[-1]
+        }
+        CR_X(0.25) !rec[-1] 1
+        EXP_VAL Z1
+        M !1
+        DETECTOR rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-2]
+    """
+    program = clifft.compile(
+        text, runtime_frame="auto", postselection_mask=[1], normalize_syndromes=True
+    )
+    assert program.original_plan.uses_runtime_frame
+    shots = 8193
+    if k is None:
+        result = clifft.sample_survivors(
+            program,
+            shots,
+            seed=123,
+            sharing=True,
+            batch_size=65,
+            keep_records=True,
+            bit_packed=bit_packed,
+        )
+        assert result.execution.executor == "shared"
+    else:
+        result = clifft.sample_k_survivors(
+            program, shots, k, seed=123, keep_records=True, bit_packed=bit_packed
+        )
+
+    rows = (
+        unpack_bits(result.measurements, program.num_measurements)
+        if bit_packed
+        else result.measurements
+    )
+    assert rows.shape == (result.passed_shots, 101)
+    fault = rows[:, 0]
+    inputs = fault[:, None] ^ (np.arange(33, dtype=np.uint8) % 2)
+    rounds = rows[:, 1:-1].reshape(-1, 33, 3)
+    np.testing.assert_array_equal(rounds, np.stack([inputs, 1 - inputs, 1 - inputs], axis=2))
+
+    # Both reference bits are one. Surviving shots retain the raw inverted
+    # measurement, while the normalized observable equals the fault bit.
+    assert rows[:, -1].all()
+    assert not result.detectors.any()
+    np.testing.assert_array_equal(result.observables[:, 0], fault)
+    np.testing.assert_allclose(
+        result.exp_vals[:, 0], np.where(fault, 2**-0.5, 1), atol=1e-12, rtol=0
+    )
+
+    # Clean shots always pass. A fault applies R_X(pi/4) before postselection.
+    fault_rate = 0.25 if k is None else k
+    assert result.logical_errors == fault.sum()
+    for bit, probability in enumerate([1 - fault_rate, fault_rate * np.cos(np.pi / 8) ** 2]):
+        observed = np.count_nonzero(fault == bit) / shots
+        assert abs(observed - probability) < binomial_tolerance(probability, shots)
 
 
 def test_gate_enum_order_syndrome_compaction_and_large_angles() -> None:
