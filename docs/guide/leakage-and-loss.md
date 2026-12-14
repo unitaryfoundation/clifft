@@ -643,6 +643,11 @@ for how continuations compose with Clifft's simulator.
   ancilla gates and single-qubit measurements instead.
 - **`EXP_VAL` is not supported.** Circuits containing `EXP_VAL` are rejected
   before sampling because `clifft.noncomp` does not compute expectation values.
+- **Non-Pauli conditioned gates and computed record bits are not supported.**
+  `clifft.noncomp` supports Pauli feedback (`CX`, `CY`, `CZ` with `rec[-k]`
+  controls) and rejects non-Pauli
+  [conditioned gates](../reference/gates.md#conditioned-gates), `MPARITY`,
+  `CONTROL_TABLE`, and `MCONTROL`.
 - **Physical measurements require a classifier** whenever the model can produce
   leakage or loss, even if the measured qubit itself never leaks or is lost in
   the circuit.

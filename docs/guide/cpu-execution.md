@@ -129,13 +129,13 @@ slow batches can overrun the budget. Keep these points in mind:
   Clifft samples without batching and skips calibration.
 - Shared calibration can temporarily use up to twice the per-call shared state
   memory while comparing candidates. Calibration also skips `SITE_ROWS` when
-  its preparation table would exceed 64 MiB; pass
-  `noise_preparation=clifft.NoisePreparation.SITE_ROWS` explicitly to use a
-  larger table.
-- Calibration limits each probe's output to 8 MiB, accounting for the requested
-  records and bit packing. If a full batch per worker exceeds that limit at the
-  automatic capacity, Clifft keeps `"auto"` and warns. Fewer workers or fewer
-  retained record types can make calibration fit.
+  its preparation table would be large; pass
+  `noise_preparation=clifft.NoisePreparation.SITE_ROWS` explicitly to force it.
+- Calibration caps per-probe output memory, accounting for the requested
+  `keep_records` and `bit_packed` settings. If a single baseline batch per
+  worker exceeds that cap, Clifft keeps `"auto"` and warns
+  (`stop_reason == "output_budget"`); fewer workers, narrower `keep_records`,
+  or `bit_packed=True` can make calibration fit.
 - If timing data cannot support a useful comparison, Clifft keeps `"auto"` and
   returns the samples with a `RuntimeWarning` suggesting a larger time budget.
   A budget overrun alone does not cause a warning.
@@ -189,74 +189,45 @@ postselected shots that fail noise-only entrance checks or completed detector
 checks before later evolution.
 
 `sample()`, `sample_detectors()`, and `sample_survivors()` select shared
-execution automatically when `sharing="auto"` and `batch_size="auto"`
-(independent of thread count). The first three cases apply to nonzero-width
-static plans when the circuit has no `EXP_VAL` instructions or the caller
-omits their outputs. The fourth applies to runtime-frame plans at any width.
+execution automatically when `sharing="auto"` and `batch_size="auto"` (provided
+`max_worker_state_bytes` holds at least two states and intra-shot threading is
+not requested):
 
-- **Postselected plans** with at least 64 requested shots.
-- **Noiseless unitary-prefix plans** of width at least 8 with at least 16
-  requested shots, when measurement branches shrink monotonically after the
-  unitary prefix.
-- **Plans whose shots stay on few trajectories**, of width at least 3 with at
-  least 64 requested shots. Shots leave a common trajectory when a non-Clifford
-  rotation sign differs between them or a measurement of the active state
-  gives them different outcomes. Three limits from the compiled plan bound
-  this:
-    - at most one expected noise fault or readout flip per shot that changes a
-      later rotation sign;
-    - at least 16 requested shots for every combination of random measurement
-      outcomes outside the active state that change such a sign, so 4 of these
-      measurements need 256 shots and 8 need 4096;
-    - at most 12 measurements in total of that kind and of the active state
-      before its last rotation.
+- **Postselected plans**, where early entrance and detector checks prune failed
+  shots before later quantum evolution.
+- **[Runtime Clifford-frame plans](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
+  at any active width, sharing both frame-tableau and active-state updates
+  (including calls that retain `EXP_VAL` outputs when trajectory branching stays
+  bounded).
+- **Wider noiseless unitary-prefix plans** whose active width shrinks as
+  measurements proceed after the unitary prefix.
+- **Noisy static plans with bounded trajectory branching**, where few expected
+  faults or mid-circuit measurements flip later non-Clifford rotation signs.
+  Noise that only flips measurement records does not split quantum trajectories,
+  so circuits with many noise sites can still qualify.
 
-    Noise that only flips measurement records does not count, so a circuit
-    with many noise sites can still qualify. The shot count in the second
-    limit is an estimate for the whole call: it is capped at 8192 and at the
-    number of states `max_worker_state_bytes` holds, and it does not depend on
-    the thread count, although each shot worker runs its own smaller batch.
-
-- **Plans with a [runtime Clifford frame](compilation.md#runtime-clifford-frame-for-noisy-t-regions)**
-  with at least 64 requested shots, at any width and with or without
-  postselection. Shots can share frame updates even when the active width
-  is zero. When the caller requests `EXP_VAL` outputs, Clifft can evaluate
-  each expectation value once per shared state and apply each shot's sign.
-  For these calls, Clifft chooses scalar execution if it expects noise or
-  measurements to split the shots across too many states.
-
-The third case cannot tell whether a measurement of the active state is random.
-Circuits with many of them before the last rotation therefore run ordinary
-execution even when most outcomes are deterministic. A circuit within the limit
-whose outcomes are random can run slower shared, most of all on a short call or
-when the measurements all precede the non-Clifford work.
-
-If many shots need separate states, especially wide ones, try
-`sharing=False`. If you expect many shots to follow the same trajectory,
-try `sharing=True`. [Benchmark both settings](#benchmark-before-overriding)
-with the outputs and shot count you plan to use.
+Static plans do not use shared execution when `EXP_VAL` outputs are retained,
+and static heuristics conservatively treat mid-circuit active measurements as
+branching even when their outcomes are nearly deterministic. Check
+`result.execution.executor` to see which mode ran: use `execution="tune"` or
+`sharing=True` when you expect shots to share trajectories, or `sharing=False`
+when most shots diverge into separate wide states.
+[Benchmark overrides](#benchmark-before-overriding) with your target outputs and
+shot count.
 
 For runtime-frame plans, `peak_active_width` is an upper bound that few shots
-may reach. Shared execution reserves a state of that width for every group, as
-it does for an ordinary plan, so a batch holds as many shots as
-`max_worker_state_bytes` holds such states and cannot outgrow the budget. The
-part of a state that no shot reaches is never touched. A plan with room for
-fewer than two such states falls back to the scalar executor, which grows its
-one state as a shot needs. Packed batch execution cannot run a frame, so a
-numeric `batch_size` without `sharing=True` runs the scalar executor, and
-`noise_preparation` requires `sharing=True`.
+may reach. Shared execution reserves group capacity for that bound within
+`max_worker_state_bytes` (leaving untouched amplitudes uninitialized) and falls
+back to scalar execution if fewer than two states fit, where the single state
+grows only as needed. Because ordinary packed execution cannot run a runtime
+frame, passing a numeric `batch_size` without `sharing=True` runs scalar
+execution on a frame plan, and `noise_preparation` requires `sharing=True`.
 
-All four cases require `max_worker_state_bytes` to hold at least two shared states. On first
-use, `Program` caches the requested output plan, noise metadata, entrance
-checks, and any grouping key. Repeated calls on a `Program` with the same
-execution settings reuse idle shared workers instead of reallocating their
-buffers and state storage. Idle shared workers are capped at 512 MiB total
-across all live `Program` instances: returning workers evicts the least
-recently used idle workers from other programs, switching settings (batch size,
-noise preparation, grouping, or state budget) replaces the program's cached
-workers before allocating replacements, concurrent calls allocate extra workers
-as needed, and dropping a `Program` releases its cached workers immediately.
-Pass keyword overrides when benchmarking or pinning shared settings:
+On first use, `Program` caches output preparation, noise metadata, entrance
+checks, and any grouping key. Repeated calls on a `Program` with matching
+settings also reuse idle shared workers from a bounded process-wide cache,
+releasing a program's cached workers when settings change or the `Program` is
+dropped. Pass keyword overrides when benchmarking or pinning shared settings:
 
 ```python
 import clifft
@@ -299,11 +270,10 @@ classical batches than ordinary packed execution:
   `sharing=True` with a numeric `batch_size` to request an explicit shared
   batch capacity. With `batch_size="auto"`, shared execution chooses a capacity
   up to 8192 for the call, sized so every lane could split into its own quantum
-  state within `max_worker_state_bytes`. Short calls get smaller batches so each
-  requested worker receives one, down to 1024 lanes per worker; below that,
-  fewer workers run fuller batches. `execution="tune"` measures candidate
-  capacities up to that safe limit for the call. An explicit shared capacity can
-  exceed the safe limit when you know trajectories share states.
+  state within `max_worker_state_bytes` and balanced across requested workers.
+  `execution="tune"` measures candidate capacities up to that safe limit for
+  the call. An explicit shared capacity can exceed the safe limit when you know
+  trajectories share states.
 - **`max_worker_state_bytes`** (default `64 MiB`): Memory limit per worker for
   quantum coefficient storage and measurement-collapse scratch, counting each
   state at page granularity (classical buffers, output rows, and compiled plans
@@ -311,8 +281,7 @@ classical batches than ordinary packed execution:
   memory can be lower than the limit). The limit applies per worker rather than
   across all threads, so active state storage can reach
   `max_worker_state_bytes * shot_workers` when every lane diverges; states grow
-  at explicit suspension boundaries as trajectories split (and idle workers
-  follow the 512 MiB process-wide retention limit described above). With
+  at explicit suspension boundaries as trajectories split. With
   `sharing=True` on nonzero-width plans, the budget must hold at least two
   states. Automatic and tuned capacities fit one state per lane within this
   budget. With a larger explicit capacity, Clifft checks a conservative bound
@@ -385,36 +354,18 @@ active.
 
 ### Packed batch sampling
 
-When shared execution is not selected, `batch_size="auto"` considers packed execution only when:
+When shared execution is not selected, `batch_size="auto"` uses SIMD-packed
+batches (up to 2048 lanes) on narrow static plans within worker memory
+budgets—through peak active width 8 without early postselection, or width 4
+when postselected detectors can reject shots before later quantum work—and uses
+scalar execution on wider plans. Width refers to the selected executable plan
+(`program.sampling_plan(keep_records=...)`). When early detectors reject most
+shots, ordinary packed execution carries rejected lanes until batch compaction
+and can be slower than shared or scalar execution.
 
-- at least 64 shots were requested;
-- peak active width and post-selection satisfy the policy below; and
-- estimated packed work and memory stay within automatic budgets.
-
-| Program | Automatic packed capacity limit |
-| --- | --- |
-| Width 0, or no postselection at width 1-4 | 2048 lanes |
-| Postselected (with `sharing=False` or fixed faults), width 1-4 | 256 lanes |
-| No early postselection, width 5-8 | Up to 1024, 512, 256, or 128 lanes respectively within the state and worker memory budgets |
-| Early postselection at width 5 or above (with `sharing=False`), or width above 8 | Scalar |
-
-An early postselection check can reject a shot before further coefficient work.
-Checks after the last quantum action, including reconstructed detector checks,
-do not impose that restriction. Width refers to the selected executable
-plan; use `program.sampling_plan(keep_records=...)` to inspect its width.
-Postselected plans of width 1-4 keep the 256-lane cap under ordinary packed
-execution so rejected lanes carry less work. Width-zero plans have no
-coefficient work and keep the 2048-lane cap; fixed-fault sampling keeps the
-256-lane cap there.
-
-For widths 6-8, capacities are also bounded by attempted shots per worker
-when each requested worker has at least 64 shots. Shorter requests retain their
-packed capacity and use fewer workers. Memory budgets can further reduce capacity
-and concurrency. When early detectors reject most shots, ordinary packed
-execution can be slower than shared or scalar execution.
-
-Set `batch_size=1` to require scalar execution. A positive integer requests a
-capacity of up to 2048 lanes, bounded by the shot count and safety limits:
+Set `batch_size=1` to require scalar execution. With `sharing="auto"` or
+`False`, a positive integer requests an ordinary packed capacity of up to 2048
+lanes, bounded by the shot count and the 64 MiB packed-state limit:
 
 ```python
 import clifft
@@ -424,11 +375,9 @@ scalar = clifft.sample(program, 100_000, seed=42, batch_size=1)
 packed = clifft.sample(program, 100_000, seed=42, batch_size=1024)
 ```
 
-An explicit capacity can help survivor sampling but should be measured against
-scalar execution. Use an explicit cross-shot layout such as
-`thread_layout=(4, 1)` when both worker count and packed capacity must be fixed.
-Packed execution is unavailable for transition instruments, traps,
-continuations, and WebAssembly.
+Use an explicit cross-shot layout such as `thread_layout=(4, 1)` when both
+worker count and packed capacity must be fixed. Packed execution is unavailable
+for runtime-frame plans, transition instruments, and WebAssembly.
 
 #### Automatic noise preparation
 
@@ -511,15 +460,10 @@ with a small set of representative alternatives such as `batch_size=1`, `256`,
 and `1024`, using your target thread count and output options.
 
 Use `program.peak_active_width` as a first-order cost indicator for full-output
-sampling. For survivor counts, use
-`program.sampling_plan(keep_records=False).peak_active_width`; for fixed-fault
-sampling, use `program.original_plan.peak_active_width`. See
-[Inspect sampling cost](compilation.md#inspect-sampling-cost) for examples.
-Peak width alone does not determine the best layout.
-
-## Compile-time scheduling
-
-The default compilation pipeline includes a bounded active-width scheduler to
-reduce active state width. See
-[Active-width scheduling](compilation.md#active-width-scheduling) for overrides,
-playground controls, and disabling scheduling on short runs.
+sampling (`program.sampling_plan(keep_records=False).peak_active_width` for
+survivor counts, or `program.original_plan.peak_active_width` for fixed-fault
+sampling). See [Inspect sampling cost](compilation.md#inspect-sampling-cost) to
+compare plans and
+[Choosing width-reduction options](compilation.md#choosing-width-reduction-options)
+to reduce active width at compile time. Peak width alone does not determine the
+fastest CPU layout.

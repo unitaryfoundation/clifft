@@ -73,10 +73,8 @@ when it resumes a trapped transition. Moving another measurement across that
 collapse can change quantum correlations.
 
 The noncomputational trajectory driver uses only passes that are enabled by
-default and preserve both measurement-record order and instrument prefixes.
-Its HIR pipeline uses `PeepholeFusionPass` but omits
-`PhasePolynomialPass`, `RotationSimplificationPass`, `StatevectorSqueezePass`
-and `ActiveWidthSchedulePass`.
+default and preserve both measurement-record order and instrument prefixes (see
+the per-pass tables below).
 
 Record-order preservation is necessary but does not by itself make a
 continuation compatible with an already-running executor. Trajectory passes
@@ -124,59 +122,38 @@ samples for a fixed seed.
 {{ p['detail'] }}
 
 {% if p['name'] == 'PhasePolynomialPass' %}
-Pauli measurements, expectation-value probes, and classically controlled gates
-can move before a phase prefix only when their conjugated axes remain
-Paulis and all required constraints survive. Pauli noise can cross only when
-its nonzero-probability channels commute with that prefix and preserve those
-constraints. Forward constraints must hold on every trajectory and the noiseless
-reference, so even probability-one noise discards affected constraints;
-postselected noiseless measurements additionally supply forward and commuting
-lookahead constraints on surviving trajectories (stopping before probes affected
-by the prefix). Instruments clear all constraints. Use this pass only on
-complete circuits with an all-zero input; prior scheduling across noise causes
-it to skip the circuit.
+Run this pass on complete circuits initialized in $|0\rangle^{\otimes n}$ before
+squeezing or scheduling; prior scheduling across noise causes it to skip the
+circuit. Pauli measurements, expectation-value probes, and classically
+controlled gates can move before a phase prefix only when their conjugated axes
+remain Paulis and all required constraints survive. Pauli noise can cross only
+when its nonzero-probability channels commute with that prefix and preserve
+those constraints. Forward constraints must hold on every trajectory and the
+noiseless reference, while postselected noiseless measurements can supply
+additional constraints on surviving trajectories; instruments clear all
+constraints. See
+[Optimization for Simulation](../theory/stabilizer-optimization.md#simplifying-rotations)
+for how phase-polynomial synthesis and wide-region basis selection work.
 
-`max_variables` is a hard ceiling on independent phase variables analyzed
-together (default `128`, range `0` to `128`; zero disables the pass). Circuits
-can have more physical qubits than this limit. Regions of up to 64 variables
-use one machine word. Larger regions can use two words when wide search is
-enabled. If expansion fails, the pass can still rewrite a prefix of up to
-32 variables.
+| Option | Default | Meaning |
+|---|---|---|
+| `max_variables` | `128` | Maximum independent phase variables analyzed together (range `0` to `128`; `0` disables the pass). Circuits can have more physical qubits than this limit. |
+| `max_wide_work` | `50000000` | Deterministic work-unit budget shared across wide (>64-variable) region attempts in one pass (`0` or `max_variables <= 64` disables wide search). |
+| `max_wide_terms` | `200000` | Maximum distinct XOR parities in a wide phase table (`0` disables wide search). |
 
-Both widths keep each XOR parity as one term. A linear phase directly gives
-the replacement rotations. For a nonlinear phase, TOHPE searches up to 128
-odd parity columns. Larger tables, and wide searches that cannot afford
-TOHPE, retain their projected columns. The wide search tries the collected
-basis first. If its T count exceeds the core rank, a basis derived from the
-final Clifford tableau can improve it. It considers the first wide boundary,
-linear prefixes at intervening observers, and the complete region.
-When a reduced region reaches the final observer, the pass can omit the
-rotations left after that observer.
+When a region reaches a variable, parity, or work-unit cap, the pass finishes or
+retains its best completed prefix rewrite and falls back to smaller regions if
+needed. Larger regions can uncover cancellations across complete phase blocks at
+extra compilation cost. The pass rejects rewrites that increase $T$ count or
+estimated peak active width (or estimated sampling work at unchanged width).
+Equivalent rewrites preserve sampling distributions while potentially changing
+individual rows for a fixed seed.
 
-`max_wide_work` (default `50000000`) bounds deterministic work units shared by
-all wide attempts and both basis candidates in one pass. The units include
-polynomial updates, charged row operations, and an allowance for synthesis.
-Work units are not a wall-clock limit; their cost depends on the polynomial.
-`max_wide_terms` (default `200000`) bounds the number of distinct parities in
-each wide phase table. Setting either budget to zero (or setting
-`max_variables <= 64`) disables the two-word path.
-At the variable or parity limit, the pass finishes the collected prefix with
-the work still available. Later regions can use the remaining work budget.
-If work runs out, the pass keeps its best completed rewrite or falls back
-to smaller regions.
-
-Larger complete regions can uncover additional reductions, at extra compilation
-cost. The pass rejects rewrites that increase T count
-or estimated peak active width. At unchanged width, estimated sampling work must not
-increase either. Actual sampling speedups depend on the complete optimization
-pipeline. Equivalent rewrites preserve sampling distributions but can change
-samples for a fixed random seed.
-
-After a run, `input_t_count`, `output_t_count`, `blocks_reduced` and
-`pauli_pullbacks` describe the accepted rewrite; `applied` reports acceptance.
-`wide_attempts`, `wide_rewrites`, `wide_work`, and `wide_budget_exhausted` report
-the optional search, including rejected candidates; `wide_rewrites` counts only
-accepted rewrites. All counters reset on each run.
+After a run, `input_t_count`, `output_t_count`, `blocks_reduced`,
+`pauli_pullbacks`, and `applied` describe the accepted rewrite. `wide_attempts`,
+`wide_rewrites`, `wide_work`, and `wide_budget_exhausted` report wide-region
+search activity (`wide_rewrites` counts accepted wide rewrites). All counters
+reset on each run.
 {% endif %}
 
 {% if p['name'] == 'RotationSimplificationPass' %}
@@ -202,20 +179,19 @@ After a run, `regions_examined` and `regions_capped` describe the attempted sear
 
 {% if p['name'] == 'ActiveWidthSchedulePass' %}
 See [Compiling Circuits](../guide/compilation.md#active-width-scheduling) for
-how the default pipeline bounds this pass and how to override or disable it.
+how to override or disable this pass in `clifft.compile()`.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `beam_width` | `8` | Positive number of partial schedules to retain. Larger beams explore more alternatives but do not guarantee better results. |
-| `search_budget` | `16.0` | Search executions per HIR operation, capped at `max(65536, num_ops)` on large circuits, before switching to greedy continuation. `0` requests greedy continuation after the initial sweep; `None` disables budget-driven narrowing and the probe backstop. |
+| `beam_width` | `8` | Positive number of partial schedules to retain. Larger beams explore more alternatives without guaranteeing a better schedule. |
+| `search_budget` | `16.0` | Search executions per HIR operation (with a ceiling on large circuits) before switching to greedy continuation. `0` switches to greedy continuation after the initial sweep; `None` disables budget-driven narrowing and probe limits. |
 | `noise_transparent` | `True` | Allow crossings of Pauli noise, with symbolic sign correction. |
 | `sink_neutral_rotations` | `True` | Delay width-neutral rotations where legal to reduce dense work and expose fusion opportunities. |
 | `min_equal_width` | `13` | Minimum incumbent peak width at which equal-width schedules are accepted for lower estimated dense work. `0` accepts equal-width improvements at any width. |
 
 With a finite `search_budget`, the search narrows to one retained candidate at
-half the execution budget and switches to greedy continuation after the full
-budget or a fixed classification-probe backstop. Ongoing sweeps and replays
-finish, so the thresholds can be exceeded. Budgets must be finite and
+half the budget and switches to greedy continuation once the execution or probe
+limit is reached (ongoing sweeps finish first). Budgets must be finite and
 nonnegative, or `None`.
 
 After a run, `incumbent_peak` and `result_peak` report peak active width before
@@ -232,24 +208,17 @@ construction and final analysis. For per-operation widths, use
 
 On circuits with [conditioned gates](gates.md#conditioned-gates), the scheduler
 can move commuting measurements and unconditioned rotations around conditioned
-gates. Conditioned gates keep their relative order, and each follows the
-operation that produces its control record. The scheduler treats a rotation
-that can activate a dormant coordinate in the
-[runtime Clifford frame](../theory/runtime-clifford-frame.md) as a possible
-width increase.
-
-`active_width_trace` and the pass statistics bound the active width of the HIR
-order. A conditioned Clifford costs no dense width, so the analysis can keep
-using the stabilizers from before the gate while subsequent operations commute
-with it. For example, the analysis bounds repeated T teleportation on one
-Steane block at width 2, one coordinate for the data and one for the next
-magic state.
-
-The [runtime-frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
-bounds the lowered actions separately. A plan's `peak_active_width` can exceed
-the trace's peak for the same order. Reordering can also lower the HIR peak
-while raising the plan bound. To [compare both orders](../guide/compilation.md#plan-and-prepare-execution),
-call `clifft.lower(hir, runtime_frame=True)` before and after `pm.run(hir)`.
+gates while preserving the relative order of conditioned gates and keeping each
+after its control record. Conditioned Cliffords add no dense width in
+`active_width_trace` or pass statistics, whereas rotations that can activate a
+dormant coordinate in the
+[runtime Clifford frame](../theory/runtime-clifford-frame.md) count as possible
+width increases. Because the
+[runtime-frame planner](../theory/runtime-clifford-frame.md#limitations-and-tradeoffs)
+bounds lowered frame actions separately, a lowered plan's `peak_active_width`
+can exceed the HIR trace's peak; to
+[compare orders](../guide/compilation.md#plan-and-prepare-execution), call
+`clifft.lower(hir, runtime_frame=True)` before and after `pm.run(hir)`.
 {% endif %}
 
 {% endfor %}

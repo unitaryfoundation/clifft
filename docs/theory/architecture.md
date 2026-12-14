@@ -163,9 +163,9 @@ for a circuit:
 
 - **Original plan (`program.original_plan`):** Holds the static executable, or
   the runtime-frame executable when `runtime_frame=True` or
-  `runtime_frame="auto"` selects one. Exact state and probability queries,
-  replay, and fixed-fault sampling always run on this plan because they require
-  full state or fault semantics.
+  `runtime_frame="auto"` selects one. Exact state and probability queries
+  (including record-probability replay) and fixed-fault sampling always run on
+  this plan because they require full state or fault semantics.
 - **Reconstructed sampling plans:** With `reconstruction="auto"` (default) or
   `reconstruction=True`, `Program` can also own separate closed-output plans for
   sampling with and without measurement records, selected via `keep_records` in

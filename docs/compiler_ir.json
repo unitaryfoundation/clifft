@@ -77,7 +77,7 @@
     "INSTRUMENT": {
       "category": "Instrument",
       "summary": "State-dependent jump site: a transition instrument on one qubit.",
-      "detail": "Carries the rewound source observable Z_q and references an InstrumentSite side table with per-source fire probabilities and computational-destination splits. Instruments are optimization fences so a recompiled continuation preserves the prefix consumed by an already-running executor.",
+      "detail": "Carries the rewound source observable Z_q and references an InstrumentSite side table with per-source fire probabilities and computational-destination splits. Instruments act as optimization barriers so a recompiled continuation preserves the prefix consumed by an already-running executor.",
       "display": [
         "INSTRUMENT"
       ]

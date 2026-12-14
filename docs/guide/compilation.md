@@ -88,7 +88,7 @@ output, while `sample_survivors()` defaults to `keep_records=False`.
 | Syndrome rows, including `sample_detectors()` | `program.sampling_plan(keep_records="syndromes")` |
 | Measurement rows | `program.sampling_plan(keep_records="measurements")` |
 | Survivor counts | `program.sampling_plan(keep_records=False)` |
-| Exact queries, replay, or fixed-fault sampling | `program.original_plan` |
+| Exact probability or state queries and fixed-fault sampling | `program.original_plan` |
 
 Each [PlanView](../reference/python-api.md#clifft.PlanView) is read-only and
 keeps its owning program alive. Getting a view uses the already compiled
@@ -115,18 +115,15 @@ noisy or random-sign $T$ regions dominate active width:
 
 | Mechanism | What it targets | Default | Main tradeoff |
 |---|---|---|---|
-| **[HIR passes and scheduling](#active-width-scheduling)** | Static gate cancellation, phase-polynomial reduction, and operation ordering on the original plan | On (`default_hir_pass_manager`) | Cannot cancel $T$ rotations whose signs vary across shots |
-| **[Global reconstruction](#global-reconstruction-for-sampling)** | Output-specific circuit rewriting for closed-output sampling (`sample()`, `sample_detectors()`, `sample_survivors()`) | `reconstruction="auto"` | Adds compile time; does not apply to exact queries, replay, or fixed-fault sampling |
-| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes; also required for non-Pauli [conditioned gates](#conditioned-gates) | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` gates on width) |
+| **[HIR passes and scheduling](#active-width-scheduling)** | Static gate cancellation, phase-polynomial reduction, and operation ordering on the ordinary plan | On (`default_hir_pass_manager`) | Cannot cancel $T$ rotations whose signs vary across shots |
+| **[Global reconstruction](#global-reconstruction-for-sampling)** | Output-specific circuit rewriting for closed-output sampling (`sample()`, `sample_detectors()`, `sample_survivors()`) | `reconstruction="auto"` | Adds compile time; does not apply to exact queries or fixed-fault sampling |
+| **[Runtime Clifford frame](#runtime-clifford-frame-for-noisy-t-regions)** | Commuting $T$-family regions whose signs vary per shot due to faults or random outcomes; also required for non-Pauli [conditioned gates](#conditioned-gates) | `runtime_frame=False` | Adds per-shot tableau updates; pays off on wide noisy $T$ regions (`"auto"` enables it on wide circuits) |
 
 ## Active-width scheduling
 
-The default HIR pipeline includes `ActiveWidthSchedulePass` after fusion, phase
-reduction, and squeezing. It searches legal operation orders to reduce peak
-active width (and, at width 13 or above by default, estimated dense work), while
-capping speculative sweeps at `max(65536, num_ops)` and switching to greedy
-completion at a fixed classification-probe backstop so compilation stays
-bounded.
+The default HIR pipeline finishes with `ActiveWidthSchedulePass`, which searches
+legal operation reorderings within a bounded compile-time budget to reduce peak
+active width and estimated dense-state work.
 
 To customize search parameters or inspect pass statistics, override it in the
 default pipeline:
@@ -163,23 +160,18 @@ observables, and postselection acceptance. This can reduce peak active width
 beyond local HIR passes, particularly on magic-state cultivation and
 distillation circuits.
 
-`clifft.compile()` defaults to `reconstruction="auto"`, which tries bounded
-output-specific reconstruction for both full-record and syndrome-only sampling:
+`clifft.compile()` accepts three settings for `reconstruction`:
 
-- Takes a reconstructed plan when it lowers peak active width, except on
-  postselected circuits of original width at most 16 where a nonzero
-  reconstructed width saves at most two qubits and the syndrome plan increases
-  actions by more than 10% (such as multi-round coherent-noise memory circuits,
-  where extra trajectory splits outweigh the smaller state).
-- Breaks equal-width ties by requiring no increase in plan actions and lower
-  estimated plan work.
-- Uses a smaller scheduling budget when the original plan is already at most
-  width 16, and the full budget on wider or overflowing originals.
-
-Automatic reconstruction adds compilation time over compiling the original plan
-alone; pass `reconstruction=False` when compile time dominates over sampling, or
-`reconstruction=True` to use the full reconstruction budget for any strictly
-narrower plan.
+- **`reconstruction="auto"`** (default): tries bounded output-specific
+  reconstruction for full-record and syndrome-only sampling, selecting a
+  reconstructed plan when it lowers peak active width or estimated sampling work
+  without inflating postselected trajectory splits.
+- **`reconstruction=True`**: spends the full reconstruction budget and selects
+  any strictly narrower plan, useful when sampling dominates compile time and
+  `"auto"` declined a candidate.
+- **`reconstruction=False`**: skips reconstruction and uses the original plan
+  for all outputs, useful when compile time dominates over a short sampling run
+  or when you only run exact queries or fixed-fault sampling.
 
 This small example uses `hir_passes=None` so automatic reconstruction exposes a
 width reduction from two to one (the default HIR passes already achieve width
@@ -203,24 +195,21 @@ original plan, the sampler uses the original plan when available. See
 [Inspect sampling cost](#inspect-sampling-cost) to check which plan was selected.
 
 The CPU planner reaches its dense-state limit when 60 coordinates are active
-at once. A circuit can have many more physical qubits. If the original
-plan reaches this limit, compilation can still succeed for the output modes
-that reconstruction brings below it. Requesting an unavailable mode or the
-original plan raises `OverflowError`. Exact queries, replay, fixed-fault
-sampling, and `noise_site_probabilities` all need the original plan.
+at once (a circuit can have many more physical qubits). If the original plan
+exceeds this limit, compilation still succeeds for any output mode that
+reconstruction brings below 60. Requesting an unavailable mode or
+`program.original_plan` raises `OverflowError`. Exact queries, fixed-fault
+sampling, and `noise_site_probabilities` all require the original plan.
 
-Custom `hir_passes` configure the ordinary plan. Reconstructed candidates
-start from the source circuit and run the default HIR passes without
-re-running the active-width scheduler.
+Custom `hir_passes` configure only the ordinary plan; reconstructed candidates
+start from the source circuit and run their own optimization passes. Seeded
+results are reproducible for a fixed configuration, though a reconstructed plan
+can produce different rows for the same seed than `reconstruction=False`.
 
-Seeded results are reproducible for a fixed configuration, though selecting a
-reconstructed plan can produce different rows for the same seed than
-`reconstruction=False`.
-
-See [the reconstruction theory](../theory/stabilizer-optimization.md#closed-output-global-reconstruction)
-for the transformation, eligibility, and cost guard, and
-[program architecture](../theory/architecture.md#program-and-plan-selection) for plan ownership
-and execution paths.
+See [Closed-Output Global Reconstruction](../theory/stabilizer-optimization.md#closed-output-global-reconstruction)
+for how reconstruction rewrites the circuit and
+[Program and Plan Selection](../theory/architecture.md#program-and-plan-selection)
+for plan ownership.
 
 ## Runtime Clifford frame for noisy T regions
 
@@ -259,63 +248,50 @@ On the Bell pair, `T` and `T_DAG` cancel unless the `X` error flips one sign.
 The ordinary plan needs an active qubit for that case; the frame plan applies
 the leftover Clifford to its frame instead.
 
-- `runtime_frame=True` prefers a frame when it narrows a T region. It keeps
-  the ordinary plan if no region benefits or if the compiler can prove that
-  the frame needs a wider dense state, either at entry or later in the shot.
-  `program.runtime_frame_fallback_reason` explains the choice. If every
-  region's corrections cancel, the narrower plan runs without a frame on
-  every executor.
-- `runtime_frame="auto"` plans both ways and keeps the frame plan when the
-  ordinary original plan is too wide for a dense state, or is at least 16 wide
-  and the frame lowers the active-width bound by 4 or more. Below those
-  limits the ordinary plan samples faster: updating the frame costs more per
-  shot than the coefficients it saves.
-- `runtime_frame=False` never uses a frame.
+- **`runtime_frame=False`** (default): never uses a runtime frame.
+- **`runtime_frame=True`**: uses a runtime frame whenever a signed $T$ region
+  narrows without forcing a wider dense state than the ordinary plan. If every
+  region's conditional corrections cancel, the narrower plan runs as a static
+  plan on all executors.
+- **`runtime_frame="auto"`**: compares both plans and selects the frame only
+  when the ordinary plan exceeds the dense-state limit or is wide enough that
+  the guaranteed drop in the active-width bound outweighs per-shot tableau
+  updates. Because a frame plan's `peak_active_width` is a worst-case upper
+  bound across shots, `"auto"` can decline circuits whose typical shots stay
+  narrow; pass `True` when you want frame reduction on those circuits.
 
-The frame plan replaces the original plan, so sampling, exact queries, replay,
-and fixed-fault sampling all use it, and reconstruction is selected against
-its width. Check `program.original_plan.uses_runtime_frame` to see the choice.
+When selected, the frame plan becomes `program.original_plan`, so sampling,
+`record_probabilities()`, and fixed-fault sampling (`sample_k()`,
+`sample_k_survivors()`) all use it. Check
+`program.original_plan.uses_runtime_frame` to see whether a frame is active and
+`program.runtime_frame_fallback_reason` to see why one was not used.
 
-Things to know when choosing it:
+Key limits and interactions:
 
-- A frame plan's `peak_active_width` is an upper bound. Each shot decides how
-  wide its state becomes, and `"auto"` compares that bound, so it can decline
-  a circuit whose shots would stay narrow. Pass `True` for such a circuit.
-- Reconstruction still applies. A reconstructed plan replaces the frame plan
-  for sampling when it is no wider than the width every shot of the frame
-  plan reaches. With `"auto"` it also does when it is narrower than 16, the
-  width below which `"auto"` prefers an ordinary plan to a frame, and no wider
-  than the frame plan's bound.
-  `program.sampling_plan(keep_records=...)` shows which plan runs.
-- A frame ends once measurements or resets have fixed the state of every
-  qubit it covers, and the next T region starts a new one. A factory repeated
-  on the same qubits is therefore reduced in every round. When measurements
-  fix only part of the frame, such as a factory's ancillas while its output
-  stays unmeasured, the planner releases those coordinates before the next T
-  region or [conditioned gate](#conditioned-gates), so later T regions on
-  them can still be reduced and a reset ancilla is conditioned again from
-  $|0\rangle$.
-  T gates on qubits that remain in the frame execute one at a time without
-  that reduction.
-- Frame reduction handles T regions with up to 2,048 independent rotation axes
-  (about one per data qubit that the stabilizers of the encoded blocks leave
-  independent—a few hundred for a factory on a few thousand qubits), and
-  planning time grows with that count. Larger regions are not reduced, so
-  compilation either keeps an ordinary plan (reporting the limit in
-  `program.runtime_frame_fallback_reason`) or raises `OverflowError` naming
-  the limit.
-- `hir_passes` applies only to ordinary plans. The frame planner starts from
-  source order because moving measurements earlier can split commuting T
-  regions. Circuits with non-Pauli [conditioned gates](#conditioned-gates)
-  can also be rescheduled automatically.
-- Frame plans run on the scalar and shared CPU executors; see
-  [shared trajectory execution](cpu-execution.md#shared-trajectory-execution).
-  Circuits with transition instruments keep their ordinary plan.
-- Switching between ordinary and frame plans, or letting `compile()` reschedule
-  a circuit, can change seeded sample rows while preserving their distribution.
-  With `normalize_syndromes=True`, a detector or observable that is random
-  without noise can also get a different reference value. To run the circuit
-  in source order, use [staged lowering](#plan-and-prepare-execution).
+- **Upper-bound width and reconstruction:** A frame plan's `peak_active_width`
+  is an upper bound across shots. Global reconstruction still runs for
+  closed-output sampling and replaces the frame plan when its fixed width is
+  small enough to avoid both wider states and tableau work; inspect
+  `program.sampling_plan(keep_records=...)` to see which plan was chosen.
+- **Region size and multi-round factories:** Frame reduction handles commuting
+  $T$ regions with up to 2,048 independent rotation axes (well above typical
+  magic-state factories on a few thousand physical qubits); larger regions are
+  left unreduced, falling back to an ordinary plan or raising `OverflowError`.
+  Measurements and resets release or retire pinned frame coordinates so repeated
+  factory rounds reduce independently, while subsequent $T$ gates on qubits that
+  retain unmeasured frame state run one at a time.
+- **Executors and backends:** Frame plans run on the scalar and
+  [shared CPU executors](cpu-execution.md#shared-trajectory-execution). Circuits
+  with transition instruments keep their ordinary plan, and experimental GPU
+  backends reject runtime-frame plans.
+- **Operation order and seeds:** Custom `hir_passes` apply only to ordinary
+  plans; optional frame planning starts from source order because moving
+  measurements earlier can split commuting $T$ regions (while circuits requiring
+  a frame for [conditioned gates](#conditioned-gates) may reschedule independent
+  operations automatically). Switching plan types or operation order preserves
+  output distributions while changing individual seeded rows and any
+  non-deterministic `normalize_syndromes=True` reference draw; use
+  [staged lowering](#plan-and-prepare-execution) to force a specific HIR order.
 
 ### Conditioned gates
 
@@ -480,18 +456,7 @@ parity overrides consistent with the HIR's postselection assumptions.
 The frame setting applies separately to each call. If the noiseless reference
 shot needs a frame, pass `runtime_frame=True` to
 `clifft.trace(..., normalize_syndromes=True)` or
-`clifft.compute_reference_syndrome()` as well. Automatic frame selection
-is available through `clifft.compile()`.
-
-Internally, lowering first creates a semantic sampling plan that selects active
-coordinates and records expressions, rotations, measurements, width
-transitions, and outputs. Executable preparation then creates the immutable
-descriptors and dependency tables used by the executor and selects supported
-scalar or SIMD kernels.
-
-On static plans, these decisions happen before execution: runtime kernels do
-not evolve a tableau, choose coordinates, localize Paulis, or discover
-dependencies. On plans compiled with `runtime_frame`, tableau updates and
-localization remain confined to the compiler-bounded frame coordinates. See
+`clifft.compute_reference_syndrome()` as well. Automatic frame selection is
+available through `clifft.compile()`. See
 [Software Architecture](../theory/architecture.md) for how HIR, semantic
 planning, executable preparation, and shot execution fit together.

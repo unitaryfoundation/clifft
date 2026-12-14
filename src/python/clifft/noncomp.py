@@ -207,8 +207,8 @@ class Model:
             vacated site and is dropped.
         damping: handling of the no-transition update when the total
             transition probability differs between ``g`` and ``e`` for a
-            coherent qubit that is not yet represented in the state vector.
-            ``"exact"`` (the default) adds the qubit to the state vector at
+            coherent qubit that is not yet represented in the statevector.
+            ``"exact"`` (the default) adds the qubit to the statevector at
             that site, increasing peak active width by one. ``"neglect"`` avoids the
             expansion but omits the state update caused by observing that no
             transition occurred. It is exact when ``g`` and ``e`` have the

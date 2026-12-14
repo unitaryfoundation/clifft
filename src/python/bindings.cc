@@ -1520,10 +1520,9 @@ NB_MODULE(_clifft_core, m) {
 
     nb::class_<clifft::ActiveWidthSchedulePass, clifft::HirPass>(
         m, "ActiveWidthSchedulePass",
-        "State-aware beam search over the schedule-dependence trace class that\n"
-        "reduces peak active width, then a dense-work estimate at width >=\n"
-        "min_equal_width. Included in the default pipeline after\n"
-        "StatevectorSqueezePass.")
+        "Searches legal HIR reorderings to reduce peak active width, then\n"
+        "estimated dense work at width >= min_equal_width. Included in the\n"
+        "default pipeline after StatevectorSqueezePass.")
         .def(
             "__init__",
             [](clifft::ActiveWidthSchedulePass* self, bool noise_transparent, uint32_t beam_width,
@@ -1792,8 +1791,8 @@ NB_MODULE(_clifft_core, m) {
             "original_plan",
             [](const clifft::Program& p) { return PyPlanView{&p.original(), false, {}}; },
             nb::keep_alive<0, 1>(),
-            "Read-only view of the original executable used by exact queries, replay, "
-            "and fixed-fault sampling. Raises OverflowError if the original plan was too wide.")
+            "Read-only view of the original executable used by exact queries and "
+            "fixed-fault sampling. Raises OverflowError if the original plan was too wide.")
         .def(
             "sampling_plan",
             [](const clifft::Program& p, const RecordOption& option) {
@@ -1879,10 +1878,11 @@ NB_MODULE(_clifft_core, m) {
         "        Defaults to hir.expected_detectors when None.\n"
         "    expected_observables: Optional noiseless reference parities for observables.\n"
         "        Defaults to hir.expected_observables when None.\n"
-        "    runtime_frame: If True, plan shot-dependent T regions and conditioned\n"
-        "        Clifford gates on a runtime Clifford frame (required for non-Pauli\n"
-        "        conditioned gates). When the resulting plan does not use a runtime\n"
-        "        frame, program.runtime_frame_fallback_reason explains why.\n");
+        "    runtime_frame: If True, plan shot-dependent T regions and non-Pauli\n"
+        "        conditioned gates on a runtime Clifford frame (required for\n"
+        "        non-Pauli conditioned gates). When the resulting plan does not\n"
+        "        use a runtime frame, program.runtime_frame_fallback_reason\n"
+        "        explains why.\n");
 
     m.def(
         "_prepare_hir_for_lowering",
@@ -2049,8 +2049,9 @@ NB_MODULE(_clifft_core, m) {
         "execution (using packed classical batches on width-zero plans), and False\n"
         "disables sharing. group_by_noise=True partitions shots upfront by their effect\n"
         "on future rotation signs and requires sharing=True. noise_preparation accepts\n"
-        "a NoisePreparation member or 'auto' when batching is active; on width-zero\n"
-        "plans 'auto' selects it from the expected faults in one batch.\n"
+        "a NoisePreparation member or 'auto' when batching is active; 'auto' uses\n"
+        "SITE_SPARSE on the shared path and selects SPARSE or SITE_SPARSE on the\n"
+        "ordinary packed path from expected faults per batch.\n"
         "max_worker_state_bytes (default 64 MiB) bounds each shared worker's quantum\n"
         "state pool (requiring room for at least two states on nonzero-width plans);\n"
         "exceeding it during a split raises RuntimeError. Effective settings are\n"
@@ -2139,14 +2140,13 @@ NB_MODULE(_clifft_core, m) {
         "sum(P(K=k)*errors_k/shots_k) / sum(P(K=k)*passed_k/shots_k).\n\n"
         "Raises ValueError if the k-fault stratum has zero probability mass\n"
         "(e.g. k exceeds the number of non-zero-probability sites).\n\n"
-        "When all site probabilities are equal, an O(k) Fisher-Yates\n"
-        "sampler is used automatically. threads is a positive total worker budget\n"
-        "or 'auto' to use the implementation-reported hardware concurrency;\n"
-        "it defaults to 1. thread_layout=(shot_workers, intra_shot_workers)\n"
-        "overrides automatic scheduling. intra_shot_min_active_width overrides\n"
-        "the default threshold of 18 for an explicit layout. batch_size='auto'\n"
-        "uses the conservative plan policy; 1 forces scalar execution,\n"
-        "and a positive integer requests a packed lane-capacity limit.\n\n"
+        "threads is a positive total worker budget or 'auto' to use the\n"
+        "implementation-reported hardware concurrency; it defaults to 1.\n"
+        "thread_layout=(shot_workers, intra_shot_workers) overrides automatic\n"
+        "scheduling. intra_shot_min_active_width overrides the default threshold\n"
+        "of 18 for an explicit layout. batch_size='auto' uses the conservative\n"
+        "plan policy; 1 forces scalar execution, and a positive integer requests\n"
+        "a packed lane-capacity limit.\n\n"
         "With batch_size='auto', changing threads can change seeded results.\n\n"
         "execution='tune' times candidate batch sizes before running all requested shots "
         "with the fastest; an explicit batch_size skips calibration. "
@@ -2308,8 +2308,9 @@ NB_MODULE(_clifft_core, m) {
         "disables sharing. group_by_noise=True partitions surviving shots upfront by\n"
         "their effect on future rotation signs and requires sharing=True.\n"
         "noise_preparation accepts a NoisePreparation member or 'auto' when batching\n"
-        "is active; on width-zero plans 'auto' selects it from the expected faults in\n"
-        "one batch. max_worker_state_bytes (default 64 MiB) bounds each\n"
+        "is active; 'auto' uses SITE_SPARSE on the shared path and selects SPARSE or\n"
+        "SITE_SPARSE on the ordinary packed path from expected faults per batch.\n"
+        "max_worker_state_bytes (default 64 MiB) bounds each\n"
         "shared worker's quantum state pool (requiring room for at least two states on\n"
         "nonzero-width plans); exceeding it during a split raises RuntimeError.\n"
         "Effective settings are recorded on result.execution.\n\n"

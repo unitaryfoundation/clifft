@@ -28,7 +28,8 @@ one.
 | `H_NXZ` | Hadamard variant swapping -X and +Z axes |
 | `C_XYZ`, `C_ZYX`, `C_NXYZ`, `C_NZYX`, `C_XNYZ`, `C_XYNZ`, `C_ZNYX`, `C_ZYNX` | Period-3 Clifford rotations |
 
-All single-qubit Cliffords are absorbed AOT — they update the Clifford frame $U_C$ at compile time and have zero cost at runtime.
+All single-qubit Cliffords update the Clifford frame $U_C$ at compile time and
+have zero runtime cost.
 
 ## Pauli-Product Clifford Gates
 
@@ -51,7 +52,7 @@ projective Clifford operation.
 
 Clifft extends Stim with discrete and arbitrary-angle non-Clifford gates.
 These operations can add active stabilizer coordinates and expand the active
-state vector.
+statevector.
 
 ### T Gates
 

@@ -218,10 +218,13 @@ string is also accepted and returns a length-one array.
 
 ### Joint probabilities under feedback
 
-`record_probabilities()` handles classical feedback (`CX rec[-1] ...` and
-related conditional gates). For trajectories where later operations depend
-on earlier outcomes, it returns the exact joint probability of the full
-record:
+`record_probabilities()` handles classical Pauli feedback (`CX rec[-1] ...`),
+[computed record bits](../reference/gates.md#computed-record-bits) (`MPARITY`,
+`MCONTROL`), and non-Pauli
+[conditioned gates](compilation.md#conditioned-gates) (such as `CS rec[-1] ...`
+or `CT rec[-1] ...`, compiled with `runtime_frame="auto"` or `True`). For
+trajectories where later operations depend on earlier outcomes, it returns the
+exact joint probability of the full record:
 
 ```python
 import clifft
@@ -386,7 +389,7 @@ measure-then-feedback) are also rejected. Recompile without resets, or use
 
 ## How it works
 
-`basis_probabilities()` combines the active state vector with the final
+`basis_probabilities()` combines the active statevector with the final
 Clifford frame. For each queried physical bitstring, it sums over the
 active basis states and evaluates the remaining Clifford matrix elements as
 stabilizer amplitudes. The result is an exact full-register probability

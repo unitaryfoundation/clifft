@@ -15,7 +15,7 @@ $n$-qubit tableau. Compilation isolates the $r$ coordinates where trajectories
 diverge by Cliffords and tracks a per-shot Clifford tableau only on that bounded
 subspace, leaving the remaining $n - r$ coordinates static and confining the
 dense statevector to the $k \le r$ coordinates carrying genuine non-Clifford
-superposition. For user-facing options and selection thresholds, see
+superposition. For user-facing options and limits, see
 [Runtime Clifford frame for noisy T regions](../guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions).
 
 Classical unitary feed-forward introduces per-shot frame and promotion
@@ -139,7 +139,7 @@ update: a turn supported purely as $Z$ on dormant $|0\rangle$ coordinates acts
 as an unobservable branch phase and is elided, and a controlling record with a
 known constant value splits via $U^{1 \oplus m'} = U\,(U^{-1})^{m'}$ so the
 unconditional factor $U$ is absorbed into $C_j$. Any known frame stabilizers
-from earlier measurements that anticommute with $Q$ are discarded (`intersect`)
+from earlier measurements that anticommute with $Q$ are discarded
 because they no longer hold across both branches of $m$. Conditioned Clifford
 gates never promote coordinates into $|\phi_j\rangle$: they add $O(r_j^2)$
 tableau work without increasing dense active width.
@@ -202,13 +202,15 @@ reused ancilla carries no sign from its reset.
   shot-dependent Cliffords in $R_j(s)$ see different Pauli axes per shot, so
   they skip static core reduction and execute one at a time through the frame.
 - **HIR passes and transition instruments:** Moving measurements earlier can split
-  commuting $T$ regions, so `clifft.compile()` starts frame planning from
-  the source order. In circuits with [conditioned gates](../guide/compilation.md#conditioned-gates),
-  rescheduling independent feed-forward operations can reduce the number of
-  coordinates that must be active simultaneously. To
-  [compare orders](../guide/compilation.md#plan-and-prepare-execution), use
-  `clifft.lower(hir, runtime_frame=True)` before and after running HIR passes.
-  Transition instruments are not supported on a runtime frame.
+  commuting $T$ regions, so `clifft.compile()` starts optional frame planning
+  from the source order. In circuits with non-Pauli
+  [conditioned gates](../guide/compilation.md#conditioned-gates), `compile()`
+  also tries the default HIR pass pipeline so independent feed-forward rounds
+  can release active coordinates early, keeping the optimized order when it
+  lowers the width bound without raising the guaranteed allocation. To
+  [compare orders](../guide/compilation.md#plan-and-prepare-execution) directly,
+  use `clifft.lower(hir, runtime_frame=True)` before and after running HIR
+  passes. Transition instruments are not supported on a runtime frame.
 - **Upper-bound active width:** Once a frame starts, active width $k_j(s)$
   varies by shot. During a prefix of X products, the planner tracks the
   coordinates supporting the entry coefficients and subsequent rotations.

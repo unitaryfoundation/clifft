@@ -205,14 +205,15 @@ operation past Pauli noise updates its Boolean sign parity from its original
 circuit position, preserving the exact outcome distribution for every noise
 realization.
 
-A [runtime Clifford frame](runtime-clifford-frame.md) plan is built directly
-from the traced circuit without running the HIR pass pipeline, because moving
-measurements earlier splits the commuting $T$ regions whose fixed-sign cores it
-reduces. When a caller needs only classical measurement records, detectors,
-observables, or postselection statistics, global reconstruction still runs
-independently and replaces the static or runtime-frame plan whenever its
-rewritten circuit achieves a small enough active width. See
-[Optimization for Simulation](stabilizer-optimization.md) and
+Optional [runtime Clifford frame](runtime-clifford-frame.md) planning for noisy
+$T$ regions starts from the traced source order so earlier measurements do not
+split commuting $T$ regions whose fixed-sign cores it reduces, whereas circuits
+requiring a frame for non-Pauli conditioned gates also try HIR optimization and
+scheduling to release teleported coordinates early. When a caller needs only
+classical measurement records, detectors, observables, or postselection
+statistics, global reconstruction runs independently and replaces the static or
+runtime-frame plan whenever its rewritten circuit achieves a small enough active
+width. See [Optimization for Simulation](stabilizer-optimization.md) and
 [Compiling Circuits](../guide/compilation.md#choosing-width-reduction-options).
 
 ## Leakage, Loss, and Noncomputational States
@@ -264,9 +265,10 @@ introduced symbolic Clifford-Pauli frame factorization, adaptive
 stabilizer-coordinate planning, and direct multi-coordinate kernels without
 runtime localization.
 
-Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation
-and adds bounded [runtime Clifford frames](runtime-clifford-frame.md) for noisy
-$T$ regions and [noncomputational leakage and loss models](noncomputational.md).
+Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation,
+adds bounded [runtime Clifford frames](runtime-clifford-frame.md) for noisy $T$
+regions and conditioned gates, and models
+[noncomputational leakage and loss](noncomputational.md).
 Its output-preserving
 [global reconstruction](stabilizer-optimization.md#closed-output-global-reconstruction)
 and shared-trajectory execution were informed by

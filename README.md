@@ -40,9 +40,10 @@ Li, builds on [SOFT](https://arxiv.org/abs/2512.23037) and Clifft's dense
 active-state representation, adding symbolic Clifford-Pauli-frame factorization,
 adaptive stabilizer-coordinate planning, and direct multi-coordinate kernels.
 Clifft adopts SymFT's symbolic factorization and coordinate-planning foundation,
-adds bounded runtime Clifford frames for noisy `T` regions and noncomputational
-leakage and loss models, and incorporates global reconstruction and
-shared-trajectory execution informed by [Tsim](https://arxiv.org/abs/2604.01059).
+adds bounded runtime Clifford frames for noisy `T` regions and conditioned
+gates, models noncomputational leakage and loss, and incorporates global
+reconstruction and shared-trajectory execution informed by
+[Tsim](https://arxiv.org/abs/2604.01059).
 See the [theoretical overview](https://unitaryfoundation.github.io/clifft/stable/theory/overview/#provenance-and-references)
 and [acknowledgments](https://unitaryfoundation.github.io/clifft/stable/acknowledgments/)
 for the full lineage, and the
@@ -52,7 +53,8 @@ for the v0.8 migration benchmarks.
 ## Why Clifft?
 
 - **Stim-compatible format and API**: parse Stim-format circuits with noise,
-  detectors, observables, and repeat blocks, plus non-Clifford extensions.
+  detectors, observables, and repeat blocks, plus non-Clifford and
+  conditioned-gate extensions.
 - **Exact near-Clifford simulation**: simulate localized non-Clifford effects
   without approximating the quantum state.
 - **Optimizing compiler pipeline**: resolve Clifford coordinates and symbolic
