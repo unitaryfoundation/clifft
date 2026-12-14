@@ -359,9 +359,10 @@ listed on [Circuit Inputs](circuit-inputs.md) for OpenQASM 2.
 
 ### Trace to the Heisenberg IR
 
-`clifft.trace()` absorbs Clifford operations into an offline tableau and emits
-explicit non-Clifford operations, measurements, noise, and classical outputs
-in the Heisenberg frame:
+`clifft.trace()` absorbs unconditional Clifford gates into an offline tableau.
+Feedback, including record-controlled Clifford gates, remains explicit in
+the Heisenberg IR alongside non-Clifford operations, measurements, noise,
+and classical outputs.
 
 ```python
 import clifft

@@ -334,7 +334,7 @@ import clifft
 
 program = clifft.compile("H 0\nT 0\nM 0")
 scalar = clifft.sample(program, 100_000, seed=42, batch_size=1)
-packed = clifft.sample(program, 100_000, seed=42, batch_size=1024)
+packed = clifft.sample(program, 100_000, seed=42, batch_size=1024, sharing=False)
 ```
 
 Use an explicit cross-shot layout such as `thread_layout=(4, 1)` when both
