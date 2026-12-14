@@ -174,7 +174,7 @@ void validate_circuit(const Circuit& circuit) {
         for (size_t i = 0; i < node.targets.size(); ++i) {
             const auto target = node.targets[i];
             if (record_targets || target.is_rec()) {
-                require(target.is_rec() && !target.is_inverted() &&
+                require(target.is_rec() && (!record_targets || !target.is_inverted()) &&
                         target.pauli() == Target::kPauliNone && target.value() < records);
                 require(record_targets ||
                         ((gate == GateType::CX || gate == GateType::CZ) && i % 2 == 0));
@@ -578,7 +578,7 @@ class OnlineWorker {
         const uint32_t a = targets[0].value();
         const uint32_t b = targets.size() >= 2 ? targets[1].value() : 0;
         if (targets[0].is_rec()) {
-            if (records[a])
+            if (records[a] != targets[0].is_inverted())
                 physical(node.gate == GateType::CX ? GateType::X : GateType::Z, b);
         } else if (is_clifford(node.gate) && node.gate != GateType::SPP &&
                    node.gate != GateType::SPP_DAG) {

@@ -11,6 +11,7 @@
 #include "dense_circuit_oracle.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <map>
@@ -21,6 +22,14 @@
 
 namespace clifft::test {
 namespace {
+
+std::string random_pauli_feedback(Xoshiro256PlusPlus& rng, uint64_t lookback, uint64_t qubit) {
+    constexpr std::array gates{"CX", "CY", "CZ"};
+    const bool inverted = rng() % 2 != 0;
+    std::string text = gates[rng() % gates.size()];
+    text += inverted ? " !rec[-" : " rec[-";
+    return text + std::to_string(lookback) + "] " + std::to_string(qubit) + "\n";
+}
 
 std::string sample_pauli_channel_3_instruction() {
     std::string line = "PAULI_CHANNEL_3(";
@@ -333,7 +342,7 @@ TEST_CASE("Global reconstruction matches mixed small instruments", "[reconstruct
                         std::to_string(q) + "\n";
                 ++records;
             } else {
-                text += "CZ rec[-1] " + std::to_string(q) + "\n";
+                text += random_pauli_feedback(rng, 1, q);
             }
             if (step == 5)
                 text += (trial % 2 == 0) ? "Y_ERROR(0.27) 1\n" : "DEPOLARIZE3(0.21) 0 1 2\n";
@@ -1209,8 +1218,7 @@ TEST_CASE("Global reconstruction matches dense oracle on random pure-Clifford su
                 text += suffix_mpp[rng() % suffix_mpp.size()] + "\n";
                 ++records;
             } else if (choice == 6) {
-                text += (rng() % 2 ? "CX" : "CZ") + std::string(" rec[-") +
-                        std::to_string(1 + (rng() % records)) + "] " + std::to_string(q) + "\n";
+                text += random_pauli_feedback(rng, 1 + rng() % records, q);
             } else {
                 text += (step == 5) ? "Y_ERROR(0.18) " + std::to_string(q) + "\n"
                                     : "SPP !X" + std::to_string(q) + "*Y" +

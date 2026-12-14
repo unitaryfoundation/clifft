@@ -121,6 +121,7 @@ TEST_CASE("Parser lowers a conditioned Clifford gate to phase gates under its re
         REQUIRE(lowered("M 5\nCX rec[-1] 0") == Nodes{"CX rec[0] 0"});
         REQUIRE(lowered("M 5\nCY rec[-1] 0") == Nodes{"CY rec[0] 0"});
         REQUIRE(lowered("M 5\nCZ rec[-1] 0") == Nodes{"CZ rec[0] 0"});
+        REQUIRE(lowered("M 5\nCX !rec[-1] 0") == Nodes{"CX !rec[0] 0"});
         REQUIRE(lowered("M 5\nCZ 0 rec[-1]") == Nodes{"CZ rec[0] 0"});
         REQUIRE(lowered("M 5 6\nCZ rec[-1] rec[-2]").empty());
         REQUIRE(lowered("M 5\nCX rec[-1] 0 1 2") == Nodes{"CX rec[0] 0", "CX 1 2"});
@@ -134,7 +135,6 @@ TEST_CASE("Parser lowers a conditioned Clifford gate to phase gates under its re
     }
     SECTION("an inverted control applies the gate and conditions its inverse") {
         REQUIRE(lowered("M 5\nCS !rec[-1] 0") == Nodes{"S 0", "CSPP_DAG rec[0] Z0"});
-        REQUIRE(lowered("M 5\nCX !rec[-1] 0") == Nodes{"X 0", "CX rec[0] 0"});
         REQUIRE(lowered("M 5\nCSPP !rec[-1] X0*Z1") == Nodes{"SPP X0 Z1", "CSPP_DAG rec[0] X0 Z1"});
         REQUIRE(lowered("M 5\nCSPP_DAG !rec[-1] X0") == Nodes{"SPP_DAG X0", "CSPP rec[0] X0"});
         const Nodes swap = lowered("M 5\nCSWAP !rec[-1] 0 1");

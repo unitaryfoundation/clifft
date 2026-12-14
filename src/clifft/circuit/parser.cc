@@ -651,15 +651,16 @@ class Parser {
         }
     }
 
-    // Appends the Clifford gate `base` on `qubits` under a record control. A
-    // classical condition cannot enter a tableau, so the gate becomes its
-    // quarter turns and Pauli, each under the control: CSPP and CSPP_DAG
-    // nodes, then Pauli feedback. A gate under an inverted control is the gate
-    // itself followed by its inverse under the plain control.
+    // A classical condition cannot enter a tableau, so a conditioned Clifford
+    // becomes controlled quarter turns (CSPP or CSPP_DAG) and Pauli feedback.
+    // For an inverted control on a gate with quarter turns, apply the gate
+    // unconditionally and undo it when the record is 1. For Pauli feedback,
+    // keep the inversion on the record so physical gate hooks never see an
+    // unconditional Pauli.
     void append_conditioned_clifford(GateType base, Target control,
                                      std::span<const uint32_t> qubits, uint32_t line_num,
                                      Circuit& circuit) {
-        if (control.is_inverted()) {
+        if (control.is_inverted() && !quarter_turn_decomposition(base).turns.empty()) {
             std::vector<Target> targets;
             for (uint32_t qubit : qubits) {
                 targets.push_back(Target::qubit(qubit));
@@ -702,9 +703,8 @@ class Parser {
     }
 
     // Appends the non-Clifford gate `base` on `qubits` under a record control
-    // as CR_PAULI nodes (and conditioned CX for CCH). Unlike a Clifford gate,
-    // an inverted control stays on CR_PAULI so shots that skip it do not
-    // promote a coordinate.
+    // as CR_PAULI nodes (and conditioned CX for CCH). The inversion stays on
+    // CR_PAULI so shots that skip the rotation do not promote a coordinate.
     void append_conditioned_non_clifford(GateType base, Target control,
                                          std::span<const uint32_t> qubits,
                                          std::span<const double> args, uint32_t line_num,

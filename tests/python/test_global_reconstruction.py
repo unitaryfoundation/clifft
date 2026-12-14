@@ -687,6 +687,20 @@ def _wide_detector_only_source() -> str:
     )
 
 
+def test_wide_reconstruction_preserves_y_feedback_before_and_after_rotations():
+    # Y flips both Z and X measurements. The record contains a noisy random bit.
+    source = (
+        "H 65 67\nM(0.25) 65\nCY rec[-1] 66\n"
+        + _wide_reconstructible_source()
+        + "CY !rec[-4] 67\nM 66\nMX 67\n"
+    )
+    program = clifft.compile(source, reconstruction=True)
+    assert program.sampling_plan(keep_records=True).reconstruction_selected
+    rows = clifft.sample(program, 257, seed=42).measurements
+    np.testing.assert_array_equal(rows[:, -2], rows[:, 0])
+    np.testing.assert_array_equal(rows[:, -1], 1 - rows[:, 0])
+
+
 def test_wide_original_compiles_with_reconstruction_and_guards_unavailable_original():
     source = _wide_reconstructible_source(include_syndromes=True)
     with pytest.raises(OverflowError, match="dense-state limit"):

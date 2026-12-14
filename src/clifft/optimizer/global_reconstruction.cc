@@ -1317,11 +1317,24 @@ void dispatch_circuit_slice(const Circuit& circuit, size_t begin, size_t end,
                     const Target t0 = node.targets[i];
                     const Target t1 = node.targets[i + 1];
                     if (t0.is_rec() || t1.is_rec()) {
-                        require_supported(t0.is_rec() && !t0.is_inverted() && !t1.is_rec() &&
-                                              (g == GateType::CX || g == GateType::CZ) &&
-                                              t0.value() < handler.num_records(),
-                                          "unsupported feedback");
-                        handler.on_feedback(g, t0.value(), plain_qubit_target(t1));
+                        require_supported(
+                            t0.is_rec() && !t1.is_rec() &&
+                                (g == GateType::CX || g == GateType::CY || g == GateType::CZ) &&
+                                t0.value() < handler.num_records(),
+                            "unsupported feedback");
+                        const uint32_t q = plain_qubit_target(t1);
+                        // A record controls a classical branch, so X followed by Z
+                        // differs from Y only by an unobservable branch phase.
+                        if (g != GateType::CZ) {
+                            if (t0.is_inverted())
+                                handler.on_clifford_1q(GateType::X, q);
+                            handler.on_feedback(GateType::CX, t0.value(), q);
+                        }
+                        if (g != GateType::CX) {
+                            if (t0.is_inverted())
+                                handler.on_clifford_1q(GateType::Z, q);
+                            handler.on_feedback(GateType::CZ, t0.value(), q);
+                        }
                         continue;
                     }
                     const uint32_t q0 = plain_qubit_target(t0);
