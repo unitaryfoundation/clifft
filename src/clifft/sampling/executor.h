@@ -291,9 +291,6 @@ class Executor {
     std::vector<uint8_t> forced_record_mask_;
     std::vector<uint8_t> forced_record_values_;
 
-    // Reset only the presampled symbols that were true on the previous shot.
-    std::vector<uint32_t> previous_presampled_ones_;
-
     // Fixed-fault-count sampling supplies its selected circuit sites here.
     std::span<const uint32_t> forced_fault_sites_;
     uint32_t forced_fault_cursor_ = 0;
