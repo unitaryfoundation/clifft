@@ -82,11 +82,11 @@
 
       if (announce) {
         const shownInView = [...presentSims].filter((id) => checkedSims.has(id)).length;
-        const modeText = activeMode === "survivors" ? "survivor counts" : "packed samples";
+        const modeText = modeInput.dataset.label.toLowerCase();
         const coreText = activeCores === "1" ? "1 core" : `${activeCores} cores`;
         status.textContent = shownInView
-          ? `Showing ${modeText} on ${coreText}: ${shownInView} of ${presentSims.size} measured simulators selected. Panel scales are unchanged.`
-          : `No measured simulators selected for ${modeText} on ${coreText}. Select a simulator to show its measurements.`;
+          ? `Showing ${modeText} on ${coreText}: ${shownInView} of ${presentSims.size} simulators selected. Panel scales are unchanged.`
+          : `No simulators selected for ${modeText} on ${coreText}. Select a simulator to show its measurements.`;
       }
     }
 

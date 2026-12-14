@@ -23,7 +23,7 @@ def define_env(env: Any) -> None:
         """Render the published benchmark view and its no-JavaScript table."""
         asset_dir = "assets/performance/"
         view = json.loads((docs_dir / asset_dir / "simulator-throughput.json").read_text())
-        if view["format"] != "clifft-bench/throughput/v2":
+        if view["format"] != "clifft-bench/throughput/v3":
             raise ValueError(f"Unsupported throughput export format: {view['format']!r}")
         evidence = env.page.meta["throughput_evidence"]
         sources = {
@@ -68,15 +68,16 @@ def define_env(env: Any) -> None:
             return str(value)
 
         mode_meta = {
-            "packed": {
-                "key": "packed",
-                "label": "Packed samples",
-                "detail": "postselection off",
+            "records": {"label": "All records", "detail": "packed", "figure": "packed"},
+            "survivor-records": {
+                "label": "Survivor records",
+                "detail": "packed",
+                "figure": "survivor-records",
             },
-            "survivors": {
-                "key": "survivors",
+            "survivor-counts": {
                 "label": "Survivor counts",
-                "detail": "postselection on",
+                "detail": "native or derived",
+                "figure": "survivors",
             },
         }
         modes_seen: set[str] = set()
@@ -84,13 +85,10 @@ def define_env(env: Any) -> None:
 
         # Positions and ticks use the supplied panel limits, even when a series is hidden.
         for panel in view["panels"]:
-            postselects = {row["postselect"] for row in panel["rows"]}
-            if postselects == {"off"}:
-                mode_key = "packed"
-            elif postselects == {"on"}:
-                mode_key = "survivors"
-            else:
-                raise ValueError(f"Mixed or unknown postselect values in panel {panel['title']!r}")
+            jobs = {row["job"] for row in panel["rows"]}
+            if len(jobs) != 1 or not jobs.issubset(mode_meta):
+                raise ValueError(f"Mixed or unknown jobs in panel {panel['title']!r}")
+            mode_key = jobs.pop()
 
             thread_counts = {
                 value["threads_requested"]
@@ -123,24 +121,21 @@ def define_env(env: Any) -> None:
             for row in panel["rows"]:
                 row["circuit_url"] = env.page.meta["throughput_circuits"][row["artifact_sha256"]]
                 semantics = row["semantics"]
-                if row["postselect"] == "off":
-                    row["postselection_summary"] = (
-                        "Postselection off; returns all detectors and observables"
-                    )
+                if mode_key == "records":
+                    row["postselection_summary"] = "All detector and observable rows"
                 else:
-                    observable_index = semantics["observable_index"]
-                    if semantics.get("postselect_all_detectors"):
-                        prefix = "All-detector postselection (survivor counts)"
-                    elif semantics.get("postselection_detector_indices"):
-                        count = len(semantics["postselection_detector_indices"])
-                        prefix = f"{count}-detector postselection (survivor counts)"
-                    else:
-                        prefix = "Postselection on (survivor counts)"
-                    row["postselection_summary"] = f"{prefix}; observable {observable_index}"
+                    count = len(semantics.get("postselection_detector_indices", []))
+                    selected = f"{count} selected detectors" if count else "All detectors"
+                    output = (
+                        f"observable {semantics['observable_index']}"
+                        if mode_key == "survivor-counts"
+                        else "packed survivor rows"
+                    )
+                    row["postselection_summary"] = f"{selected}, {output}"
 
                 for value in row["values"]:
                     rate = value["median_attempted_shots_per_second"]
-                    if value["outcome"] != "unsupported":
+                    if value["outcome"] != "out of scope":
                         simulators_present.add(
                             series[value["variant_id"]]["simulator"]["implementation_id"]
                         )
@@ -149,7 +144,7 @@ def define_env(env: Any) -> None:
                         value["label"] = rate_label(rate) + "/s"
             panel["simulators_present"] = sorted(simulators_present)
 
-        modes = [mode_meta[key] for key in ("packed", "survivors") if key in modes_seen]
+        modes = [{"key": key, **mode} for key, mode in mode_meta.items() if key in modes_seen]
         core_options = [
             {"key": str(c), "label": "1 core" if c == 1 else f"{c} cores"}
             for c in sorted(cores_seen)

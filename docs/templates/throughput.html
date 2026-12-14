@@ -9,10 +9,10 @@
   <div class="throughput-interactive" hidden>
     <div class="throughput-toolbar">
       <fieldset class="throughput-controls throughput-choices">
-        <legend>Output mode</legend>
+        <legend>Sampling job</legend>
         {% for mode in modes %}
         <label class="throughput-choice">
-          <input type="radio" name="throughput-mode" value="{{ mode.key }}"{% if mode.key == default_mode %} checked{% endif %}>
+          <input type="radio" name="throughput-mode" value="{{ mode.key }}" data-label="{{ mode.label }}"{% if mode.key == default_mode %} checked{% endif %}>
           <span>{{ mode.label }} <small>({{ mode.detail }})</small></span>
         </label>
         {% endfor %}
@@ -59,7 +59,7 @@
           {% for tick in panel.ticks %}
           <span class="throughput-grid" style="left: {{ tick.position }}%" aria-hidden="true"></span>
           {% endfor %}
-          {% for value in row["values"] if value.outcome != 'unsupported' %}
+          {% for value in row["values"] if value.outcome != 'out of scope' %}
           {% set item = series[value.variant_id] %}
           <div class="throughput-entry" data-simulator="{{ item.simulator.implementation_id }}"
             style="{{ style(item) }}">
@@ -86,26 +86,46 @@
     {% endfor %}
   </div>
   <div class="throughput-fallback">
+    {% for mode in modes %}
     {% for theme in view.themes %}
-    <img src="{{ assets }}simulator-throughput-packed-{{ theme }}.png#only-{{ theme }}" alt="Packed detector and observable sample throughput in attempted shots per second on one and eight physical cores; exact rates and outcomes are in the data table below.">
+    <img src="{{ assets }}simulator-throughput-{{ mode.figure }}-{{ theme }}.png#only-{{ theme }}" alt="{{ mode.label }} in attempted shots per second by core budget. See the data table for exact rates and outcomes.">
     {% endfor %}
-    {% for theme in view.themes %}
-    <img src="{{ assets }}simulator-throughput-survivors-{{ theme }}.png#only-{{ theme }}" alt="Survivor-count throughput with postselection on in attempted shots per second on one and eight physical cores; exact rates and outcomes are in the data table below.">
     {% endfor %}
   </div>
-  <p class="throughput-downloads">Download:
-    packed (<a href="{{ assets }}simulator-throughput-packed-light.png" download>light</a> &middot;
-    <a href="{{ assets }}simulator-throughput-packed-dark.png" download>dark</a>) &middot;
-    survivors (<a href="{{ assets }}simulator-throughput-survivors-light.png" download>light</a> &middot;
-    <a href="{{ assets }}simulator-throughput-survivors-dark.png" download>dark</a>) &middot;
+  <p class="throughput-downloads">Download
+    {% for mode in modes %}
+    {{ mode.label }} (<a href="{{ assets }}simulator-throughput-{{ mode.figure }}-light.png" download>light</a> &middot;
+    <a href="{{ assets }}simulator-throughput-{{ mode.figure }}-dark.png" download>dark</a>) &middot;
+    {% endfor %}
     <a href="{{ assets }}simulator-throughput.json" download>JSON data</a>.</p>
+  {% if view.coverage %}
+  <details>
+    <summary>Peer coverage by job and core budget</summary>
+    <p>Wins count higher Clifft medians among measured pairs in the same run.
+      Reused peers have no win count. Small differences may reflect timing variation.</p>
+    <div class="throughput-table-scroll" role="region" aria-label="Peer coverage" tabindex="0">
+      <table>
+        <thead><tr><th>Job</th><th>Cores</th><th>Peer</th><th>Wins</th><th>Measured</th>
+          <th>Out of scope</th><th>Failed</th><th>Disagrees</th><th>Missing</th></tr></thead>
+        <tbody>
+        {% for row in view.coverage %}
+        <tr><th scope="row">{{ row.job | replace('-', ' ') | capitalize }}</th>
+          <td>{{ row.threads }}</td><td>{{ row.peer }}</td>
+          <td>{{ row.wins if row.wins is not none else '&mdash;' | safe }}</td>
+          <td>{{ row.measured }}</td><td>{{ row['out of scope'] }}</td>
+          <td>{{ row.failed }}</td><td>{{ row.disagrees }}</td><td>{{ row['not measured'] }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
   <details id="throughput-table">
     <summary>Complete throughput data and measurement details</summary>
     <p>Rates and median absolute deviations (MAD) are in attempted shots/s across timed repetitions
-      after compilation and the first full call. MAD describes dispersion across samples, not a
-      confidence interval. Unsupported pairings have no chart marker; failures and unmeasured cases
-      are labeled. This table retains every simulator, output mode, and core budget, including
-      Clifft-only circuits (<code>BT27</code>, <code>BT81</code>).</p>
+      after compilation and the first full call. Out-of-scope jobs have no chart marker.
+      A disagreement means a statistical check flagged the pair. It does not identify
+      which simulator caused the difference.</p>
     {% for panel in view.panels %}
     {% set panel_index = loop.index %}
     <div class="throughput-table-scroll" role="region" aria-label="{{ panel.title }} data" tabindex="0">
@@ -126,6 +146,13 @@
             <dl>
               <dt>Outcome</dt><dd>{{ value.outcome }}</dd>
               {% if value.error %}<dt>Detail</dt><dd>{{ value.error | error_text }}</dd>{% endif %}
+              {% if value.disagreement %}<dt>Pair check</dt><dd>{{ value.disagreement }}</dd>{% endif %}
+              {% if value.count_method %}<dt>Counts</dt><dd>{{ value.count_method }}</dd>{% endif %}
+              {% if value.sampling_backend %}<dt>Backend</dt><dd>{{ value.sampling_backend }}</dd>{% endif %}
+              {% if value.events and 'accepted_shots' in value.events %}
+              <dt>Accepted / attempted</dt><dd>{{ value.events.accepted_shots | number }} / {{ value.events.attempted_shots | number }}</dd>
+              <dt>Observable ones</dt><dd>{{ value.events.logical_errors | number }}</dd>
+              {% endif %}
               {% if value.outcome == 'measured' %}
               <dt>Median shots/s</dt><dd>{{ value.median_attempted_shots_per_second | rate }}</dd>
               <dt>MAD shots/s</dt><dd>{{ value.mad_attempted_shots_per_second | rate }}</dd>
@@ -138,7 +165,8 @@
               <dt>Version</dt><dd>{{ item.simulator.display_version }}</dd>
               {% if value.source %}
               {% set source = sources[value.source] %}
-              <dt>Cores</dt><dd>{{ value.threads_effective | default(value.threads_requested, true) | number }}</dd>
+              <dt>Core budget</dt><dd>{{ value.threads_requested | number }}</dd>
+              <dt>Effective threads</dt><dd>{{ value.threads_effective | number }}</dd>
               <dt>Samples</dt><dd>{{ value.sample_count | number }}</dd>
               <dt>Shots per call</dt><dd>{{ value.shots_per_call | number }}</dd>
               <dt>Effective batch</dt><dd>{{ value.batch_size_effective | number }}</dd>
