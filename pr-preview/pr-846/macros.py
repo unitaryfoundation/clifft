@@ -292,10 +292,11 @@ def define_env(env: Any) -> None:
             "python_name": "RotationSimplificationPass",
             "summary": "Simplify arbitrary-angle Pauli rotations using known stabilizers.",
             "detail": (
-                "Uses the circuit's known all-zero initial state to track stabilizer "
-                "constraints shared by every trajectory. These constraints let the "
-                "pass combine equivalent commuting Pauli rotations with arbitrary "
-                "angles and absorb resulting Clifford operations."
+                "Tracks stabilizer constraints from the all-zero initial state. "
+                "With detector postselection, the pass can also use constraints "
+                "that hold only on surviving shots. These constraints let it "
+                "combine equivalent commuting Pauli rotations with arbitrary "
+                "angles and absorb the resulting Clifford operations."
             ),
         },
         {
@@ -342,12 +343,12 @@ def define_env(env: Any) -> None:
             "python_name": "RemoveNoisePass",
             "summary": "Strips all noise from the HIR.",
             "detail": (
-                "Removes all stochastic noise and readout noise ops, and clears "
-                "the noise_sites, readout_noise side-tables and source_map. "
-                "Not included in the default pipeline, and not accepted by "
-                "compile(): run it on the traced HIR and lower the result. Used "
-                "internally by compute_reference_syndrome() to produce a noiseless "
-                "circuit copy for reference-shot extraction."
+                "Removes stochastic noise and readout noise while preserving "
+                "`source_map` entries for the remaining operations. "
+                "`compile()` rejects this pass because it changes the sampling "
+                "distribution. Run it on the traced HIR and call `lower()` to prepare "
+                "a noiseless program. `compute_reference_syndrome()` uses this pass "
+                "for the reference shot."
             ),
         },
         {
