@@ -23,7 +23,7 @@ def define_env(env: Any) -> None:
         """Render the published benchmark view and its no-JavaScript table."""
         asset_dir = "assets/performance/"
         view = json.loads((docs_dir / asset_dir / "simulator-throughput.json").read_text())
-        if view["format"] != "clifft-bench/throughput/v2":
+        if view["format"] != "clifft-bench/throughput/v3":
             raise ValueError(f"Unsupported throughput export format: {view['format']!r}")
         evidence = env.page.meta["throughput_evidence"]
         sources = {
@@ -68,13 +68,18 @@ def define_env(env: Any) -> None:
             return str(value)
 
         mode_meta = {
-            "packed": {
-                "key": "packed",
+            "records": {
+                "key": "records",
                 "label": "Packed samples",
                 "detail": "postselection off",
             },
-            "survivors": {
-                "key": "survivors",
+            "survivor-records": {
+                "key": "survivor-records",
+                "label": "Survivor records",
+                "detail": "postselection on",
+            },
+            "survivor-counts": {
+                "key": "survivor-counts",
                 "label": "Survivor counts",
                 "detail": "postselection on",
             },
@@ -84,13 +89,12 @@ def define_env(env: Any) -> None:
 
         # Positions and ticks use the supplied panel limits, even when a series is hidden.
         for panel in view["panels"]:
-            postselects = {row["postselect"] for row in panel["rows"]}
-            if postselects == {"off"}:
-                mode_key = "packed"
-            elif postselects == {"on"}:
-                mode_key = "survivors"
-            else:
-                raise ValueError(f"Mixed or unknown postselect values in panel {panel['title']!r}")
+            jobs = {row["job"] for row in panel["rows"]}
+            if len(jobs) != 1:
+                raise ValueError(f"Mixed or missing job values in panel {panel['title']!r}")
+            mode_key = next(iter(jobs))
+            if mode_key not in mode_meta:
+                raise ValueError(f"Unknown job {mode_key!r} in panel {panel['title']!r}")
 
             thread_counts = {
                 value["threads_requested"]
@@ -120,42 +124,66 @@ def define_env(env: Any) -> None:
                 for power in range(math.ceil(low), math.floor(high) + 1, step)
             ]
             simulators_present: set[str] = set()
+            panel_has_variability = False
             for row in panel["rows"]:
                 row["circuit_url"] = env.page.meta["throughput_circuits"][row["artifact_sha256"]]
                 semantics = row["semantics"]
-                if row["postselect"] == "off":
+                if row["job"] == "records":
                     row["postselection_summary"] = (
                         "Postselection off; returns all detectors and observables"
                     )
                 else:
-                    observable_index = semantics["observable_index"]
+                    output_kind = (
+                        "survivor records"
+                        if row["job"] == "survivor-records"
+                        else "survivor counts"
+                    )
                     if semantics.get("postselect_all_detectors"):
-                        prefix = "All-detector postselection (survivor counts)"
+                        prefix = f"All-detector postselection ({output_kind})"
                     elif semantics.get("postselection_detector_indices"):
                         count = len(semantics["postselection_detector_indices"])
-                        prefix = f"{count}-detector postselection (survivor counts)"
+                        prefix = f"{count}-detector postselection ({output_kind})"
                     else:
-                        prefix = "Postselection on (survivor counts)"
-                    row["postselection_summary"] = f"{prefix}; observable {observable_index}"
+                        prefix = f"Postselection on ({output_kind})"
+                    observable_index = semantics.get("observable_index")
+                    if observable_index is not None:
+                        row["postselection_summary"] = f"{prefix}; observable {observable_index}"
+                    else:
+                        row["postselection_summary"] = prefix
 
                 for value in row["values"]:
                     rate = value["median_attempted_shots_per_second"]
-                    if value["outcome"] != "unsupported":
+                    if value["outcome"] != "out of scope":
                         simulators_present.add(
                             series[value["variant_id"]]["simulator"]["implementation_id"]
                         )
+                    high_var = bool(value.get("high_variability"))
+                    value["high_variability"] = high_var
+                    sample_rates = value.get("sample_rates")
+                    value["sample_rates_label"] = (
+                        ", ".join(rate_detail(r) for r in sample_rates) if sample_rates else None
+                    )
                     if value["outcome"] == "measured":
+                        if high_var:
+                            panel_has_variability = True
                         value["position"] = 100 * (math.log10(rate) - low) / (high - low)
-                        value["label"] = rate_label(rate) + "/s"
+                        suffix = "\u2020" if high_var else ""
+                        value["label"] = rate_label(rate) + "/s" + suffix
             panel["simulators_present"] = sorted(simulators_present)
+            panel["has_high_variability"] = panel_has_variability
 
-        modes = [mode_meta[key] for key in ("packed", "survivors") if key in modes_seen]
+        modes = [
+            mode_meta[key]
+            for key in ("records", "survivor-records", "survivor-counts")
+            if key in modes_seen
+        ]
         core_options = [
             {"key": str(c), "label": "1 core" if c == 1 else f"{c} cores"}
             for c in sorted(cores_seen)
         ]
         default_mode = modes[0]["key"]
         default_cores = core_options[0]["key"]
+        any_high_variability = any(panel["has_high_variability"] for panel in view["panels"])
 
         templates = env.env.overlay(autoescape=True)
         templates.filters = {
@@ -177,6 +205,7 @@ def define_env(env: Any) -> None:
                 core_options=core_options,
                 default_mode=default_mode,
                 default_cores=default_cores,
+                any_high_variability=any_high_variability,
                 assets=posixpath.relpath(asset_dir, posixpath.dirname(env.page.url)) + "/",
             )
         )
@@ -292,10 +321,11 @@ def define_env(env: Any) -> None:
             "python_name": "RotationSimplificationPass",
             "summary": "Simplify arbitrary-angle Pauli rotations using known stabilizers.",
             "detail": (
-                "Uses the circuit's known all-zero initial state to track stabilizer "
-                "constraints shared by every trajectory. These constraints let the "
-                "pass combine equivalent commuting Pauli rotations with arbitrary "
-                "angles and absorb resulting Clifford operations."
+                "Tracks stabilizer constraints from the all-zero initial state. "
+                "With detector postselection, the pass can also use constraints "
+                "that hold only on surviving shots. These constraints let it "
+                "combine equivalent commuting Pauli rotations with arbitrary "
+                "angles and absorb the resulting Clifford operations."
             ),
         },
         {
@@ -342,11 +372,12 @@ def define_env(env: Any) -> None:
             "python_name": "RemoveNoisePass",
             "summary": "Strips all noise from the HIR.",
             "detail": (
-                "Removes all stochastic noise and readout noise ops, and clears "
-                "the noise_sites, readout_noise side-tables and source_map. "
-                "Not included in the default pipeline. Used internally by "
-                "compute_reference_syndrome() to produce a noiseless circuit copy "
-                "for reference-shot extraction."
+                "Removes stochastic noise and readout noise while preserving "
+                "`source_map` entries for the remaining operations. "
+                "`compile()` rejects this pass because it changes the sampling "
+                "distribution. Run it on the traced HIR and call `lower()` to prepare "
+                "a noiseless program. `compute_reference_syndrome()` uses this pass "
+                "for the reference shot."
             ),
         },
         {
@@ -358,11 +389,11 @@ def define_env(env: Any) -> None:
             "python_name": "DropNonUnitaryPass",
             "summary": "Drops non-evolution operations from the HIR.",
             "detail": (
-                "Removes MEASURE, CONDITIONAL_PAULI, NOISE, READOUT_NOISE, "
-                "DETECTOR, OBSERVABLE, and EXP_VAL ops and clears the matching "
-                "metadata. Not included in the default pipeline and not "
+                "Removes every op except T gates and phase rotations and clears "
+                "the matching metadata. Not included in the default pipeline and not "
                 "semantics-preserving; use only when intentionally querying a "
-                "unitary-only circuit skeleton."
+                "unitary-only circuit skeleton. Not accepted by compile(): run it "
+                "on the traced HIR and lower the result."
             ),
         },
     ]
