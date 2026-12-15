@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [0.15.0] - 2026-12-15
 
-Clifft 0.15.0 lets you decode measurements and apply feed-forward corrections in a single circuit, adds opt-in runtime Clifford frames to keep active width small when noise prevents T gates from cancelling, and lets repeated CPU sampling jobs calibrate once and reuse the chosen settings. See the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for a walkthrough from two-qubit teleportation to a Steane-encoded logical T gate with in-circuit syndrome decoding.
+Clifft 0.15.0 introduces an opt-in runtime Clifford frame (`runtime_frame="auto"` or `True` in `clifft.compile()`) that keeps active width small when noise breaks T-gate cancellation and unlocks classical feed-forward with in-circuit decoding. The release also adds reusable CPU execution calibration and broader trajectory sharing on ordinary plans, laying the groundwork for consolidated automatic plan selection in v0.16.0. See [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) for the release overview and the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for an end-to-end feed-forward walkthrough.
 
 ### Added
 
