@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [0.15.0] - 2026-12-15
 
-Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every non-identity unitary gate Clifft supports and adds in-circuit decoding of measurement outcomes. The new opt-in runtime Clifford frame supports non-Pauli corrections and can reduce active width when noise prevents T gates from cancelling. CPU sampling can now reuse calibrated settings and share trajectories on more circuits. See [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) for the release overview and the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for a walkthrough of in-circuit syndrome decoding.
+Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every supported non-identity unitary gate and adds in-circuit decoding of measurement outcomes. An opt-in runtime Clifford frame (`runtime_frame="auto"` or `True` in `clifft.compile()`) supports non-Pauli corrections and can reduce active width when noise prevents T gates from cancelling, while Pauli feedback and computed record bits work with the default settings. The release also adds reusable CPU execution calibration and broader trajectory sharing on ordinary plans. See [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) for the release overview and the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for an end-to-end feed-forward walkthrough.
 
 ### Added
 

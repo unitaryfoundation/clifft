@@ -2,39 +2,41 @@
 
 **Release date:** December 15, 2026 <!-- TODO: update date to final v0.15.0 release date -->
 
-When you teleport a $T$ gate, a measurement tells you whether to apply an
-$S$ correction. Clifft 0.15.0 extends classical feed-forward beyond Pauli
-corrections to every non-identity unitary gate Clifft supports. You can now
-decode a noisy logical measurement and apply the correction in one circuit.
+Clifft 0.15.0 introduces an opt-in **runtime Clifford frame**
+(`runtime_frame="auto"` or `True` in `clifft.compile()`), extends classical
+feed-forward beyond Pauli corrections to every non-identity unitary gate Clifft
+supports, and adds in-circuit decoding of measurement outcomes.
 
-The same opt-in **runtime Clifford frame** that tracks the conditional $S$
-gate can also shrink the active state in noisy circuits. A Pauli fault can
-turn a $T$ rotation into $T^\dagger$, so here too the two branches differ
-by a Clifford gate.
+The runtime Clifford frame connects the release's two headline features through
+one identity: flipping the sign of a $T$ rotation differs from the unflipped
+branch by a Clifford gate ($T^\dagger = S^\dagger T$). Whether that sign change
+comes from a Pauli fault breaking $T$-gate cancellation or from a teleportation
+measurement requesting a conditional $S$ correction, Clifft can track it on a
+compact per-shot Clifford frame instead of widening the dense active state.
 
-For repeated CPU sampling jobs, you can also calibrate once and reuse the
-settings. More circuits now benefit from shared trajectory execution by
-default.
+This release also adds reusable CPU execution calibration (`execution="tune"`
+and `execution=result.execution`) and broader trajectory sharing on ordinary
+plans.
 
 ## Smaller active states on noisy T regions
 
-Clifft stores $2^k$ amplitudes for an active width of $k$ qubits. Two $T$
-rotations that cancel in a noiseless circuit can cost an extra active qubit
-if a fault flips the sign of one rotation on some shots. Across a whole
-layer of a magic-state factory, those extra qubits can make simulation
-prohibitively expensive.
+In Clifft's default compiled mode, all Clifford structure is folded offline so
+each shot evolves only a $2^k$-amplitude active state. Noise or random
+measurement outcomes can disrupt that model: two commuting $T$ rotations that
+cancel in a noiseless circuit may cancel on only some shots once a fault flips
+one sign, forcing the static planner to keep an extra active qubit. Across a
+layer of a noisy magic-state factory, those extra qubits can make dense
+simulation intractable.
 
-Since $T^\dagger = S^\dagger T$, Clifft can simplify commuting $T$ rotations
-at compile time with their signs fixed, then track an $S^\dagger$ correction
-on the shots where a $T$ becomes $T^\dagger$. The runtime Clifford frame
-stores these corrections separately from the dense active state. Clifft
-can reduce regions with up to 2,048 independent rotation axes this way.
-Measurements and resets can free those coordinates for the next round.
+Because $T^\dagger = S^\dagger T$, the compiler can reduce commuting $T$
+regions (up to 2,048 independent axes) with fixed signs and defer the
+shot-dependent Clifford corrections to a runtime Clifford frame. Measurements
+and resets retire or release fixed frame coordinates so repeated factory rounds
+do not accumulate width.
 
-Consider a Bell pair. The phases from `T 0` and `T_DAG 1` cancel on both
-$|00\rangle$ and $|11\rangle$. An $X$ error on qubit 0 changes those
-components to $|10\rangle$ and $|01\rangle$, so the gates now leave a
-relative phase of $\pi/2$.
+On the noisy Bell pair below, `T 0` and `T_DAG 1` cancel on $|00\rangle$ and
+$|11\rangle$, but an `X_ERROR` on qubit 0 flips the relative phase into a
+Clifford correction:
 
 ```python
 import clifft
@@ -56,11 +58,11 @@ assert frame.original_plan.uses_runtime_frame
 assert frame.original_plan.peak_active_width == 0
 ```
 
-The ordinary plan reserves one active qubit for the shots with an error.
-The frame absorbs the remaining Clifford phase, so the peak active width
-drops to **zero**. We use `runtime_frame=True` here because `"auto"` keeps the
-ordinary plan on this tiny circuit, where updating a frame can cost more
-than it saves.
+The ordinary plan reserves one active qubit for the faulty shots, whereas the
+runtime frame absorbs the Clifford phase and drops peak active width from 1 to
+0. We pass `runtime_frame=True` here because `"auto"` keeps the ordinary plan
+on a tiny circuit where per-shot frame updates cost more than a 1-qubit active
+state.
 
 Runtime-frame plans run on both the scalar and shared CPU executors and support
 fixed-fault sampling, exact record probabilities, and `EXP_VAL` probes. Inspect
@@ -72,14 +74,19 @@ for details and limits.
 
 ## Conditioned gates and in-circuit decoding
 
-In $T$-gate teleportation, the circuit itself specifies the correction.
-Measuring qubit 0 leaves the data on qubit 1 with $T$ applied for outcome
-0 or $T^\dagger$ for outcome 1. Because $S T^\dagger = T$, applying $S$
-only on outcome 1 gives the same $T$ gate on both branches.
+Clifft already supported Pauli feed-forward via `CX` and `CZ`. Version 0.15.0
+adds `CY` and inverted controls (`!rec[-1]`), extends `C`-prefixed
+[conditioned gates](../reference/gates.md#conditioned-gates) (with syntax
+inspired by [Magna](../acknowledgments.md#magna)) to every supported
+non-identity unitary gate, and adds
+[computed record bits](../reference/gates.md#computed-record-bits) (`MPARITY`,
+`CONTROL_TABLE`, `MCONTROL`) for corrections that depend on multiple
+measurements.
 
-Clifft's `C`-prefixed [conditioned gates](../reference/gates.md#conditioned-gates)
-follow the syntax of [Magna](../acknowledgments.md#magna). Here
-`CS rec[-1] 1` applies $S$ to qubit 1 when the latest measurement is 1.
+Pauli feedback and computed record bits work with the default
+`runtime_frame=False`. Non-Pauli corrections such as `CS` or `CR_Z` require
+`runtime_frame="auto"` or `True` in `clifft.compile()`, both of which enable
+frame planning at any width for these gates:
 
 ```python
 import clifft
@@ -96,37 +103,29 @@ assert program.original_plan.uses_runtime_frame
 assert program.original_plan.peak_active_width == 1
 ```
 
-For non-Pauli corrections such as `CS` or `CR_Z`, set `runtime_frame="auto"`
-or `True` in `clifft.compile()`. Both enable frame planning at any width for
-these gates. A conditioned Clifford updates the frame without adding an
-active qubit. A conditioned non-Clifford rotation can increase the active
-width only on shots where the condition holds.
+In this two-qubit $T$-gate teleportation circuit, measuring qubit 0 leaves
+qubit 1 with $T$ or $T^\dagger$, and `CS rec[-1] 1` restores $T$ on the
+$m = 1$ branch since $S T^\dagger = T$. Conditioned Clifford gates update the
+frame without promoting dense coordinates; conditioned non-Clifford gates
+promote a coordinate only on shots where the condition fires.
 
-The compiler can also reschedule independent teleportations. One of our
-[test circuits](https://github.com/unitaryfoundation/clifft/blob/13d0c24bd47895fc6e397f051d7f1c05b34170b2/tests/python/test_conditioned_gates.py#L571-L596)
-prepares 60 magic states before measuring any of them. By consuming each
-state before preparing the next, Clifft simulates **60 noiseless $T$
-teleportations with just one active qubit**.
-
-What if the correction depends on several noisy measurements? You can
-compute their parity with `MPARITY` or use `CONTROL_TABLE` and `MCONTROL` to
-look up a decoded result. These [computed record bits](../reference/gates.md#computed-record-bits)
-and Pauli feedback both work with the default `runtime_frame=False`.
-
-The [T Gate Teleportation tutorial](../guide/t-gate-teleportation.md)
-extends the two-qubit example to a logical $T$ gate in the Steane code.
-A single readout error flips the raw parity, but the decoder corrects any
-single error. When each of the seven readout bits flips independently with
-probability 1%, decoding reduces the
-[probability of a wrong correction](../guide/t-gate-teleportation.md#comparing-failure-rates-under-independent-readout-noise)
-**from 6.59% to 0.20%**.
+The compiler also commutes rotations across conditioned gates and reschedules
+independent teleportations to reuse active qubits—simulating **60 layered
+noiseless $T$ teleportations at peak active width 1**. For logical circuits
+with noisy measurements, follow the new
+[T Gate Teleportation tutorial](../guide/t-gate-teleportation.md): lifting
+teleportation to the `[[7, 1, 3]]` Steane code and replacing raw parity
+(`MPARITY`) with an in-circuit syndrome lookup decoder (`CONTROL_TABLE` /
+`MCONTROL`) drops the
+[wrong-correction probability](../guide/t-gate-teleportation.md#comparing-failure-rates-under-independent-readout-noise)
+at 1% independent readout noise from **6.59% to 0.20%**.
 
 ## Reusable CPU calibration and broader sharing
 
-If you sample the same circuit repeatedly, you can now pay the cost of
-calibration just once. Use `execution="tune"` in place of `batch_size="tune"`
-on the first call, then pass the chosen settings to later calls. Calibration
-now compares noise preparation and grouping alongside batching and sharing.
+For repeated CPU sampling runs on the same circuit, v0.15.0 replaces
+`batch_size="tune"` with `execution="tune"`. Calibration now compares noise
+preparation and grouping alongside batching and sharing, and returns a reusable
+`result.execution` configuration so you pay the calibration cost once:
 
 ```python
 import clifft
@@ -139,11 +138,11 @@ reused = clifft.sample(program, shots=10_000, seed=43, execution=tuned.execution
 assert reused.execution == tuned.execution
 ```
 
-More shots can now share the work of evolving the active state. When a qubit
-becomes active, Clifft can track sign differences between shots in the Pauli
-frame and keep those shots together. This lets Clifft automatically use
+Separately, ordinary plans now absorb symbolic dormant-coordinate promotion
+signs directly into the Pauli frame, cutting shared-trajectory group splits and
+enabling automatic
 [shared trajectory execution](../guide/cpu-execution.md#shared-trajectory-execution)
-on wider circuits even with runtime Clifford frames disabled. See
+on wider circuits even with `runtime_frame=False`. See
 [Budgeted calibration](../guide/cpu-execution.md#budgeted-calibration) and the
 [release notes](https://github.com/unitaryfoundation/clifft/blob/main/CHANGELOG.md)
 for the three v0.15.0 breaking changes (`execution="tune"`, `compile()` pass
@@ -157,7 +156,16 @@ restrictions, and near-$T$ angle canonicalization).
 
 ## Looking ahead to v0.16.0
 
-The best plan can depend on whether you need full measurement records,
-syndromes, or just a survivor count. In v0.16.0 we plan to make frame
-selection automatic by default so Clifft can weigh the cost of per-shot
-frame updates against the savings for the outputs you request.
+In v0.15.0, `runtime_frame=False` remains the default. Over recent releases,
+Clifft has accumulated several strong planning and execution mechanisms—local
+optimization and scheduling, global sampling reconstruction, runtime Clifford
+frames, and shared CPU execution—that currently live in related but partially
+separate flows. Those flows interact: a local rewrite that narrows an ordinary
+plan can split a commuting $T$ region that a runtime frame needs, and the best
+plan can depend on whether you request full measurement records, syndromes, or
+survivor counts.
+
+In v0.16.0, we plan to consolidate these optimization, planning, and execution
+flows behind automatic plan selection—making `runtime_frame="auto"` part of the
+default `clifft.compile()` path so Clifft chooses the right strategy for your
+requested outputs automatically, without manual tuning.

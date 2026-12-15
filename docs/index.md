@@ -104,21 +104,18 @@ For QEC workflows, Clifft also supports detector-based post-selection, survivor 
 
 ## What's New in 0.15.0
 
-Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections.
-You can now decode several measurements inside a circuit and use the result
-to [apply a conditional gate](reference/gates.md#conditioned-gates), such as
-the $S$ correction in $T$-gate teleportation.
-
-For non-Pauli corrections, enable the new
+Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every
+supported non-identity unitary gate ([conditioned gates](reference/gates.md#conditioned-gates)
+such as `CS` and `CR_Z`) and adds [computed record bits](reference/gates.md#computed-record-bits)
+(`MPARITY`, `CONTROL_TABLE`, `MCONTROL`) for in-circuit decoding. Pauli
+feedback and computed record bits work with the default settings, while
+non-Pauli corrections use the new opt-in
 [runtime Clifford frame](guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions)
-with `runtime_frame="auto"` or `True` in `clifft.compile()`. It can also reduce
-active width when noise prevents $T$ gates from cancelling. Pauli feedback
-and [in-circuit decoding](reference/gates.md#computed-record-bits) work with
-the default settings.
-
-CPU sampling now shares trajectories on more circuits and lets you
-[calibrate once and reuse the settings](guide/cpu-execution.md#reusing-a-calibrated-configuration)
-across repeated runs. <!-- TODO: add RC1 benchmark summary/link once reviewed -->
+(`runtime_frame="auto"` or `True` in `clifft.compile()`), which can also shrink
+active width when noise breaks $T$-gate cancellation. The release also adds
+[reusable CPU execution calibration](guide/cpu-execution.md#reusing-a-calibrated-configuration)
+(`execution="tune"` / `execution=result.execution`) and broader trajectory
+sharing on ordinary plans. <!-- TODO: add RC1 benchmark summary/link once reviewed -->
 
 Read [Runtime Clifford Frames and Feed-Forward](updates/runtime-clifford-frames.md)
 for the release overview, follow the new
