@@ -80,9 +80,22 @@
         entry.hidden = !checkedSims.has(entry.dataset.simulator);
       });
 
+      panels.forEach((panel) => {
+        const footnote = panel.querySelector("[data-variability-footnote]");
+        if (!footnote) return;
+        const hasVisibleFlag = [...panel.querySelectorAll('.throughput-entry[data-variability="true"]')]
+          .some((entry) => !entry.hidden);
+        footnote.hidden = !hasVisibleFlag;
+      });
+
       if (announce) {
         const shownInView = [...presentSims].filter((id) => checkedSims.has(id)).length;
-        const modeText = activeMode === "survivors" ? "survivor counts" : "packed samples";
+        const modeNames = {
+          records: "packed samples",
+          "survivor-records": "survivor records",
+          "survivor-counts": "survivor counts",
+        };
+        const modeText = modeNames[activeMode] || activeMode;
         const coreText = activeCores === "1" ? "1 core" : `${activeCores} cores`;
         status.textContent = shownInView
           ? `Showing ${modeText} on ${coreText}: ${shownInView} of ${presentSims.size} measured simulators selected. Panel scales are unchanged.`
