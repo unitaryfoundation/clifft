@@ -23,6 +23,7 @@ Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every s
 
 ### Performance
 
+- Measured default-mode speedups over v0.14 of 31.3x (1 core) and 19.5x (8 cores) on `BT27`, 3.06x / 2.57x on `BT81`, 20%-43% on fold-transversal `d=3`, and 14%-23% on cultivation `d=3`, with 41 of 76 matched pairs within 2% and a code-placement regression on `Draper adder m16` (-18.6% / -8.4%); see [Performance](https://unitaryfoundation.github.io/clifft/stable/guide/performance/#changes-in-v015).
 - Absorbed symbolic dormant-coordinate promotion signs into the Pauli frame on ordinary plans, reducing shared-trajectory group splits and enabling automatic sharing on wider circuits. This preserves sampling distributions while potentially changing individual fixed-seed samples, by @bachase-agent in [#788](https://github.com/unitaryfoundation/clifft/pull/788).
 - Commuted and fused rotations across conditioned gates and rescheduled independent teleportations to reuse active qubits; in a test with 60 noiseless T teleportations written in layers, the scheduled circuit needs just one active qubit at a time, by @bachase-agent in [#819](https://github.com/unitaryfoundation/clifft/pull/819), [#821](https://github.com/unitaryfoundation/clifft/pull/821), and [#838](https://github.com/unitaryfoundation/clifft/pull/838).
 - Carried axis signs on conditional Clifford turns to preserve trajectory sharing in runtime Clifford frames, and enabled automatic sharing for frame plans with `EXP_VAL` outputs, by @bachase-agent in [#818](https://github.com/unitaryfoundation/clifft/pull/818) and [#831](https://github.com/unitaryfoundation/clifft/pull/831).
@@ -38,6 +39,7 @@ Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every s
 
 ### Documentation
 
+- Added the [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) development blog post, upgraded the Performance guide and interactive throughput widget to `clifft-bench/throughput/v3` (adding survivor records and repetition variability flags), and refreshed `README.md` for v0.15.0, by @bachase-agent in [#849](https://github.com/unitaryfoundation/clifft/pull/849).
 - Added the [T Gate Teleportation with Classical Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) tutorial, the [Runtime Clifford Frames](https://unitaryfoundation.github.io/clifft/stable/theory/runtime-clifford-frame/) theory guide, and refreshed compilation, pass, and CPU execution documentation for v0.15.0, by @bachase-agent in [#778](https://github.com/unitaryfoundation/clifft/pull/778), [#846](https://github.com/unitaryfoundation/clifft/pull/846), and [#848](https://github.com/unitaryfoundation/clifft/pull/848).
 
 ## [0.14.0] - 2026-11-24
