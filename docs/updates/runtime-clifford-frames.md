@@ -150,32 +150,27 @@ restrictions, and near-$T$ angle canonicalization).
 
 ## Release benchmark results
 
-![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal (+20% to +43%), and cultivation d=3 (+14% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/updates/v015-vs-v014-light.png#only-light)
-![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal (+20% to +43%), and cultivation d=3 (+14% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/updates/v015-vs-v014-dark.png#only-dark)
+![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal d=3 (+18% to +43%), and cultivation d=3 (+12% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/updates/v015-vs-v014-light.png#only-light)
+![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal d=3 (+18% to +43%), and cultivation d=3 (+12% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/updates/v015-vs-v014-dark.png#only-dark)
 
 On the AWS `m7a.4xlarge` CPU release suite using Clifft's default settings
 (`runtime_frame=False`, `execution="auto"`), v0.15.0 stays within ±2% of v0.14
 on 41 of 76 matched circuit, output-mode, and core pairs while delivering
-notable ordinary-plan sharing gains:
+notable ordinary-plan trajectory-sharing gains:
 
 - **Code-switching (`BT27`, `BT81`):** **31.3x** (1 core) and **19.5x** (8
   cores) on `BT27`, and **3.06x** / **2.57x** on `BT81` packed samples.
-- **Fold-transversal and `d=3` cultivation:** **20%–43%** faster on
+- **Fold-transversal and `d=3` cultivation:** **18%–43%** faster on
   `Fold-transversal d=3`, **24%–29%** faster on postselected `Fold-transversal
-  d=5`, and **14%–23%** faster on `Cultivation d=3`.
+  d=5`, and **12%–23%** faster on `Cultivation d=3`.
 - **Known regression (`Draper adder m16`):** packed-record throughput dropped
-  **18.6%** on one core and **8.4%** on eight cores due to code-placement
-  sensitivity in the packed row writer loop.
-- **Peer comparisons across three output modes:** Clifft leads Tsim 1.1.0 on
-  **16/16** eight-core packed-sample circuits (**13/16** on one core), **9/10**
-  survivor-record circuits, and **10/10** survivor-count circuits, and leads
-  SymFT 2026.10.8 on **7/7** survivor-count circuits. xtim 4.4.0 expanded its
-  supported circuits and leads on the cultivation-injection, pure surface-code,
-  and `Fold-transversal d=5` workloads it supports.
+  **18.6%** on one core and **8.4%** on eight cores; local profiling implicates
+  code placement of the packed row writer loop rather than an algorithmic
+  change.
 
 Explore the updated interactive throughput chart (now including **Survivor
-records** alongside **Packed samples** and **Survivor counts**) in the
-[Performance guide](../guide/performance.md).
+records** alongside **Packed samples** and **Survivor counts**) and peer
+comparisons in the [Performance guide](../guide/performance.md).
 
 ## Looking ahead to v0.16.0
 

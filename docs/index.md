@@ -116,7 +116,7 @@ active width when noise breaks $T$-gate cancellation. The release also adds
 [reusable CPU execution calibration](guide/cpu-execution.md#reusing-a-calibrated-configuration)
 (`execution="tune"` / `execution=result.execution`) and broader trajectory
 sharing on ordinary plans, speeding up code-switching circuits by up to
-[31.3x on one core and fold-transversal circuits by 20%–43%](guide/performance.md#changes-in-v015).
+[31.3x on one core and fold-transversal d=3 by 18%–43%](guide/performance.md#changes-in-v015).
 
 Read [Runtime Clifford Frames and Feed-Forward](updates/runtime-clifford-frames.md)
 for the release overview, follow the new

@@ -37,92 +37,67 @@ Clifft's speed has progressed since v0.1.
 
 ## CPU simulator throughput
 
-The [`clifft-bench`](https://github.com/unitaryfoundation/clifft-bench)
-suite measures attempted shots per second across 18 complete circuits on one
-and eight physical CPU cores in three sampling modes:
+Compare attempted shots per second on one or eight physical CPU cores from
+[`clifft-bench`](https://github.com/unitaryfoundation/clifft-bench), with
+Clifft running its default settings (`clifft.compile()`, `execution="auto"`,
+`runtime_frame=False`). Choose the output mode you need:
 
 - **Packed samples (postselection off):** return bit-packed detector and
-  observable records for every shot (all 18 circuits).
+  observable records for every shot (18 circuits).
 - **Survivor records (postselection on):** discard shots that trigger
   postselected detectors and return bit-packed records for surviving shots
-  (10 postselected circuits).
-- **Survivor counts (postselection on):** discard rejected shots and return
-  accepted and logical-error counts (10 postselected circuits; native for
-  Clifft and SymFT, derived from packed survivor rows inside the timer for
-  Tsim and xtim).
+  (10 circuits).
+- **Survivor counts (postselection on):** return accepted and logical-error
+  counts for those same 10 circuits (native for Clifft and SymFT; derived from
+  packed survivor rows inside the timer for Tsim and xtim).
 
-Clifft runs with its default compiler and sampling settings (`clifft.compile()`,
-`execution="auto"`, `runtime_frame=False`) and no per-circuit manual tuning.
-Each cell below counts how many circuits Clifft won out of those measured by
-both simulators (a dash means no paired measurement):
-
-| Peer | Packed samples, 1c / 8c | Survivor records, 1c / 8c | Survivor counts, 1c / 8c |
-| --- | ---: | ---: | ---: |
-| Tsim 1.1.0 | 13/16 / 16/16 | 9/10 / 9/10 | 10/10 / 10/10 |
-| xtim 4.4.0 | 2/10 / 4/10 | 0/6 / 1/6 | 2/6 / 2/6 |
-| SymFT 2026.10.8 | — | — | 7/7 / 7/7 |
-| Stim 1.16.0 | 1/1 / — | — | — |
-
-Clifft runs all 18 circuits across every mode and core budget, including
-coherent-noise, Quantum Volume, and arithmetic circuits outside `xtim`'s
-Clifford+$T$ scope. Against `Tsim 1.1.0`, Clifft leads on every paired
-eight-core packed-sample circuit and every survivor-count circuit (`Tsim`
-timed out on `BT27` and edges ahead on one-core packed `Surface code d7, r7`,
-`Draper adder`, and `Cain d=9`, and on `Surface code d7, r7` survivor records).
-`xtim 4.4.0` leads on the cultivation-injection, pure surface-code, and
-`Fold-transversal d=5` circuits it supports, while Clifft leads on
-`Reed–Muller`, `Cain d=5`, `15-to-1 distillation` survivor counts, and
-eight-core `BT81` and `End-to-end cultivation d=5` (`xtim` timed out during
-`Cain d=9` setup). For an earlier 16-core comparison against dedicated
-statevector simulators (`Qiskit Aer`, `qsim`, and `Qulacs`) up to `QV28`, see
-the [Quantum Volume experiment](https://github.com/unitaryfoundation/clifft-bench/blob/566924f2638a04d87cffa5930a91f3b4b3a48ee7/experiments/qv/README.md).
-
-Explore individual circuits below: switch between **Packed samples**,
-**Survivor records**, and **Survivor counts**, toggle **1 core** or
-**8 cores**, or filter simulators. **Each panel uses its own logarithmic
-scale** (kept fixed as you toggle simulators). Medians marked with `†` had
-more than 5% spread between their fastest and slowest timed repetitions and
-have their 8-core / 1-core speedup withheld. Hover, focus, or tap any point
-for compile time, warmup, active width, repetition rates, and 8-core speedup,
-or open the table below the chart for every measurement.
+**Each panel uses its own logarithmic scale** (kept fixed as you toggle
+simulators). Medians marked with `†` had more than 5% spread between their
+fastest and slowest timed repetitions and have their 8-core / 1-core speedup
+withheld. Hover, focus, or tap any point for compile time, warmup, active
+width, repetition rates, and 8-core speedup, or open the table below the chart
+for every measurement.
 
 {{ throughput_widget() }}
 
-### Comparing with Stim on Clifford circuits
+??? info "Measurement setup and Stim tradeoff"
 
-On the pure-Clifford `Surface code d7, r7` circuit, Clifft and the other
-compiled samplers outpace Stim on steady-state throughput, which can be
-misleading without the setup tradeoff. Stim's `compile_detector_sampler()`
-propagates a Pauli frame through the circuit's gate layers per batch with
-minimal setup (~1 ms, single-threaded), whereas Clifft precomputes the exact
-fault-to-detector and observable maps ahead of time and samples sparse noise
-directly at active width `0` (and can scale across cores or discard failing
-shots early in survivor-count mode). Compiled fault-map sampling therefore wins
-on large shot counts, while Stim avoids compilation overhead on small shot
-counts or one-off circuits.
+    Rates report median attempted shots per second across three timed repetitions
+    of at least 15 seconds each, measured after compilation and one full warmup
+    call (both reported separately in the widget details and data table). Work
+    deferred until later calls, such as lazy plan construction, remains inside the
+    timed window.
 
-### Measurement setup
+    Each case runs in a fresh worker process pinned to one or eight physical CPU
+    cores on AWS `m7a.4xlarge` (AMD EPYC 9R14, Ubuntu 24.04) with a 32 GiB memory
+    limit. All simulators run in the same execution covering **Clifft 0.15**,
+    **Clifft 0.14**, **Tsim 1.1.0**, **xtim 4.4.0**, **SymFT 2026.10.8**, and
+    **Stim 1.16.0**; see the
+    [Clifft v0.15 results](https://github.com/unitaryfoundation/clifft-bench/tree/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401),
+    [review summary](https://github.com/unitaryfoundation/clifft-bench/blob/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401/report/review.md),
+    [aggregate peer overview](https://github.com/unitaryfoundation/clifft-bench#how-does-clifft-compare-with-other-simulators),
+    and [benchmark contract](https://github.com/unitaryfoundation/clifft-bench/blob/6b491942bedf3e0ca9e507a09ed982bc48f396e7/docs/benchmark-contract.md)
+    for exact software commits, environments, and timing boundaries. For an
+    earlier 16-core comparison against dedicated statevector simulators
+    (`Qiskit Aer`, `qsim`, and `Qulacs`) up to `QV28`, see the
+    [Quantum Volume experiment](https://github.com/unitaryfoundation/clifft-bench/blob/566924f2638a04d87cffa5930a91f3b4b3a48ee7/experiments/qv/README.md).
 
-Rates report median attempted shots per second across three timed repetitions
-of at least 15 seconds each, measured after compilation and one full warmup
-call (both reported separately in the widget details and data table). Work
-deferred until later calls, such as lazy plan construction, remains inside the
-timed window.
-
-Each case runs in a fresh worker process pinned to one or eight physical CPU
-cores on AWS `m7a.4xlarge` (AMD EPYC 9R14, Ubuntu 24.04) with a 32 GiB memory
-limit. All simulators run in the same execution covering **Clifft 0.15**,
-**Clifft 0.14**, **Tsim 1.1.0**, **xtim 4.4.0**, **SymFT 2026.10.8**, and
-**Stim 1.16.0**; see the
-[Clifft v0.15 results](https://github.com/unitaryfoundation/clifft-bench/tree/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401),
-[review summary](https://github.com/unitaryfoundation/clifft-bench/blob/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401/report/review.md),
-and [benchmark contract](https://github.com/unitaryfoundation/clifft-bench/blob/6b491942bedf3e0ca9e507a09ed982bc48f396e7/docs/benchmark-contract.md)
-for exact software commits, environments, and timing boundaries.
+    **Comparing with Stim on Clifford circuits:** On the pure-Clifford
+    `Surface code d7, r7` circuit, Clifft and the other compiled samplers
+    outpace Stim on steady-state throughput, which can be misleading without
+    the setup tradeoff. Stim's `compile_detector_sampler()` propagates a Pauli
+    frame through the circuit's gate layers per batch with minimal compilation
+    overhead (single-threaded), whereas Clifft precomputes the exact
+    fault-to-detector and observable maps ahead of time and samples sparse
+    noise directly at active width `0` (and can scale across cores or discard
+    failing shots early in survivor-count mode). Compiled fault-map sampling
+    therefore wins on large shot counts, while Stim avoids compilation
+    overhead on small shot counts or one-off circuits.
 
 ## Changes in v0.15
 
-![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal (+20% to +43%), and cultivation d=3 (+14% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/performance/release-change-light.png#only-light)
-![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal (+20% to +43%), and cultivation d=3 (+14% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/performance/release-change-dark.png#only-dark)
+![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal d=3 (+18% to +43%), and cultivation d=3 (+12% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/performance/release-change-light.png#only-light)
+![Clifft v0.15 throughput ratios over v0.14 across packed samples, survivor records, and survivor counts on one and eight cores side by side: major speedups on BT27 (31.3x / 19.5x), BT81 (3.06x / 2.57x), fold-transversal d=3 (+18% to +43%), and cultivation d=3 (+12% to +23%), with most other pairs within 2% and a regression on Draper adder (-18.6% / -8.4%)](../assets/performance/release-change-dark.png#only-dark)
 
 Because `runtime_frame=False` remains the default in v0.15, the default-settings
 release comparison reflects ordinary-plan improvements rather than opt-in
@@ -136,14 +111,13 @@ signs into the Pauli frame:
   delivering **31.3x** on one core and **19.5x** on eight cores for `BT27` and
   **3.06x** / **2.57x** for `BT81`.
 - **Fold-transversal and `d=3` cultivation:** fewer trajectory group splits
-  speed up `Fold-transversal d=3` by **20%–43%**, `Fold-transversal d=5` by
-  **24%–29%** on postselected modes, and `Cultivation d=3` by **14%–23%**.
+  speed up `Fold-transversal d=3` by **18%–43%**, `Fold-transversal d=5` by
+  **24%–29%** on postselected modes, and `Cultivation d=3` by **12%–23%**.
 - **Known regression on `Draper adder m16`:** packed-record throughput fell by
   **18.6%** on one core and **8.4%** on eight cores (with ~7% one-core dips on
   packed `Cultivation d=5` and `Color-code 85q` distillation that flatten out
-  on eight cores). Investigation traced the Draper adder sensitivity to code
-  placement of the packed row writer loop in the release wheel rather than an
-  algorithmic change.
+  on eight cores). Local profiling implicates code placement of the packed row
+  writer loop in the release wheel rather than an algorithmic change.
 
 ## Performance over time
 
