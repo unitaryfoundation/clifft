@@ -102,22 +102,26 @@ For QEC workflows, Clifft also supports detector-based post-selection, survivor 
 [Quick Start](getting-started/quickstart.md){ .md-button .md-button--primary }
 [Try the Playground]({{ playground_url }}){ .md-button }
 
-## What's New in 0.14.0
+## What's New in 0.15.0
 
-Clifft 0.14.0 brings two major performance features—inspired by QuEra's
-[Tsim](acknowledgments.md#tsim)—into the default compilation and sampling path:
-[global sampling reconstruction](guide/compilation.md#global-reconstruction-for-sampling)
-builds narrower plans for the outputs you request, and
-[shared trajectory execution](guide/cpu-execution.md#shared-trajectory-execution)
-reuses active-state evolution across shots that follow the same path while
-pruning failed postselected shots early. The release also adds
-[selective and bit-packed decoder outputs](guide/simulation.md#select-and-pack-outputs)
-(`clifft.sample_detectors()`, `bit_packed=True`), default active-width
-scheduling, and runtime AVX2/AVX-512 batch dispatch, delivering an
-[11.1x median speedup on one core and 9.83x on eight cores over v0.13](guide/performance.md#changes-in-v014).
+Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every
+supported non-identity unitary gate ([conditioned gates](reference/gates.md#conditioned-gates)
+such as `CS` and `CR_Z`) and adds [computed record bits](reference/gates.md#computed-record-bits)
+(`MPARITY`, `CONTROL_TABLE`, `MCONTROL`) for in-circuit decoding. Pauli
+feedback and computed record bits work with the default settings, while
+non-Pauli corrections use the new opt-in
+[runtime Clifford frame](guide/compilation.md#runtime-clifford-frame-for-noisy-t-regions)
+(`runtime_frame="auto"` or `True` in `clifft.compile()`), which can also shrink
+active width when noise breaks $T$-gate cancellation. The release also adds
+[reusable CPU execution calibration](guide/cpu-execution.md#reusing-a-calibrated-configuration)
+(`execution="tune"` / `execution=result.execution`) and broader trajectory
+sharing on ordinary plans, speeding up code-switching circuits by up to
+[31.3x on one core and fold-transversal d=3 by 18%–43%](guide/performance.md#changes-in-v015).
 
-Read [Smaller Plans, Shared Trajectories](updates/smaller-plans-shared-trajectories.md)
-for the release walkthrough and examples, and the
+Read [Runtime Clifford Frames and Feed-Forward](updates/runtime-clifford-frames.md)
+for the release overview, follow the new
+[T Gate Teleportation tutorial](guide/t-gate-teleportation.md) for a hands-on
+walkthrough, and see the
 [release notes](https://github.com/unitaryfoundation/clifft/blob/main/CHANGELOG.md)
 for changed defaults and compatibility details. Earlier releases are covered
 in the [development blog](updates/index.md).

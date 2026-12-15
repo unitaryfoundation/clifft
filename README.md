@@ -78,14 +78,14 @@ compiler keeps the active quantum state small and shares state evolution across
 shots following the same trajectory, scaling cleanly across CPU cores.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unitaryfoundation/clifft-bench/eeff4d28344f2c95d7b80e76db4f4513eed28dec/reporting/figures/web/simulator-throughput-packed-dark.png">
-  <img src="https://raw.githubusercontent.com/unitaryfoundation/clifft-bench/eeff4d28344f2c95d7b80e76db4f4513eed28dec/reporting/figures/web/simulator-throughput-packed-light.png" alt="Packed detector and observable sample throughput in attempted shots per second for Clifft 0.14, xtim, Stim, and Tsim on one and eight physical CPU cores side by side">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/unitaryfoundation/clifft-bench/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401/report/simulator-throughput-packed-dark.png">
+  <img src="https://raw.githubusercontent.com/unitaryfoundation/clifft-bench/6b491942bedf3e0ca9e507a09ed982bc48f396e7/results/release-v1/0.15.0rc1-20261215-1401/report/simulator-throughput-packed-light.png" alt="Packed detector and observable sample throughput in attempted shots per second for Clifft 0.15, xtim 4.4.0, Stim 1.16.0, and Tsim 1.1.0 on one and eight physical CPU cores side by side">
 </picture>
 
 See the [Performance guide](https://unitaryfoundation.github.io/clifft/stable/guide/performance/)
-for the interactive throughput chart (including postselected survivor counts,
-simulator filtering, and per-workload details), release-over-release gains, and
-historical trends.
+for the interactive throughput chart (including postselected survivor records
+and counts, simulator filtering, and per-workload details), release-over-release
+gains, and historical trends.
 
 ## Installation
 

@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [0.15.0] - 2026-12-15
 
-Clifft 0.15.0 lets you decode measurements and apply feed-forward corrections in a single circuit, adds opt-in runtime Clifford frames to keep active width small when noise prevents T gates from cancelling, and lets repeated CPU sampling jobs calibrate once and reuse the chosen settings. See the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for a walkthrough from two-qubit teleportation to a Steane-encoded logical T gate with in-circuit syndrome decoding.
+Clifft 0.15.0 extends classical feed-forward beyond Pauli corrections to every supported non-identity unitary gate and adds in-circuit decoding of measurement outcomes. An opt-in runtime Clifford frame (`runtime_frame="auto"` or `True` in `clifft.compile()`) supports non-Pauli corrections and can reduce active width when noise prevents T gates from cancelling, while Pauli feedback and computed record bits work with the default settings. The release also adds reusable CPU execution calibration and broader trajectory sharing on ordinary plans. See [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) for the release overview and the [T Gate Teleportation tutorial](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) for an end-to-end feed-forward walkthrough.
 
 ### Added
 
@@ -38,6 +38,7 @@ Clifft 0.15.0 lets you decode measurements and apply feed-forward corrections in
 
 ### Documentation
 
+- Added the [Runtime Clifford Frames and Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/updates/runtime-clifford-frames/) development blog post, upgraded the Performance guide and interactive throughput widget to `clifft-bench/throughput/v3` (adding survivor records and repetition variability flags), and refreshed `README.md` for v0.15.0, by @bachase-agent in [#849](https://github.com/unitaryfoundation/clifft/pull/849).
 - Added the [T Gate Teleportation with Classical Feed-Forward](https://unitaryfoundation.github.io/clifft/stable/guide/t-gate-teleportation/) tutorial, the [Runtime Clifford Frames](https://unitaryfoundation.github.io/clifft/stable/theory/runtime-clifford-frame/) theory guide, and refreshed compilation, pass, and CPU execution documentation for v0.15.0, by @bachase-agent in [#778](https://github.com/unitaryfoundation/clifft/pull/778), [#846](https://github.com/unitaryfoundation/clifft/pull/846), and [#848](https://github.com/unitaryfoundation/clifft/pull/848).
 
 ## [0.14.0] - 2026-11-24

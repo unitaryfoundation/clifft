@@ -163,6 +163,7 @@ raw results and figure generation. This repository owns the reader-facing prose 
    `docs/assets/performance/`:
 
    - `simulator-throughput-packed-{light,dark}.png`
+   - `simulator-throughput-survivor-records-{light,dark}.png`
    - `simulator-throughput-survivors-{light,dark}.png`
    - `release-change-{light,dark}.png`
    - `simulator-throughput.json`

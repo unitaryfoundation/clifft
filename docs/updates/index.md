@@ -4,6 +4,7 @@ Updates on Clifft's algorithms, performance, and features, newest release first.
 
 | Release date | Release | Post |
 | --- | --- | --- |
+| December 15, 2026 | v0.15.0 | [Runtime Clifford Frames and Feed-Forward](runtime-clifford-frames.md) |
 | November 24, 2026 | v0.14.0 | [Smaller Plans, Shared Trajectories](smaller-plans-shared-trajectories.md) |
 | November 4, 2026 | v0.13.0 | [Improved Leakage and Loss Sampling Throughput](sampling-through-leakage-and-loss.md) |
 | October 13, 2026 | v0.12.0 | [Richer Noise Models, Smaller Active States](smaller-active-states.md) |
