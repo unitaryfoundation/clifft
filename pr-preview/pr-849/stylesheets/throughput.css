@@ -1,7 +1,7 @@
 /* Report colors and marker shapes follow the published clifft-bench export. */
 .throughput {
   --label-width: 10.5rem;
-  --rate-space: 4.5rem;
+  --rate-space: 4.9rem;
   font-variant-numeric: tabular-nums;
 }
 .throughput [hidden] { display: none !important; }
@@ -110,7 +110,8 @@
 .throughput-axis { position: relative; margin: .3rem var(--rate-space) 0 var(--label-width); height: 1rem; font-size: .6rem; }
 .throughput-axis span { position: absolute; transform: translateX(-50%); }
 .md-typeset .throughput-axis-title { font-size: .65rem; text-align: center; margin: .3rem 0 0; }
-.throughput-fallback img[src*="survivors"] { margin-top: 1rem; }
+.md-typeset .throughput-footnote { font-size: .62rem; text-align: center; opacity: .8; margin: .25rem 0 0; }
+.throughput-fallback img[src*="survivor"] { margin-top: 1rem; }
 .throughput-tooltip {
   position: fixed;
   z-index: 10;
