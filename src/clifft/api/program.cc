@@ -176,6 +176,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     // coefficient work costs less than maintaining the frame; at it, one state
     // holds a MiB of coefficients.
     constexpr uint32_t kMinOrdinaryWidthForRuntimeFrame = 16;
+    uint32_t frame_width_lower_bound = 0;
     if (runtime_frame != false && !frame_required) {
         // With this much less width, a frame plan on the scalar executor
         // still samples faster than the ordinary plan shared or packed.
@@ -221,6 +222,10 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                 } else {
                     if (!needs_frame) {
                         reason = "signed T regions reduce without a runtime Clifford frame";
+                    } else if (!data->has_postselection) {
+                        // A rejected shot can stop before the frame reaches the
+                        // minimum width of a complete trajectory.
+                        frame_width_lower_bound = required_width;
                     }
                     data->num_hidden_records = frame.num_hidden_records();
                     data->original.emplace(std::move(frame));
@@ -240,25 +245,19 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         return Program(std::move(data));
     }
 
-    // A frame plan states an upper bound on its active width, and every shot
-    // reaches the width its static actions need. A reconstruction replaces it
-    // up to that width, where it does no more coefficient work and no tableau
-    // work. Between the two widths the frame plan's shots may run narrower
-    // than the reconstruction, so the frame plan stays. The automatic choice
-    // also takes a reconstruction below the width at which it prefers a frame
-    // to an ordinary plan, unless that is wider than any shot of the frame
-    // plan can get.
+    // An explicitly requested frame yields to reconstruction up to its initial
+    // capacity. Auto also counts unavoidable growth and accepts reconstructions
+    // below the ordinary width threshold, capped by the frame's upper bound.
     const bool frame_original = data->original && data->original->uses_runtime_frame();
-    const uint32_t frame_limit =
-        !frame_original
-            ? 0
-            : std::max(data->original->initial_capacity_width(),
-                       runtime_frame.has_value() ? 0
-                                                 : std::min(kMinOrdinaryWidthForRuntimeFrame - 1,
-                                                            data->original->peak_active_width()));
-    const uint32_t width_limit = frame_original   ? frame_limit
-                                 : data->original ? data->original->peak_active_width()
-                                                  : kDenseActiveWidthLimit;
+    uint32_t width_limit =
+        data->original ? data->original->peak_active_width() : kDenseActiveWidthLimit;
+    if (frame_original) {
+        const uint32_t initial = data->original->initial_capacity_width();
+        const uint32_t narrow_limit = std::min(kMinOrdinaryWidthForRuntimeFrame - 1, width_limit);
+        width_limit = runtime_frame.has_value()
+                          ? initial
+                          : std::max({initial, frame_width_lower_bound, narrow_limit});
+    }
     // Spend the full scheduling budget when a dense original state already costs
     // over a MiB in coefficients, or reconstruction is the only sampling path.
     auto budget = limits;
