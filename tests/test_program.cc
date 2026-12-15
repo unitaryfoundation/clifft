@@ -495,7 +495,67 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
     }
 }
 
-TEST_CASE("A reconstruction replaces a runtime frame plan only up to its static width",
+TEST_CASE("Automatic reconstruction counts only unavoidable frame growth",
+          "[runtime_frame][reconstruction]") {
+    // Four signed T pairs start a frame at width zero.
+    const auto signed_ts = [](const std::string& qubits) {
+        return "H" + qubits + "\nT" + qubits + "\nX_ERROR(0.05)" + qubits + "\nT" + qubits + "\n";
+    };
+    const auto prefix = "X_ERROR(0.5) 0\nM 0\nDETECTOR rec[-1]\n" + signed_ts(" 1 2 3 4");
+
+    // Each parity omits one axis. Reconstruction can defer its rotation
+    // until the first parity measurement frees a coordinate.
+    constexpr uint32_t kAxes = 18;
+    std::string targets;
+    std::string checks;
+    for (uint32_t omit = 0; omit < kAxes; ++omit) {
+        targets += " " + std::to_string(5 + omit);
+        std::string product;
+        for (uint32_t q = 0; q < kAxes; ++q) {
+            if (q != omit) {
+                product += (product.empty() ? "Z" : "*Z") + std::to_string(5 + q);
+            }
+        }
+        checks += "MPP " + product + "\nDETECTOR rec[-1]\n";
+    }
+    checks += "MX 1 2 3 4\n";
+
+    // Every X rotation promotes a fresh coordinate on a complete trajectory.
+    const auto source = parse(prefix + "R_X(0.137)" + targets + "\n" + checks);
+    auto hir = trace(source);
+    const auto automatic = Program::compile(source, hir, std::nullopt, {}, std::nullopt);
+    const auto requested = Program::compile(source, hir, std::nullopt, {}, true);
+    REQUIRE(automatic.original().uses_runtime_frame());
+    REQUIRE(automatic.original().initial_capacity_width() == 0);
+    REQUIRE(automatic.original().peak_active_width() == kAxes);
+
+    // The first detector can reject the shot before any growth.
+    hir.postselection.mask.assign(hir.num_detectors, 0);
+    hir.postselection.mask[0] = 1;
+    const auto postselected = Program::compile(source, hir, std::nullopt, {}, std::nullopt);
+    REQUIRE(postselected.sampling_preparation(true).checks().num_checks() == 1);
+
+    // Here the third T on each axis promotes it only if the X fault fired.
+    const auto loose =
+        parse(prefix + signed_ts(targets) + "H_YZ" + targets + "\nT" + targets + "\n" + checks);
+    const auto loose_hir = trace(loose);
+    const auto loose_auto = Program::compile(loose, loose_hir, std::nullopt, {}, std::nullopt);
+    const auto loose_off = Program::compile(loose, loose_hir);
+    REQUIRE(loose_auto.original().peak_active_width() == kAxes);
+
+    for (bool keep_records : {false, true}) {
+        CAPTURE(keep_records);
+        REQUIRE(automatic.uses_reconstruction(keep_records));
+        REQUIRE(automatic.sampling_plan(keep_records).peak_active_width() == kAxes - 1);
+        REQUIRE(requested.sampling_plan(keep_records).uses_runtime_frame());
+        REQUIRE(postselected.sampling_plan(keep_records).uses_runtime_frame());
+        REQUIRE(loose_off.uses_reconstruction(keep_records));
+        REQUIRE(loose_off.sampling_plan(keep_records).peak_active_width() == kAxes - 1);
+        REQUIRE(loose_auto.sampling_plan(keep_records).uses_runtime_frame());
+    }
+}
+
+TEST_CASE("An explicitly requested frame yields to reconstruction only up to its static width",
           "[reconstruction]") {
     // Each loose qubit gets two T gates with a fault between them and, after a
     // basis change, a third. On a frame the pair needs no active qubit and the
