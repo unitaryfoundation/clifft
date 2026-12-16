@@ -244,6 +244,61 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
     REQUIRE(rescued.original().peak_active_width() == 0);
 }
 
+TEST_CASE("Automatic frame planning fuses rotations when reconstruction is unavailable",
+          "[runtime_frame][reconstruction]") {
+    // A signed T pair starts the frame. Sixteen fresh rotations promote a
+    // coordinate each, but thirteen cancel with their inverses before planning.
+    const auto source = parse(R"(
+        X_ERROR(0.5) 0
+        M 0
+        DETECTOR rec[-1]
+        H 1
+        T 1
+        X_ERROR(0.25) 1
+        T 1
+        R_X(0.137) 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17
+        R_X(-0.137) 5 6 7 8 9 10 11 12 13 14 15 16 17
+        MX 1
+        DETECTOR rec[-1]
+        CX 2 5
+        M 2 3 4 5
+    )");
+    auto hir = trace(source);
+    const auto requested = Program::compile(source, hir, false, {}, true);
+    REQUIRE(requested.original().uses_runtime_frame());
+    REQUIRE(requested.original().peak_active_width() == 16);
+
+    ReconstructionLimits limits;
+    limits.max_operations = 0;
+    const auto bounded = Program::compile(source, hir, std::nullopt, limits, std::nullopt);
+    const auto disabled = Program::compile(source, hir, false, {}, std::nullopt);
+    for (const auto* program : {&bounded, &disabled}) {
+        REQUIRE(program->original().uses_runtime_frame());
+        REQUIRE(program->original().peak_active_width() == 3);
+    }
+
+    const auto automatic = Program::compile(source, hir, std::nullopt, {}, std::nullopt);
+    REQUIRE(automatic.original().peak_active_width() == 17);
+    for (bool keep_records : {false, true}) {
+        REQUIRE(&bounded.sampling_plan(keep_records) == &bounded.original());
+        REQUIRE(automatic.uses_reconstruction(keep_records));
+        REQUIRE(automatic.sampling_plan(keep_records).peak_active_width() == 1);
+    }
+
+    // The rotations on qubit 5 cancel, so it copies qubit 2 exactly.
+    constexpr uint32_t kShots = 256;
+    const auto samples = sampling::sample(bounded.sampling_plan(true), kShots, 23);
+    REQUIRE(samples.measurements.size() == kShots * 6);
+    for (size_t i = 0; i < samples.measurements.size(); i += 6) {
+        REQUIRE(samples.measurements[i + 2] == samples.measurements[i + 5]);
+    }
+
+    hir.postselection.mask = {1, 0};
+    const auto postselected = Program::compile(source, hir, false, {}, std::nullopt);
+    REQUIRE_FALSE(postselected.original().uses_runtime_frame());
+    REQUIRE(postselected.original().peak_active_width() == 17);
+}
+
 TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconstruction]") {
     // T T is an S gate. The ordinary planner activates every qubit for the
     // first T; the frame planner reduces each pair and leaves no frame action.

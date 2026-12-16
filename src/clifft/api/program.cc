@@ -4,6 +4,7 @@
 #include "clifft/frontend/frontend.h"
 #include "clifft/optimizer/active_width_analysis.h"
 #include "clifft/optimizer/pass_factory.h"
+#include "clifft/optimizer/peephole.h"
 #include "clifft/sampling/planner.h"
 #include "clifft/util/numeric.h"
 
@@ -176,11 +177,18 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     // coefficient work costs less than maintaining the frame; at it, one state
     // holds a MiB of coefficients.
     constexpr uint32_t kMinOrdinaryWidthForRuntimeFrame = 16;
+    // With this much less width, a frame plan on the scalar executor
+    // still samples faster than the ordinary plan shared or packed.
+    constexpr uint32_t kMinRuntimeFrameWidthReduction = 4;
+    constexpr auto kReducedWithoutFrame =
+        "signed T regions reduce without a runtime Clifford frame";
+    const auto beats_ordinary = [&](const sampling::SamplingPlan& plan) {
+        const uint32_t reduction = plan.frame_width ? kMinRuntimeFrameWidthReduction : 1;
+        return !data->original ||
+               plan.peak_active_width + reduction <= data->original->peak_active_width();
+    };
     uint32_t frame_width_lower_bound = 0;
     if (runtime_frame != false && !frame_required) {
-        // With this much less width, a frame plan on the scalar executor
-        // still samples faster than the ordinary plan shared or packed.
-        constexpr uint32_t kMinRuntimeFrameWidthReduction = 4;
         std::string& reason = data->runtime_frame_fallback_reason;
         reason.clear();
         const bool compare_upper_bound = !runtime_frame.has_value() && data->original.has_value();
@@ -204,9 +212,12 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                 // their corrections cancel or compose to Paulis. That plan
                 // runs on every executor, so any width it saves is kept.
                 const bool needs_frame = frame.uses_runtime_frame();
-                const bool narrower = !data->original || frame.peak_active_width() <
-                                                             data->original->peak_active_width();
-                if (!needs_frame && !narrower) {
+                if (needs_frame && !runtime_frame.has_value() && !data->has_postselection) {
+                    // A rejected shot can stop before the frame reaches the
+                    // minimum width of a complete trajectory.
+                    frame_width_lower_bound = required_width;
+                }
+                if (!needs_frame && !beats_ordinary(candidate)) {
                     reason = "no signed T region is narrower on a runtime Clifford frame";
                 } else if (runtime_frame == true && data->original &&
                            required_width > data->original->peak_active_width()) {
@@ -214,18 +225,12 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                              std::to_string(required_width) +
                              ", but the ordinary plan needs only " +
                              std::to_string(data->original->peak_active_width());
-                } else if (needs_frame && compare_upper_bound &&
-                           frame.peak_active_width() + kMinRuntimeFrameWidthReduction >
-                               data->original->peak_active_width()) {
+                } else if (needs_frame && compare_upper_bound && !beats_ordinary(candidate)) {
                     reason = "runtime Clifford frame reduces peak active width by fewer than " +
                              std::to_string(kMinRuntimeFrameWidthReduction);
                 } else {
                     if (!needs_frame) {
-                        reason = "signed T regions reduce without a runtime Clifford frame";
-                    } else if (!data->has_postselection) {
-                        // A rejected shot can stop before the frame reaches the
-                        // minimum width of a complete trajectory.
-                        frame_width_lower_bound = required_width;
+                        reason = kReducedWithoutFrame;
                     }
                     data->num_hidden_records = frame.num_hidden_records();
                     data->original.emplace(std::move(frame));
@@ -236,13 +241,9 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             }
         }
     }
-    if (reconstruction == false) {
-        if (!data->original) {
-            throw std::overflow_error(
-                data->original_overflow_reason +
-                " (runtime frame fallback: " + data->runtime_frame_fallback_reason + ")");
-        }
-        return Program(std::move(data));
+    if (reconstruction == false && !data->original) {
+        throw std::overflow_error(data->original_overflow_reason + " (runtime frame fallback: " +
+                                  data->runtime_frame_fallback_reason + ")");
     }
 
     // An explicitly requested frame yields to reconstruction up to its initial
@@ -272,6 +273,9 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     std::optional<GlobalSamplingReconstructor> reconstructor;
     std::optional<bool> syndrome_actions_inflated;
     for (bool keep_records : {false, true}) {
+        if (reconstruction == false) {
+            break;
+        }
         auto& variant = data->variants[keep_records];
         if (data->num_exp_vals != 0) {
             variant.fallback_reason = "EXP_VAL requires the original state evolution";
@@ -378,6 +382,44 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                 : "runtime frame fallback: " + data->runtime_frame_fallback_reason + "; ";
         throw std::overflow_error(data->original_overflow_reason + " (" + frame_detail +
                                   "reconstruction fallback: " + detail + ")");
+    }
+
+    // A tighter frame bound can cut the scheduling budget or exclude a
+    // narrower reconstruction. Retry only if neither output uses one.
+    if (frame_width_lower_bound < kMinOrdinaryWidthForRuntimeFrame || data->variants[false].plan ||
+        data->variants[true].plan) {
+        return Program(std::move(data));
+    }
+    try {
+        // Recreate source order without retaining a second HIR throughout
+        // reconstruction or replaying caller-owned passes.
+        auto hir = original_hir_unoptimized ? original_hir : trace(source);
+        hir.postselection = original_hir.postselection;
+        PeepholeFusionPass fusion;
+        fusion.run(hir);
+        if (!fusion.fusions() && !fusion.cancellations()) {
+            return Program(std::move(data));
+        }
+        const auto fused = sampling::plan_sampling(hir, {.runtime_frame = true});
+        if (fused.peak_active_width < frame_width_lower_bound &&
+            (frame_original || beats_ordinary(fused))) {
+            auto improved = std::make_shared<Data>(sampling::ExecutablePlan(fused));
+            if (!fused.frame_width) {
+                improved->runtime_frame_fallback_reason = kReducedWithoutFrame;
+            }
+            if (reconstruction != false) {
+                for (bool keep_records : {false, true}) {
+                    improved->variants[keep_records].fallback_reason =
+                        data->variants[keep_records].fallback_reason +
+                        " (before the frame planning retry)";
+                }
+            }
+            data = std::move(improved);
+        }
+    } catch (const std::overflow_error&) {
+        // The original order still fits.
+    } catch (const std::bad_alloc&) {
+        // Keep the original plan if the optional search runs out of memory.
     }
     return Program(std::move(data));
 }
