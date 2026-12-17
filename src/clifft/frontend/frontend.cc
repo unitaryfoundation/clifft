@@ -939,7 +939,7 @@ HirModule trace(const Circuit& circuit, const InstrumentTraceOptions* instrument
                     inverted ^= target.is_inverted();
                 }
                 const auto list_idx = static_cast<uint32_t>(hir.parity_targets.size());
-                hir.parity_targets.push_back(std::move(targets));
+                hir.parity_targets.push_back({std::move(targets), {}});
                 hir.append_record_parity(meas_idx, list_idx, inverted);
                 ++meas_idx;
                 break;

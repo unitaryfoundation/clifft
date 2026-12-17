@@ -448,7 +448,7 @@ struct PresampledNoiseSite {
     // still uses the ordered outcome probabilities for channel selection.
     double total_probability = 0.0;
     std::vector<PresampledNoiseOutcome> outcomes;
-    // HIR noise-table identity; absent for manually constructed plans.
+    // Original HIR Pauli noise site, if one exists.
     std::optional<uint32_t> source_site = std::nullopt;
 };
 

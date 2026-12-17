@@ -271,6 +271,28 @@ TEST_CASE("Combined feedback preserves products and ignores branch global phases
     REQUIRE(final_eigenvalue(source, "XXI", options) == false);
 }
 
+TEST_CASE("Parity feedback shares its sign and respects postselected readout", "[optimizer]") {
+    // The T gate preserves Z between two conditional flips.
+    const std::string prefix = "H 1\nM 1\nMPARITY rec[-1]\nCX rec[-1] 0\nT 0\n";
+    REQUIRE_FALSE(final_eigenvalue(prefix, "ZI"));
+    REQUIRE(final_eigenvalue(prefix + "CX rec[-1] 0", "ZI") == false);
+
+    for (bool noisy : {false, true}) {
+        auto hir = trace(
+            parse(prefix + (noisy ? "READOUT_NOISE(0.2) rec[-1]\n" : "") + "DETECTOR rec[-1]"));
+        hir.postselection.mask = {1};
+        SymbolicStabilizers known(hir);
+        for (const auto& op : hir.ops)
+            known.advance(hir, op);
+        const auto axis = hir.final_tableau->inverse().apply(PauliString::from_text("+ZI").view());
+        const auto value = known.fixed_constraints().eigenvalue(axis);
+        if (noisy)
+            REQUIRE_FALSE(value.has_value());
+        else
+            REQUIRE(value == false);
+    }
+}
+
 TEST_CASE("Fixed constraint queries flush pending feedback before later uses", "[optimizer]") {
     const auto hir = trace(parse("H 0\nM 0\nCX rec[-1] 0\nCX rec[-1] 0"));
     SymbolicStabilizers known(hir);

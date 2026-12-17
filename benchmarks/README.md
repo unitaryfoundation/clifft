@@ -43,9 +43,9 @@ This is a regression canary, not a comparison with another simulator.
 
 `compile_reconstruction_msc_d5` times parsing, original-plan preparation, and
 both reconstructed output variants on the noisy MSC d5 fixture. An untimed
-check requires both variants to select active width six. This tracks the cost
-of optimizing the auxiliary noise wires introduced by reconstruction; it does
-not measure sampling.
+check requires both variants to select active width six. The timed region
+includes noise compression and planning the classical fault parities. It ends
+before sampling.
 
 `sample_runtime_frame_scalar_4096_shots` and
 `sample_runtime_frame_shared_16384_shots` exercise runtime Clifford-frame

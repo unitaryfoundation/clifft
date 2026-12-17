@@ -2902,7 +2902,7 @@ ReconstructionNoise compress_noise(const GlobalReconstruction& r,
                                    const ReconstructionLimits& limits) {
     // 1. Build a sparse GF(2) basis for the affine noise-bit masks referenced
     // by operations. Prioritize quantum rotations (2 * terms active-region
-    // feedback ops), then visible records (2 * terms scratch-wire ops), then
+    // feedback ops), then visible records (expanded into plan symbols), then
     // detector/observable parities, and finally hidden measurements.
     auto sign_priority = [&](const ReconstructionOperation& op) -> int {
         if (op.half_turns != 0) {
@@ -3066,13 +3066,8 @@ ReconstructionNoise compress_noise(const GlobalReconstruction& r,
 HirModule lower_reconstruction(const GlobalReconstruction& r, const ReconstructionNoise& noise,
                                const PostselectionMetadata& postselection,
                                const ReconstructionLimits& limits) {
-    // 1. Lay out quantum wires [0, num_qubits), auxiliary fault-bit wires
-    // [num_qubits, num_qubits + num_bits), and an optional scratch wire
-    // (`carrier`) when visible records must be materialized.
     const uint32_t visible = r.outputs.num_records;
-    const bool need_carrier = visible != 0;
-    const uint32_t width = r.num_qubits + noise.num_bits + (need_carrier ? 1U : 0U);
-    const uint32_t carrier = width - 1;
+    const uint32_t width = r.num_qubits;
 
     // Bound both the sparse Pauli-mask arena and downstream HIR/planner frame
     // storage before allocating the lowered module.
@@ -3085,15 +3080,50 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
     };
 
     bool need_one = false;
-    uint64_t masks = noise.num_bits;
-    uint64_t mask_words = noise.num_bits;
-    uint64_t hir_ops = noise.channels.size() + noise.num_bits + r.outputs.num_detectors +
-                       r.outputs.num_observables;
+    uint64_t masks = 0;
+    uint64_t mask_words = 0;
+    uint64_t hir_ops = uint64_t{noise.num_bits} + r.outputs.num_outputs();
+    // An outcome that flips several bits contributes a symbol to each
+    // corresponding fault parity. Count those terms before transposing.
+    std::vector<uint32_t> fault_terms(noise.num_bits);
+    uint64_t outcomes = 0;
+    uint64_t flips = 0;
+    for (const auto& channel : noise.channels) {
+        for (const auto& outcome : channel) {
+            if (outcome.bits.empty() || outcome.probability == 0)
+                continue;
+            require_supported(++outcomes <= UINT32_MAX, "classical noise outcome limit exceeded");
+            flips += outcome.bits.size();
+            for (uint32_t bit : outcome.bits)
+                ++fault_terms[bit];
+        }
+    }
+    std::vector<uint8_t> early_fault(noise.num_bits);
+    uint64_t expression_terms = flips;
+    uint64_t output_terms = 0;
     std::optional<PauliString> prev_meas_axis;
 
     for (size_t j = 0; j < r.operations.size(); ++j) {
         const auto& op = r.operations[j];
         const uint64_t terms = sparse_popcount(noise.signs[j].words);
+        // Feedback and rejection need the fault record early. Detectors
+        // reference its slot directly. Rotations and other outputs expand
+        // its symbols, with at most one term per outcome after XOR.
+        if (op.half_turns != 0 || op.output) {
+            const bool detector = op.output && *op.output >= visible &&
+                                  *op.output < visible + r.outputs.num_detectors;
+            const bool early = op.half_turns != 0 ||
+                               (detector && *op.output - visible < postselection.mask.size() &&
+                                postselection.mask[*op.output - visible]);
+            uint64_t expanded = 0;
+            each_sparse_bit(noise.signs[j].words, [&](uint32_t i) {
+                early_fault[i] |= early;
+                expanded += fault_terms[i];
+            });
+            if (!detector)
+                expression_terms =
+                    saturating_add_u64(expression_terms, std::min(expanded, outcomes));
+        }
         if (op.half_turns != 0) {
             prev_meas_axis.reset();
             const uint32_t pivot = std::min(op.axis.x().lowest_bit(), op.axis.z().lowest_bit());
@@ -3120,12 +3150,7 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
                 continue;
             if (constant)
                 need_one = true;
-            if (*op.output < visible) {
-                const uint64_t parity_len = terms + (!is_identity ? 1 : 0) + (constant ? 1 : 0);
-                masks += 2 * parity_len + 1;
-                mask_words += 2 * parity_len + 1;
-                hir_ops += 2 * parity_len + 1;
-            }
+            output_terms += terms + !is_identity + constant;
         }
     }
     if (need_one) {
@@ -3133,14 +3158,17 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
         ++hir_ops;
     }
 
-    for (const auto& channel : noise.channels) {
-        for (const auto& outcome : channel) {
-            if (!outcome.bits.empty() && outcome.probability != 0) {
-                ++masks;
-                mask_words += outcome.bits.size();
-            }
-        }
-    }
+    // Budget the HIR indices and the plan's expression terms, including
+    // space for a prepared copy and the reverse symbol dependency index.
+    constexpr uint64_t kExpressionTermBytes = 3 * sizeof(uint32_t);
+    uint64_t classical_bytes = saturating_multiply_u64(expression_terms, kExpressionTermBytes);
+    classical_bytes =
+        saturating_add_u64(classical_bytes, (flips + output_terms) * sizeof(uint32_t));
+    classical_bytes = saturating_add_u64(classical_bytes, outcomes * sizeof(double));
+    classical_bytes =
+        saturating_add_u64(classical_bytes, noise.channels.size() * sizeof(ClassicalNoiseSite));
+    classical_bytes = saturating_add_u64(
+        classical_bytes, (uint64_t{noise.num_bits} + visible) * sizeof(ParityTargets));
     const uint64_t arena_bytes = PauliMaskArena::storage_bytes(masks, mask_words);
     // Account for lowered HIR operations plus the dense width x width bit
     // matrices allocated during active-width analysis (`DormantSubspace`: 4)
@@ -3151,12 +3179,14 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
         saturating_multiply_u64(kPlannerBitMatrices * width, width_words * sizeof(uint64_t));
     const uint64_t op_bytes = saturating_multiply_u64(hir_ops, sizeof(HeisenbergOp));
     const uint64_t total_bytes =
-        saturating_add_u64(arena_bytes, saturating_add_u64(dense_frame_bytes, op_bytes));
+        saturating_add_u64(saturating_add_u64(arena_bytes, classical_bytes),
+                           saturating_add_u64(dense_frame_bytes, op_bytes));
     require_supported(total_bytes <= limits.max_lowering_bytes, "lowering memory limit exceeded");
 
     HirModule hir(width);
     hir.ops.reserve(static_cast<size_t>(hir_ops));
     hir.num_measurements = visible;
+    hir.num_hidden_measurements = noise.num_bits;
     hir.num_detectors = r.outputs.num_detectors;
     hir.num_observables = r.outputs.num_observables;
     hir.postselection.mask = postselection.mask;
@@ -3170,26 +3200,6 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
         return mask;
     };
 
-    // 2. Partition compressed categorical noise channels into early channels
-    // touching fault bits read by quantum rotations or postselected detectors,
-    // and late channels touching only unpostselected output parities. Keeping
-    // postselected fault records ahead of the quantum section lets
-    // `EarlyPostselection::schedule` reject shots before quantum execution,
-    // while deferring unpostselected output-only channels avoids analyzing
-    // thousands of memory-tail syndrome channels during HIR rotation passes.
-    std::vector<uint8_t> early_fault(noise.num_bits, 0);
-    for (size_t j = 0; j < r.operations.size(); ++j) {
-        const auto& op = r.operations[j];
-        bool need_early = op.half_turns != 0;
-        if (!need_early && op.output.has_value() && *op.output >= visible &&
-            *op.output < visible + r.outputs.num_detectors) {
-            const uint32_t det = *op.output - visible;
-            need_early = det < postselection.mask.size() && postselection.mask[det] != 0;
-        }
-        if (need_early) {
-            each_sparse_bit(noise.signs[j].words, [&](uint32_t i) { early_fault[i] = 1; });
-        }
-    }
     auto is_early_channel = [&](const std::vector<ReconstructionNoiseOutcome>& ch) {
         for (const auto& outcome : ch) {
             if (outcome.probability == 0) {
@@ -3203,27 +3213,48 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
         }
         return false;
     };
-    auto emit_noise_channel = [&](const std::vector<ReconstructionNoiseOutcome>& channel) {
-        NoiseSite site;
-        for (const auto& outcome : channel) {
-            if (outcome.bits.empty() || outcome.probability == 0)
+    // The first hidden records hold the compressed fault bits. Index the
+    // outcomes by the bits they flip. Keep each site together, in the same
+    // early/late order as the record writes, including sites touching both.
+    hir.classical_noise_sites.reserve(noise.channels.size());
+    hir.parity_targets.reserve(static_cast<size_t>(noise.num_bits) + visible);
+    hir.parity_targets.resize(noise.num_bits);
+    for (uint32_t i = 0; i < noise.num_bits; ++i)
+        hir.parity_targets[i].noise_outcomes.reserve(fault_terms[i]);
+    uint32_t next_outcome = 0;
+    for (bool early : {true, false}) {
+        for (const auto& channel : noise.channels) {
+            if (is_early_channel(channel) != early)
                 continue;
-            mask.clear();
-            for (uint32_t i : outcome.bits)
-                mask.toggle(r.num_qubits + i, true, false);
-            site.channels.push_back({hir.noise_channel_masks.append(mask), outcome.probability});
-            site.total_probability += outcome.probability;
+            auto& site = hir.classical_noise_sites.emplace_back();
+            for (const auto& outcome : channel) {
+                if (outcome.bits.empty() || outcome.probability == 0)
+                    continue;
+                site.probabilities.push_back(outcome.probability);
+                site.total_probability += outcome.probability;
+                for (uint32_t bit : outcome.bits) {
+                    hir.parity_targets[bit].noise_outcomes.push_back(next_outcome);
+                }
+                ++next_outcome;
+            }
+            if (site.probabilities.empty()) {
+                hir.classical_noise_sites.pop_back();
+                continue;
+            }
+            // Convolution can round a fully occupied site slightly above one.
+            if (site.total_probability > 1) {
+                for (double& p : site.probabilities)
+                    p /= site.total_probability;
+                site.total_probability = 1;
+            }
         }
-        // Clamp minor floating-point excess from convolution so the noise site
-        // remains a valid probability distribution.
-        if (site.total_probability > 1) {
-            for (auto& c : site.channels)
-                c.prob /= site.total_probability;
-            site.total_probability = 1;
+    }
+    auto emit_fault_records = [&](bool early) {
+        for (uint32_t bit = 0; bit < noise.num_bits; ++bit) {
+            if (early_fault[bit] == early) {
+                hir.append_record_parity(MeasRecordIdx{visible + bit}, bit, false).set_hidden(true);
+            }
         }
-        const auto index = static_cast<uint32_t>(hir.noise_sites.size());
-        hir.noise_sites.push_back(std::move(site));
-        hir.append_noise(NoiseSiteIdx{index});
     };
     auto hidden_measure = [&](PauliMaskView body) {
         const auto record = visible + hir.num_hidden_measurements++;
@@ -3231,27 +3262,10 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
         return record;
     };
 
-    for (const auto& channel : noise.channels) {
-        if (is_early_channel(channel)) {
-            emit_noise_channel(channel);
-        }
-    }
-    std::vector<uint32_t> fault_records(noise.num_bits, kUnmappedQubit);
-    for (uint32_t i = 0; i < noise.num_bits; ++i) {
-        if (early_fault[i] != 0) {
-            fault_records[i] = hidden_measure(single(r.num_qubits + i, false));
-        }
-    }
+    emit_fault_records(true);
     const uint32_t one = need_one ? hidden_measure(PauliMaskView{{}, true}) : 0;
 
-    // 3. Emit scheduled quantum rotations and hidden quantum measurements.
-    struct PendingOutputParity {
-        size_t op_index = 0;
-        std::optional<uint32_t> quantum_record;
-        bool constant = false;
-    };
-    std::vector<PendingOutputParity> pending_outputs;
-    pending_outputs.reserve(r.outputs.num_outputs());
+    std::vector<std::vector<uint32_t>> output_parities(r.outputs.num_outputs());
     std::optional<std::pair<PauliString, uint32_t>> cached_meas;
 
     for (size_t j = 0; j < r.operations.size(); ++j) {
@@ -3265,15 +3279,12 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
             const uint32_t pivot = std::min(op.axis.x().lowest_bit(), op.axis.z().lowest_bit());
             if (pivot >= r.num_qubits)
                 continue;
-            std::vector<uint32_t> parity;
-            each_sparse_bit(noise.signs[j].words, [&](uint32_t i) {
-                assert(early_fault[i] != 0);
-                parity.push_back(fault_records[i]);
-            });
             auto feedback = [&] {
-                for (auto record : parity)
-                    hir.append_conditional(ControllingMeasIdx{record},
+                each_sparse_bit(noise.signs[j].words, [&](uint32_t i) {
+                    assert(early_fault[i]);
+                    hir.append_conditional(ControllingMeasIdx{visible + i},
                                            single(pivot, !op.axis.x().bit_get(pivot)));
+                });
             };
             feedback();
             mask.assign(op.axis.x(), op.axis.z(), noise.signs[j].constant ^ op.axis.sign());
@@ -3296,49 +3307,24 @@ HirModule lower_reconstruction(const GlobalReconstruction& r, const Reconstructi
             if (!op.output) {
                 continue;
             }
-            pending_outputs.push_back({j, quantum_record, constant});
+            auto& parity = output_parities.at(*op.output);
+            each_sparse_bit(noise.signs[j].words,
+                            [&](uint32_t i) { parity.push_back(visible + i); });
+            if (quantum_record)
+                parity.push_back(*quantum_record);
+            if (constant)
+                parity.push_back(one);
         }
     }
 
-    // 4. Emit remaining output-only noise channels and fault-wire measurements,
-    // then materialize visible records on the reusable zero scratch wire.
-    for (const auto& channel : noise.channels) {
-        if (!is_early_channel(channel)) {
-            emit_noise_channel(channel);
-        }
-    }
-    for (uint32_t i = 0; i < noise.num_bits; ++i) {
-        if (early_fault[i] == 0) {
-            fault_records[i] = hidden_measure(single(r.num_qubits + i, false));
-        }
+    emit_fault_records(false);
+    for (uint32_t i = 0; i < visible; ++i) {
+        hir.append_record_parity(MeasRecordIdx{i}, static_cast<uint32_t>(hir.parity_targets.size()),
+                                 false);
+        hir.parity_targets.push_back({std::move(output_parities[i]), {}});
     }
 
-    std::vector<std::vector<uint32_t>> output_parities(r.outputs.num_outputs());
-    for (const PendingOutputParity& item : pending_outputs) {
-        const auto& op = r.operations[item.op_index];
-        std::vector<uint32_t> parity;
-        each_sparse_bit(noise.signs[item.op_index].words,
-                        [&](uint32_t i) { parity.push_back(fault_records[i]); });
-        if (item.quantum_record.has_value()) {
-            parity.push_back(*item.quantum_record);
-        }
-        if (item.constant) {
-            parity.push_back(one);
-        }
-        output_parities.at(*op.output) = std::move(parity);
-    }
-    for (uint32_t out_idx = 0; out_idx < visible; ++out_idx) {
-        const auto& parity = output_parities[out_idx];
-        auto copy_parity = [&] {
-            for (uint32_t record : parity)
-                hir.append_conditional(ControllingMeasIdx{record}, single(carrier, true));
-        };
-        copy_parity();
-        hir.append_measure(MeasRecordIdx{out_idx}, single(carrier, false));
-        copy_parity();
-    }
-
-    // 5. Emit detectors and observables in source order.
+    // Emit detectors and observables in source order.
     for (uint32_t i = 0; i < r.outputs.num_detectors; ++i) {
         hir.detector_targets.push_back(std::move(output_parities[visible + i]));
         hir.append_detector(DetectorIdx{i});

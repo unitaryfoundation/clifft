@@ -174,8 +174,7 @@ void compile_plan_cultivation_d5(benchmark::State& state) {
     }
 }
 
-// Reconstruction lowers noise parities onto auxiliary wires. Time both output
-// variants and their optimization pipelines as well as the original plan.
+// Include both reconstructed output variants and the original plan.
 void compile_reconstruction_msc_d5(benchmark::State& state) {
     const auto text = read_fixture("reconstruction_msc_d5.stim");
     const auto compile = [&] {

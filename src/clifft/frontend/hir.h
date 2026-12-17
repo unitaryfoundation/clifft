@@ -92,6 +92,22 @@ struct NoiseSite {
     [[nodiscard]] bool operator==(const NoiseSite&) const = default;
 };
 
+// Mutually exclusive outcomes of a classical draw. The remaining
+// probability is the identity, which flips no records.
+struct ClassicalNoiseSite {
+    double total_probability = 0;
+    std::vector<double> probabilities;
+};
+
+// A record can XOR earlier records and outcomes of classical noise sites.
+// Outcomes are numbered consecutively across sites, excluding the implicit
+// identity. Each parity lists its outcomes in strictly increasing order.
+// One outcome can appear in several parities.
+struct ParityTargets {
+    std::vector<uint32_t> records;
+    std::vector<uint32_t> noise_outcomes;
+};
+
 /// Readout noise entry: classical bit-flip on a measurement result. The
 /// flip probability conditions on the recorded bit's value, so asymmetric
 /// readout confusion (0->1 vs 1->0 at different rates) is expressible;
@@ -228,7 +244,7 @@ enum class OpType : uint8_t {
     // enter the static tableau. Commuting operations can cross it as long
     // as the controlling record is available.
     CONDITIONAL_CLIFFORD,
-    RECORD_PARITY,  // Writes the parity of earlier measurement records to a new record
+    RECORD_PARITY,  // Writes a parity of earlier records and classical noise outcomes
     RECORD_TABLE,   // Looks up an integer entry in a classical table and writes m record bits
     CONDITIONAL_ROTATION,  // Classical feedback: apply exp(-i alpha pi/2 P) when control matches
     NUM_OP_TYPES           // Sentinel: must remain last for binding completeness checks
@@ -624,7 +640,8 @@ struct HirModule {
     std::vector<InstrumentSite> instrument_sites;
     std::vector<std::vector<uint32_t>> detector_targets;
     std::vector<std::vector<uint32_t>> observable_targets;
-    std::vector<std::vector<uint32_t>> parity_targets;
+    std::vector<ParityTargets> parity_targets;
+    std::vector<ClassicalNoiseSite> classical_noise_sites;
     std::vector<ControlTable> control_tables;
     std::vector<ControlTableCall> table_calls;
     std::vector<double> conditional_rotation_angles;
@@ -667,6 +684,9 @@ struct HirModule {
     /// modules have a well-defined final state ray; stochastic ones are only
     /// defined per shot.
     [[nodiscard]] bool is_deterministic() const {
+        if (!classical_noise_sites.empty()) {
+            return false;
+        }
         for (const auto& op : ops) {
             const OpType type = op.op_type();
             if (type == OpType::MEASURE || type == OpType::NOISE || type == OpType::READOUT_NOISE ||

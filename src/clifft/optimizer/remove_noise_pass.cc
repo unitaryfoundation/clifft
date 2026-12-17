@@ -26,6 +26,10 @@ void RemoveNoisePass::run(HirModule& hir) {
     std::erase_if(hir.ops, is_noise);
 
     hir.noise_sites.clear();
+    hir.classical_noise_sites.clear();
+    for (auto& targets : hir.parity_targets) {
+        targets.noise_outcomes.clear();
+    }
     hir.readout_noise.clear();
     // No site references a channel mask any more, so release their storage.
     hir.noise_channel_masks = PauliMaskArena(hir.num_qubits);

@@ -47,7 +47,7 @@ void for_each_classical_record(const HeisenbergOp& op, const HirModule& hir, Cal
             return;
         case OpType::RECORD_PARITY:
             callback(static_cast<uint32_t>(op.meas_record_idx()));
-            for (uint32_t idx : hir.parity_targets[op.parity_target_list_idx()]) {
+            for (uint32_t idx : hir.parity_targets[op.parity_target_list_idx()].records) {
                 callback(idx);
             }
             return;

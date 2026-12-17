@@ -425,7 +425,8 @@ TEST_CASE("Frontend emits a conditional quarter turn about the rewound Pauli",
     REQUIRE(parity.op_type() == OpType::RECORD_PARITY);
     REQUIRE(static_cast<uint32_t>(parity.meas_record_idx()) == 1);
     REQUIRE(parity.is_inverted());
-    REQUIRE(hir.parity_targets.at(parity.parity_target_list_idx()) == std::vector<uint32_t>{0, 0});
+    REQUIRE(hir.parity_targets.at(parity.parity_target_list_idx()).records ==
+            std::vector<uint32_t>{0, 0});
 }
 
 TEST_CASE("Frontend emits conditional rotations and folds Clifford angles",
