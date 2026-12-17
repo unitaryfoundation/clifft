@@ -44,11 +44,13 @@ class Program {
     [[nodiscard]] static Program lower(const HirModule& hir,
                                        sampling::SamplingPlanOptions options = {});
 
+    // Only compiler-owned HIR can supply the ordinary width without lowering.
+    // A fresh trace also serves as the source order for frame planning.
+    enum class HirOrigin { Supplied, Traced, Optimized };
+
     // original_hir is the trace of source, optionally rewritten by HIR passes
-    // that keep the sampling distribution: reconstruction and the frame plan
-    // both start from source again. When original_hir_unoptimized is true,
-    // original_hir is an unmodified trace of source and the frame plan reuses
-    // it without tracing source again.
+    // that keep the sampling distribution. Reconstruction starts from source.
+    // Frame planning reuses original_hir only when origin is Traced.
     //
     // An unset reconstruction or runtime_frame selects automatically. With
     // runtime_frame true or unset, the circuit is also planned on a runtime
@@ -63,7 +65,7 @@ class Program {
                                          std::optional<bool> reconstruction = std::nullopt,
                                          const ReconstructionLimits& limits = {},
                                          std::optional<bool> runtime_frame = false,
-                                         bool original_hir_unoptimized = false);
+                                         HirOrigin origin = HirOrigin::Supplied);
 
     [[nodiscard]] bool has_original() const noexcept;
     [[nodiscard]] bool has_sampling_plan(bool keep_records) const noexcept;

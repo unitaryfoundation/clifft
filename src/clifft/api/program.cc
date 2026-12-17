@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <new>
 #include <optional>
 #include <span>
@@ -52,7 +53,7 @@ struct Program::Data {
         }
     }
 
-    Data(const HirModule& hir, std::string overflow_reason)
+    explicit Data(const HirModule& hir, std::string overflow_reason = {})
         : num_qubits(hir.num_qubits),
           num_visible_records(hir.num_measurements),
           num_hidden_records(hir.num_hidden_measurements),
@@ -142,12 +143,12 @@ Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions optio
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, const ReconstructionLimits& limits,
-                         std::optional<bool> runtime_frame, bool original_hir_unoptimized) {
+                         std::optional<bool> runtime_frame, HirOrigin origin) {
     // A conditioned gate other than a Pauli requires a frame at any width.
     const bool frame_required = runtime_frame != false && original_hir.has_conditioned_gate();
     const auto plan_on_frame = [&] {
         std::optional<HirModule> traced;
-        if (!original_hir_unoptimized) {
+        if (origin != HirOrigin::Traced) {
             traced.emplace(trace(source));
             traced->postselection = original_hir.postselection;
         }
@@ -155,28 +156,46 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         return frame_required ? plan_required_frame(hir)
                               : sampling::plan_sampling(hir, {.runtime_frame = true});
     };
-    std::shared_ptr<Data> data;
-    try {
-        data = std::make_shared<Data>(sampling::ExecutablePlan(
-            frame_required ? plan_on_frame() : sampling::plan_sampling(original_hir)));
-        if (frame_required && !data->original->uses_runtime_frame()) {
-            data->runtime_frame_fallback_reason =
-                "conditioned gates are planned without a runtime Clifford frame";
-        }
-    } catch (const std::overflow_error& overflow) {
-        if (reconstruction == false && runtime_frame == false) {
-            throw;
-        }
-        data = std::make_shared<Data>(original_hir, overflow.what());
-        if (frame_required) {
-            data->runtime_frame_fallback_reason = overflow.what();
-        }
-    }
     // The automatic choice compares a frame plan's upper bound on the active
     // width with an ordinary plan's width. Below this ordinary width,
     // coefficient work costs less than maintaining the frame; at it, one state
     // holds a MiB of coefficients.
     constexpr uint32_t kMinOrdinaryWidthForRuntimeFrame = 16;
+
+    // Without conditioned gates or instruments, the dormant stabilizers
+    // give the exact ordinary peak. A winning frame needs only this number.
+    // Plan supplied HIR and overflows eagerly to preserve diagnostics.
+    std::optional<uint32_t> ordinary_width;
+    if (!runtime_frame.has_value() && !frame_required && origin != HirOrigin::Supplied &&
+        original_hir.instrument_sites.empty() &&
+        original_hir.num_qubits >= kMinOrdinaryWidthForRuntimeFrame) {
+        const uint32_t peak = summarize_active_width(original_hir).peak_width;
+        if (peak >= kMinOrdinaryWidthForRuntimeFrame && peak < kDenseActiveWidthLimit) {
+            ordinary_width = peak;
+        }
+    }
+    std::shared_ptr<Data> data;
+    if (ordinary_width) {
+        data = std::make_shared<Data>(original_hir);
+    } else {
+        try {
+            data = std::make_shared<Data>(sampling::ExecutablePlan(
+                frame_required ? plan_on_frame() : sampling::plan_sampling(original_hir)));
+            ordinary_width = data->original->peak_active_width();
+            if (frame_required && !data->original->uses_runtime_frame()) {
+                data->runtime_frame_fallback_reason =
+                    "conditioned gates are planned without a runtime Clifford frame";
+            }
+        } catch (const std::overflow_error& overflow) {
+            if (reconstruction == false && runtime_frame == false) {
+                throw;
+            }
+            data = std::make_shared<Data>(original_hir, overflow.what());
+            if (frame_required) {
+                data->runtime_frame_fallback_reason = overflow.what();
+            }
+        }
+    }
     // With this much less width, a frame plan on the scalar executor
     // still samples faster than the ordinary plan shared or packed.
     constexpr uint32_t kMinRuntimeFrameWidthReduction = 4;
@@ -184,16 +203,14 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         "signed T regions reduce without a runtime Clifford frame";
     const auto beats_ordinary = [&](const sampling::SamplingPlan& plan) {
         const uint32_t reduction = plan.frame_width ? kMinRuntimeFrameWidthReduction : 1;
-        return !data->original ||
-               plan.peak_active_width + reduction <= data->original->peak_active_width();
+        return !ordinary_width || plan.peak_active_width + reduction <= *ordinary_width;
     };
     uint32_t frame_width_lower_bound = 0;
     if (runtime_frame != false && !frame_required) {
         std::string& reason = data->runtime_frame_fallback_reason;
         reason.clear();
-        const bool compare_upper_bound = !runtime_frame.has_value() && data->original.has_value();
-        if (compare_upper_bound &&
-            data->original->peak_active_width() < kMinOrdinaryWidthForRuntimeFrame) {
+        const bool compare_upper_bound = !runtime_frame.has_value() && ordinary_width.has_value();
+        if (compare_upper_bound && *ordinary_width < kMinOrdinaryWidthForRuntimeFrame) {
             // Decided without tracing or planning the circuit a second time.
             reason = "ordinary plan is narrower than " +
                      std::to_string(kMinOrdinaryWidthForRuntimeFrame);
@@ -240,6 +257,11 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
                 reason = overflow.what();
             }
         }
+    }
+    // A deferred ordinary plan is still needed when the frame loses.
+    if (ordinary_width && !data->original) {
+        data->original.emplace(sampling::plan_sampling(original_hir));
+        assert(data->original->peak_active_width() == *ordinary_width);
     }
     if (reconstruction == false && !data->original) {
         throw std::overflow_error(data->original_overflow_reason + " (runtime frame fallback: " +
@@ -393,7 +415,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     try {
         // Recreate source order without retaining a second HIR throughout
         // reconstruction or replaying caller-owned passes.
-        auto hir = original_hir_unoptimized ? original_hir : trace(source);
+        auto hir = origin == HirOrigin::Traced ? original_hir : trace(source);
         hir.postselection = original_hir.postselection;
         PeepholeFusionPass fusion;
         fusion.run(hir);
