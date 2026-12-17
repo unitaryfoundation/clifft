@@ -515,14 +515,13 @@ def compile(
             noiseless reference shot (mutually exclusive with explicit parities).
         hir_passes: HirPassManager of optimization passes for the ordinary
             (sequential) plan. Defaults to ``default_hir_pass_manager()``. Pass
-            ``None`` to skip. Automatic frame selection can run these passes
-            to determine the ordinary width even when it chooses a frame.
-            If a non-Pauli conditioned gate requires a frame, ``compile()``
-            skips these passes. Runtime-frame and reconstructed plans
-            manage their own optimization. Passes that change the sampling
-            distribution (such as ``RemoveNoisePass`` or ``DropNonUnitaryPass``)
-            raise ``ValueError``. Run them on the traced HIR and call
-            ``lower()`` instead.
+            ``None`` to skip. ``compile()`` runs your passes unless a non-Pauli
+            conditioned gate requires a runtime Clifford frame. Runtime-frame
+            and reconstructed plans start from the source circuit and manage
+            their own optimization, so the selected plan may not use the
+            output of your passes. Passes that change the sampling distribution
+            (such as ``RemoveNoisePass`` or ``DropNonUnitaryPass``) raise
+            ``ValueError``. Run them on the traced HIR and call ``lower()`` instead.
         input_format: ``"stim"`` for Clifft's Stim-compatible syntax or
             ``"qasm2"`` for the supported unitary OpenQASM 2 subset.
         reconstruction: ``"auto"`` (default) looks for output-specific CPU

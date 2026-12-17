@@ -346,7 +346,7 @@ nb::ndarray<nb::numpy, T, nb::c_contig> vec_to_numpy(std::vector<T> vec,
 
 struct PreparedCircuit {
     clifft::HirModule hir;
-    clifft::Program::HirOrigin origin;
+    bool unoptimized = false;
 };
 
 PreparedCircuit prepare_circuit_for_lowering(
@@ -395,8 +395,7 @@ PreparedCircuit prepare_circuit_for_lowering(
         hir.postselection.expected_detectors = expected_detectors;
         hir.postselection.expected_observables = expected_observables;
     }
-    return {std::move(hir), passes_ran ? clifft::Program::HirOrigin::Optimized
-                                       : clifft::Program::HirOrigin::Traced};
+    return {std::move(hir), !passes_ran};
 }
 
 clifft::HirModule prepare_hir_for_lowering(const std::string& stim_text,
@@ -1927,7 +1926,7 @@ NB_MODULE(_clifft_core, m) {
                 circuit, postselection_mask, normalize_syndromes, hir_passes, expected_detectors,
                 expected_observables, reconstruction != false, runtime_frame != false);
             return clifft::Program::compile(circuit, prepared.hir, reconstruction, {},
-                                            runtime_frame, prepared.origin);
+                                            runtime_frame, prepared.unoptimized);
         },
         nb::arg("stim_text"), nb::arg("postselection_mask") = std::vector<uint8_t>{},
         nb::arg("expected_detectors") = std::vector<uint8_t>{},

@@ -178,8 +178,9 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(frame.num_visible_records() == ordinary.num_visible_records());
     REQUIRE(&frame.sampling_plan(true) == &frame.original());
 
-    // With optimized input the frame starts from a fresh trace. Marking the
-    // same input as a trace makes reuse observable here.
+    // The frame plan starts from the source circuit, whatever passes ran on
+    // the given HIR, unless original_hir_unoptimized tells compile() to reuse
+    // original_hir without re-tracing.
     HirModule optimized = hir;
     default_hir_pass_manager().run(optimized);
     const std::string after_passes =
@@ -188,7 +189,7 @@ TEST_CASE("Program keeps a runtime Clifford frame plan on request") {
     REQUIRE(after_passes != frame.original().inspect());
     REQUIRE(Program::compile(source, optimized, false, {}, true).original().inspect() ==
             frame.original().inspect());
-    REQUIRE(Program::compile(source, optimized, false, {}, true, Program::HirOrigin::Traced)
+    REQUIRE(Program::compile(source, optimized, false, {}, true, /*original_hir_unoptimized=*/true)
                 .original()
                 .inspect() == after_passes);
 
@@ -220,23 +221,12 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
     for (const Case& c : cases) {
         CAPTURE(c.pairs, c.plain);
         const Circuit source = signed_pairs(c.pairs, c.plain);
-        auto hir = trace(source);
-        for (auto origin : {Program::HirOrigin::Traced, Program::HirOrigin::Optimized}) {
-            // Fusion alone keeps the ordinary width high. The default schedule
-            // can measure each pair before the next one.
-            if (origin == Program::HirOrigin::Optimized) {
-                PeepholeFusionPass().run(hir);
-            }
-            const auto eager = Program::compile(source, hir, false, {}, std::nullopt);
-            const auto automatic = Program::compile(source, hir, false, {}, std::nullopt, origin);
-            REQUIRE(automatic.original().inspect() == eager.original().inspect());
-            REQUIRE(automatic.runtime_frame_fallback_reason() ==
-                    eager.runtime_frame_fallback_reason());
-            REQUIRE(automatic.original().uses_runtime_frame() == c.selected);
-            REQUIRE(automatic.runtime_frame_fallback_reason().empty() == c.selected);
-            REQUIRE(automatic.original().peak_active_width() ==
-                    (c.selected ? c.plain : c.pairs + c.plain));
-        }
+        const HirModule hir = trace(source);
+        const Program automatic = Program::compile(source, hir, false, {}, std::nullopt);
+        REQUIRE(automatic.original().uses_runtime_frame() == c.selected);
+        REQUIRE(automatic.runtime_frame_fallback_reason().empty() == c.selected);
+        REQUIRE(automatic.original().peak_active_width() ==
+                (c.selected ? c.plain : c.pairs + c.plain));
     }
     // Below the width floor the choice is made before a frame is planned, so
     // the reason is the same with and without a signed region.
@@ -261,19 +251,17 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
     REQUIRE(rescued.original().peak_active_width() == 0);
 }
 
-TEST_CASE("A winning frame skips ordinary planning on optimized input", "[runtime_frame]") {
-    const auto compile = [](uint32_t pairs, Program::HirOrigin origin) {
+TEST_CASE("A winning frame skips ordinary plan construction", "[runtime_frame]") {
+    const auto compile = [](uint32_t pairs) {
         const auto source = signed_pairs(pairs, 16 - pairs);
         auto hir = trace(source);
         // The frame starts from a fresh trace, so only ordinary lowering
         // sees this truncated prefix. It makes the call observable.
         hir.logical_noise_prefix = {0};
-        return Program::compile(source, hir, false, {}, std::nullopt, origin);
+        return Program::compile(source, hir, false, {}, std::nullopt);
     };
-    using Origin = Program::HirOrigin;
-    REQUIRE(compile(4, Origin::Optimized).original().uses_runtime_frame());
-    REQUIRE_THROWS_AS(compile(3, Origin::Optimized), std::invalid_argument);
-    REQUIRE_THROWS_AS(compile(4, Origin::Supplied), std::invalid_argument);
+    REQUIRE(compile(4).original().uses_runtime_frame());
+    REQUIRE_THROWS_AS(compile(3), std::invalid_argument);
 }
 
 TEST_CASE("Automatic frame planning fuses rotations when reconstruction is unavailable",
@@ -302,17 +290,14 @@ TEST_CASE("Automatic frame planning fuses rotations when reconstruction is unava
 
     ReconstructionLimits limits;
     limits.max_operations = 0;
-    const auto bounded = Program::compile(source, hir, std::nullopt, limits, std::nullopt,
-                                          Program::HirOrigin::Traced);
-    const auto disabled =
-        Program::compile(source, hir, false, {}, std::nullopt, Program::HirOrigin::Traced);
+    const auto bounded = Program::compile(source, hir, std::nullopt, limits, std::nullopt);
+    const auto disabled = Program::compile(source, hir, false, {}, std::nullopt);
     for (const auto* program : {&bounded, &disabled}) {
         REQUIRE(program->original().uses_runtime_frame());
         REQUIRE(program->original().peak_active_width() == 3);
     }
 
-    const auto automatic =
-        Program::compile(source, hir, std::nullopt, {}, std::nullopt, Program::HirOrigin::Traced);
+    const auto automatic = Program::compile(source, hir, std::nullopt, {}, std::nullopt);
     REQUIRE(automatic.original().peak_active_width() == 17);
     for (bool keep_records : {false, true}) {
         REQUIRE(&bounded.sampling_plan(keep_records) == &bounded.original());
@@ -329,8 +314,7 @@ TEST_CASE("Automatic frame planning fuses rotations when reconstruction is unava
     }
 
     hir.postselection.mask = {1, 0};
-    const auto postselected =
-        Program::compile(source, hir, false, {}, std::nullopt, Program::HirOrigin::Traced);
+    const auto postselected = Program::compile(source, hir, false, {}, std::nullopt);
     REQUIRE_FALSE(postselected.original().uses_runtime_frame());
     REQUIRE(postselected.original().peak_active_width() == 17);
 }
@@ -352,8 +336,7 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         const HirModule hir = trace(source);
         const Program ordinary = Program::compile(source, hir, false);
         REQUIRE(ordinary.original().peak_active_width() == 16);
-        const Program reduced =
-            Program::compile(source, hir, false, {}, runtime_frame, Program::HirOrigin::Traced);
+        const Program reduced = Program::compile(source, hir, false, {}, runtime_frame);
         REQUIRE_FALSE(reduced.original().uses_runtime_frame());
         REQUIRE(reduced.original().peak_active_width() == 0);
         REQUIRE_FALSE(reduced.runtime_frame_fallback_reason().empty());
@@ -370,8 +353,8 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         const HirModule one_pair_hir = trace(one_pair);
         REQUIRE(Program::compile(one_pair, one_pair_hir, false).original().peak_active_width() ==
                 16);
-        const Program one_fewer = Program::compile(one_pair, one_pair_hir, false, {}, runtime_frame,
-                                                   Program::HirOrigin::Traced);
+        const Program one_fewer =
+            Program::compile(one_pair, one_pair_hir, false, {}, runtime_frame);
         REQUIRE_FALSE(one_fewer.original().uses_runtime_frame());
         REQUIRE(one_fewer.original().peak_active_width() == 15);
 
@@ -379,8 +362,7 @@ TEST_CASE("Frame selection keeps a narrower plan that needs no frame", "[reconst
         const Circuit wide = circuit(kDenseActiveWidthLimit + 5);
         const HirModule wide_hir = trace(wide);
         REQUIRE_THROWS_AS(Program::compile(wide, wide_hir, false), std::overflow_error);
-        const Program fits =
-            Program::compile(wide, wide_hir, false, {}, runtime_frame, Program::HirOrigin::Traced);
+        const Program fits = Program::compile(wide, wide_hir, false, {}, runtime_frame);
         REQUIRE(fits.original().peak_active_width() == 0);
     }
 }

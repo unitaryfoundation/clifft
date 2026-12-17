@@ -143,12 +143,12 @@ Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions optio
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
                          std::optional<bool> reconstruction, const ReconstructionLimits& limits,
-                         std::optional<bool> runtime_frame, HirOrigin origin) {
+                         std::optional<bool> runtime_frame, bool original_hir_unoptimized) {
     // A conditioned gate other than a Pauli requires a frame at any width.
     const bool frame_required = runtime_frame != false && original_hir.has_conditioned_gate();
     const auto plan_on_frame = [&] {
         std::optional<HirModule> traced;
-        if (origin != HirOrigin::Traced) {
+        if (!original_hir_unoptimized) {
             traced.emplace(trace(source));
             traced->postselection = original_hir.postselection;
         }
@@ -164,10 +164,9 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
 
     // Without conditioned gates or instruments, the dormant stabilizers
     // give the exact ordinary peak. A winning frame needs only this number.
-    // Plan supplied HIR and overflows eagerly to preserve diagnostics.
+    // At the dense limit, let the ordinary planner report the overflow.
     std::optional<uint32_t> ordinary_width;
-    if (!runtime_frame.has_value() && !frame_required && origin != HirOrigin::Supplied &&
-        original_hir.instrument_sites.empty() &&
+    if (!runtime_frame.has_value() && !frame_required && original_hir.instrument_sites.empty() &&
         original_hir.num_qubits >= kMinOrdinaryWidthForRuntimeFrame) {
         const uint32_t peak = summarize_active_width(original_hir).peak_width;
         if (peak >= kMinOrdinaryWidthForRuntimeFrame && peak < kDenseActiveWidthLimit) {
@@ -415,7 +414,7 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
     try {
         // Recreate source order without retaining a second HIR throughout
         // reconstruction or replaying caller-owned passes.
-        auto hir = origin == HirOrigin::Traced ? original_hir : trace(source);
+        auto hir = original_hir_unoptimized ? original_hir : trace(source);
         hir.postselection = original_hir.postselection;
         PeepholeFusionPass fusion;
         fusion.run(hir);

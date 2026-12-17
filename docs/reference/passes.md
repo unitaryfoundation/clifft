@@ -44,10 +44,10 @@ Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
 defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
 or use `hir_passes=None` to skip ordinary-plan HIR optimization.
 
-Automatic frame selection can run your passes to determine the ordinary
-plan's width even when it chooses a frame. If a non-Pauli conditioned gate
-requires a frame, `compile()` skips your passes. Runtime-frame and reconstructed
-plans start from the source circuit and manage their own optimization.
+`compile()` runs your passes unless a non-Pauli conditioned gate requires a
+runtime Clifford frame. Runtime-frame and reconstructed plans start from the
+source circuit and manage their own optimization, so the selected plan may
+not use the output of your passes.
 `compile()` rejects passes that change the sampling distribution.
 
 To choose the operation order or [change the circuit](../guide/compilation.md#optimize-the-hir),
