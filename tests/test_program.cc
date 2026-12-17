@@ -210,7 +210,14 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
         bool selected;
     };
     // The ordinary width is pairs + plain and the frame's is plain.
-    const Case cases[] = {{16, 0, true}, {15, 0, false}, {4, 12, true}, {3, 13, false}};
+    // At the dense limit the ordinary plan overflows, so a frame can win
+    // even when the reduction is below the usual margin.
+    const Case cases[] = {{16, 0, true},
+                          {15, 0, false},
+                          {4, 12, true},
+                          {3, 13, false},
+                          {3, kDenseActiveWidthLimit - 4, false},
+                          {3, kDenseActiveWidthLimit - 3, true}};
     for (const Case& c : cases) {
         CAPTURE(c.pairs, c.plain);
         const Circuit source = signed_pairs(c.pairs, c.plain);
@@ -242,6 +249,19 @@ TEST_CASE("Automatic runtime frame selection needs a wide plan and a clear reduc
     REQUIRE(rescued.has_original());
     REQUIRE(rescued.original().uses_runtime_frame());
     REQUIRE(rescued.original().peak_active_width() == 0);
+}
+
+TEST_CASE("A winning frame skips ordinary plan construction", "[runtime_frame]") {
+    const auto compile = [](uint32_t pairs) {
+        const auto source = signed_pairs(pairs, 16 - pairs);
+        auto hir = trace(source);
+        // The frame starts from a fresh trace, so only ordinary lowering
+        // sees this truncated prefix. It makes the call observable.
+        hir.logical_noise_prefix = {0};
+        return Program::compile(source, hir, false, {}, std::nullopt);
+    };
+    REQUIRE(compile(4).original().uses_runtime_frame());
+    REQUIRE_THROWS_AS(compile(3), std::invalid_argument);
 }
 
 TEST_CASE("Automatic frame planning fuses rotations when reconstruction is unavailable",

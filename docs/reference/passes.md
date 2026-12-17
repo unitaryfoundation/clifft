@@ -26,9 +26,9 @@ program = clifft.compile("H 0\nT 0\nM 0", hir_passes=pm)
 
 Each override replaces the corresponding pass in its original position,
 regardless of the order of `overrides`. The manager retains the supplied
-instances, so pass statistics such as `phase.output_t_count` remain accessible
-when `compile()` builds an ordinary plan. Duplicate pass types and passes
-outside the default pipeline raise `ValueError`.
+instances, so you can inspect statistics such as `phase.output_t_count` after
+the passes run. Duplicate pass types and passes outside the default pipeline
+raise `ValueError`.
 
 For other pass choices or ordering, build a custom pipeline:
 
@@ -42,9 +42,12 @@ pm.add(clifft.StatevectorSqueezePass())
 
 Supply the manager as `hir_passes=pm` to `clifft.compile()` to replace the
 defaults on the ordinary (sequential) plan. Omit any pass you want to disable,
-or use `hir_passes=None` to skip ordinary-plan HIR optimization. Runtime-frame
-and reconstructed plans start from the source circuit and manage their own
-optimization, so `compile()` skips `hir_passes` when no ordinary plan is built.
+or use `hir_passes=None` to skip ordinary-plan HIR optimization.
+
+`compile()` runs your passes unless a non-Pauli conditioned gate requires a
+runtime Clifford frame. Runtime-frame and reconstructed plans start from the
+source circuit and manage their own optimization, so the selected plan may
+not use the output of your passes.
 `compile()` rejects passes that change the sampling distribution.
 
 To choose the operation order or [change the circuit](../guide/compilation.md#optimize-the-hir),
