@@ -97,9 +97,15 @@ suffix is then evolved in a stabilizer frame without allocating dilation wires:
 anticommuting syndrome checks draw classical fair coins, stabilized checks
 evaluate deterministically, and logical readouts collapse directly onto the
 folded prefix coordinates. A linear $X$-support basis then eliminates
-coordinates fixed in $|0\rangle$. Remaining projections that commute with all
-retained outputs and non-Clifford rotations are dropped, and a measurement-first
-schedule orders the distinct quantum operations to minimize peak active width.
+coordinates fixed in $|0\rangle$.
+
+Starting from the requested measurements, the scheduler works backwards.
+It keeps a rotation if its Pauli axis anticommutes with a retained measurement
+or a later retained rotation. Each discarded rotation commutes past every
+later retained operation and leaves the joint outcome probabilities unchanged,
+even when noise changes its sign. The scheduler uses the remaining axes to
+find commuting hidden measurements and orders the operations to reduce peak
+active width.
 This formulation and scheduling approach were informed by
 [Tsim's reconstruction work](https://github.com/QuEraComputing/tsim/pull/203).
 

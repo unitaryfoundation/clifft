@@ -2252,21 +2252,57 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
     require_supported(quantum_ops.size() + n <= limits.max_schedule_operations,
                       "schedule operation limit exceeded");
 
-    // 1. Synthesize commuting hidden measurements from the nullspace of
-    // operation commutation columns to shrink the initial active subspace.
-    // Insert Z columns first and rotation-touched X columns before
-    // measurement-only X columns so single-X dressings stay minimal and
-    // rotation-stabilizing candidates outrank measurement-only coordinates.
+    // 1. A rotation can affect a requested measurement only through a chain
+    // of later anticommuting operations. For every choice of fault signs, all
+    // other rotations commute past the retained suffix and cancel in the joint
+    // outcome probabilities. Walk the scheduler's dependency graph backwards.
+    const uint32_t count = static_cast<uint32_t>(quantum_ops.size());
+    Bits pending((quantum_ops.size() + 63) / 64);
+    auto is_pending = [&](uint32_t i) { return (pending[i / 64] >> (i % 64)) & 1U; };
+    std::vector<Bits> predecessors(count), ancestors(count);
+    size_t steps = 0;
+    auto budget = [&] {
+        require_supported(steps++ < limits.max_planning_steps, "schedule work limit exceeded");
+    };
+    for (uint32_t j = count; j-- > 0;) {
+        if (quantum_ops[j].half_turns == 0) {
+            pending[j / 64] |= uint64_t{1} << (j % 64);
+        } else if (!is_pending(j)) {
+            continue;
+        }
+        for (uint32_t i = 0; i < j; ++i) {
+            budget();
+            if (!quantum_ops[i].axis.view().commutes(quantum_ops[j].axis.view())) {
+                toggle(predecessors[j], i);
+                pending[i / 64] |= uint64_t{1} << (i % 64);
+            }
+        }
+    }
+
+    each_bit(pending, [&](uint32_t j) {
+        ancestors[j] = predecessors[j];
+        each_bit(predecessors[j], [&](uint32_t i) {
+            ancestors[j].resize(std::max(ancestors[j].size(), ancestors[i].size()), 0);
+            for (size_t w = 0; w < ancestors[i].size(); ++w)
+                ancestors[j][w] |= ancestors[i][w];
+        });
+    });
+
+    // 2. Only retained axes constrain the hidden measurements that can
+    // shrink the initial active subspace.
     std::vector<bool> rot_touches_x(n, false);
-    for (const auto& op : quantum_ops) {
+    std::vector<Bits> column_patterns(2 * n);
+    each_bit(pending, [&](uint32_t j) {
+        const auto& op = quantum_ops[j];
         if (op.half_turns != 0) {
             each_bit(op.axis.x().words, [&](uint32_t q) { rot_touches_x[q] = true; });
         }
-    }
-    std::vector<Bits> column_patterns(2 * n);
-    for (uint32_t j = 0; j < quantum_ops.size(); ++j) {
-        record_commutation_columns(column_patterns, n, quantum_ops[j].axis.view(), j);
-    }
+        record_commutation_columns(column_patterns, n, op.axis.view(), j);
+    });
+
+    // Insert Z columns first and rotation-touched X columns before
+    // measurement-only X columns so single-X dressings stay minimal and
+    // rotation-stabilizing candidates outrank measurement-only coordinates.
     std::vector<uint32_t> column_order;
     column_order.reserve(2 * n);
     for (uint32_t q = 0; q < n; ++q) {
@@ -2278,7 +2314,8 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
         }
     }
     for (uint32_t q = 0; q < n; ++q) {
-        if (!rot_touches_x[q]) {
+        // An unused coordinate would add a random measurement with no effect.
+        if (!rot_touches_x[q] && (!column_patterns[q].empty() || !column_patterns[n + q].empty())) {
             column_order.push_back(q);
         }
     }
@@ -2319,50 +2356,26 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
                                         std::tie(b.non_rot_x_weight, b.x_weight, b.total_weight);
                              });
     Basis xparts;
-    std::vector<ReconstructionOperation> hidden;
+    // The hidden measurements commute with one another and every retained
+    // operation, so they can run first without entering the dependency graph.
+    DormantSubspace group(n);
+    auto& scheduled = result.operations;
+    scheduled.clear();
     for (auto& cand : candidates) {
         if (xparts.solve(copy(cand.axis.x())))
             continue;
-        if (std::ranges::any_of(
-                hidden, [&](const auto& h) { return !cand.axis.view().commutes(h.axis.view()); }))
+        if (std::ranges::any_of(scheduled, [&](const auto& h) {
+                return !cand.axis.view().commutes(h.axis.view());
+            }))
             continue;
         xparts.insert(copy(cand.axis.x()), {});
-        hidden.push_back({std::move(cand.axis), {}, 0, std::nullopt});
-    }
-    const size_t num_hidden = hidden.size();
-    quantum_ops.insert(quantum_ops.begin(), std::make_move_iterator(hidden.begin()),
-                       std::make_move_iterator(hidden.end()));
-
-    // 2. Build the DAG of non-commuting predecessors and transitive ancestors.
-    const uint32_t count = static_cast<uint32_t>(quantum_ops.size());
-    std::vector<Bits> predecessors(count), ancestors(count);
-    size_t steps = 0;
-    auto budget = [&] {
-        require_supported(steps++ < limits.max_planning_steps, "schedule work limit exceeded");
-    };
-    for (uint32_t j = 0; j < count; ++j) {
-        for (uint32_t i = 0; i < j; ++i) {
-            budget();
-            if (!quantum_ops[i].axis.view().commutes(quantum_ops[j].axis.view()))
-                toggle(predecessors[j], i);
-        }
-        ancestors[j] = predecessors[j];
-        each_bit(predecessors[j], [&](uint32_t i) {
-            ancestors[j].resize(std::max(ancestors[j].size(), ancestors[i].size()), 0);
-            for (size_t w = 0; w < ancestors[i].size(); ++w)
-                ancestors[j][w] |= ancestors[i][w];
-        });
+        budget();
+        group.apply_measurement(cand.axis);
+        scheduled.push_back({std::move(cand.axis), {}, 0, std::nullopt});
     }
 
     // 3. Schedule ready operations that do not expand the active subspace, then
     // unlock the measurement chain with the lowest peak active width.
-    Bits pending;
-    for (uint32_t i = 0; i < count; ++i)
-        toggle(pending, i);
-    DormantSubspace group(n);
-    std::vector<uint32_t> order;
-    order.reserve(count);
-    std::vector<uint8_t> stabilized_rotation(count, 0);
     auto apply = [&](DormantSubspace& state, uint32_t j) {
         budget();
         if (quantum_ops[j].half_turns != 0)
@@ -2371,13 +2384,17 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
             state.apply_measurement(quantum_ops[j].axis);
     };
     auto run = [&](uint32_t j) {
-        if (quantum_ops[j].half_turns != 0 && group.contains(quantum_ops[j].axis)) {
-            stabilized_rotation[j] = 1;
+        auto& op = quantum_ops[j];
+        toggle(pending, j);
+        if (op.half_turns != 0 && group.contains(op.axis)) {
+            return;
         }
         apply(group, j);
-        toggle(pending, j);
-        order.push_back(j);
         result.peak_active_width = std::max(result.peak_active_width, group.active_width());
+        scheduled.push_back(std::move(op));
+        for (auto& follower : duplicate_followers[j]) {
+            scheduled.push_back(std::move(follower));
+        }
     };
     while (highest(pending)) {
         bool progress;
@@ -2401,7 +2418,7 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
                 return;
             std::vector<uint32_t> chain;
             each_bit(ancestors[j], [&](uint32_t i) {
-                if ((pending[i / 64] >> (i % 64)) & 1U)
+                if (is_pending(i))
                     chain.push_back(i);
             });
             auto trial = group;
@@ -2419,37 +2436,18 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
             }
         });
         if (!best) {
-            const auto snapshot = pending;
-            each_bit(snapshot, run);
-        } else {
-            for (auto j : best_chain)
-                run(j);
-            run(*best);
+            // Every retained rotation precedes a measurement.
+            assert(!highest(pending));
+            break;
         }
+        for (auto j : best_chain)
+            run(j);
+        run(*best);
     }
 
-    size_t total_scheduled = count + trivial_outputs.size();
-    for (const auto& followers : duplicate_followers) {
-        total_scheduled += followers.size();
-    }
-    std::vector<ReconstructionOperation> scheduled;
-    scheduled.reserve(total_scheduled);
-    for (uint32_t j : order) {
-        if (stabilized_rotation[j]) {
-            continue;
-        }
-        scheduled.push_back(std::move(quantum_ops[j]));
-        if (j >= num_hidden) {
-            auto& followers = duplicate_followers[j - num_hidden];
-            for (auto& dup : followers) {
-                scheduled.push_back(std::move(dup));
-            }
-        }
-    }
     for (auto& op : trivial_outputs) {
         scheduled.push_back(std::move(op));
     }
-    result.operations = std::move(scheduled);
 }
 
 struct PreparedDilation {

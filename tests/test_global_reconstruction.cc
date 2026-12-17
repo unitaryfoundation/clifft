@@ -1556,6 +1556,51 @@ TEST_CASE("Global reconstruction elides stabilized rotations and groups duplicat
     }
 }
 
+TEST_CASE("Global reconstruction prunes rotations outside the requested measurements",
+          "[reconstruction]") {
+    // The two spectator rotations anticommute with each other. Neither
+    // affects the measured qubit, so both can disappear.
+    const auto spectator = parse("R_X(0.13) 1\nR_Y(0.29) 1\nM 0\nDETECTOR rec[-1]\n");
+    const auto result = reconstruct_global_sampling(spectator, ReconstructionOutputs::Records);
+    REQUIRE(result.reconstruction.has_value());
+    REQUIRE(result.reconstruction->peak_active_width == 0);
+    REQUIRE(std::ranges::all_of(result.reconstruction->operations,
+                                [](const auto& op) { return op.output.has_value(); }));
+
+    // Both X rotations commute with MX 0 but affect it through the Y rotation.
+    // Only full records need MX 1. Dropping both Z rotations, whose relative
+    // sign depends on the fault, lets the scheduler measure X1 first and
+    // simulate the coupled rotations at width one.
+    const auto circuit = parse(R"(
+        R_X(0.13) 0
+        R_PAULI(0.21) X0*X1
+        R_Z(0.07) 1
+        E(0.125) Z0 X1 X2
+        R_Y(0.29) 0
+        R_Z(0.19) 1
+        MX 0 1
+        M(0.1) 2
+        DETECTOR rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-3]
+    )");
+    PostselectionMetadata meta;
+    meta.mask = {1};
+    const auto expected = compute_dense_circuit_distribution(circuit, {meta.mask});
+    for (auto mode : {ReconstructionOutputs::Records, ReconstructionOutputs::Detectors}) {
+        CAPTURE(mode);
+        const auto r = reconstruct_global_sampling(circuit, mode);
+        REQUIRE(r.reconstruction.has_value());
+        const auto rotations = std::ranges::count_if(
+            r.reconstruction->operations, [](const auto& op) { return op.half_turns != 0; });
+        REQUIRE(rotations == (mode == ReconstructionOutputs::Records ? 5 : 3));
+        REQUIRE(r.reconstruction->peak_active_width == 1);
+        auto lowered = lower_global_reconstruction(*r.reconstruction, meta);
+        REQUIRE(lowered.hir.has_value());
+        const auto actual = compute_exact_plan_distribution(sampling::plan_sampling(*lowered.hir));
+        require_distributions_equal(project_outputs(expected, mode), actual);
+    }
+}
+
 TEST_CASE("Global reconstruction fuses same-sign rotations and folds Clifford angles",
           "[reconstruction]") {
     auto check_case = [](std::string_view source, size_t max_expected_rotations) {
