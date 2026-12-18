@@ -740,6 +740,23 @@ TEST_CASE("Sign flips about one Pauli under one condition compose", "[runtime_fr
     check_exact_equivalent(fixed, frame, rng, 96);
 }
 
+TEST_CASE("A dependent frame measurement supplies its signed parity to feedback",
+          "[runtime_frame][sampling]") {
+    // XX * YY = -ZZ, so the feedback uses the complement of the first two bits' parity.
+    const Circuit circuit = clifft::parse(
+        "H 0 1 2\nT 0 1 2\nX_ERROR(0.19) 0 1 2\nT_DAG 0 1 2\n"
+        "MPP X0*X1 Y0*Y1 Z0*Z1\nCZ rec[-1] 2\nMX 2\n");
+    const SamplingPlan plan =
+        sampling::plan_sampling(clifft::trace(circuit), {.runtime_frame = true});
+    REQUIRE(plan.frame_width > 0);
+    REQUIRE(std::ranges::any_of(plan.actions, [](const PlannedAction& step) {
+        const auto* derived = std::get_if<sampling::RecordClassical>(&step.action);
+        return derived && derived->record == RecordSlot{2};
+    }));
+    require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                compute_exact_plan_distribution(plan));
+}
+
 TEST_CASE("Quarter-turn phase rotations join a signed region", "[runtime_frame][sampling]") {
     const std::string before = "H 0 2\nCX 0 1\nX_ERROR(0.2) 0\nZ_ERROR(0.3) 2\n";
     const std::string after = "H 0 1 2\nM 0 1 2\n";

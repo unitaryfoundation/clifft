@@ -1000,24 +1000,23 @@ class FrameRegions {
                                        coordinates_, symbolic_frame_, lines);
             known_.clear();
             for (auto& [axis, eigenvalue] : carried) {
-                learn(axis, std::move(eigenvalue));
+                learn(axis, eigenvalue);
             }
             return outcome;
         }
-        FramePauli pauli = frame_projection(resolved.body);
-        if (pauli.is_identity()) {
+        // A dependent measurement is a parity of earlier outcomes, including
+        // the sign of the Pauli product. Z factors outside the frame act as +1.
+        restrict_below(resolved.body, frame_width_);
+        disturb(resolved.body);
+        if (auto known = learn(resolved.body, AffineBool::symbol(branch))) {
+            resolved.sign ^= *known;
             append_action(
                 plan_,
                 PlannedAction{active_width_, active_width_, RecordClassical{resolved.sign, record}},
                 lines);
             return std::move(resolved.sign);
         }
-        // The frame's state becomes an eigenstate of the measured Pauli. Its Z
-        // factors outside the frame act on dormant |0> coordinates.
-        disturb(resolved.body);
-        Pauli inside = resolved.body;
-        restrict_below(inside, frame_width_);
-        learn(inside, AffineBool::symbol(branch));
+        FramePauli pauli = frame_projection(resolved.body);
         define_symbol(plan_, branch, SymbolKind::Branch);
         AffineBool outcome = resolved.sign ^ AffineBool::symbol(branch);
         append_frame_action(MeasureFramePauli{std::move(pauli), branch, outcome, record}, lines);
@@ -1278,16 +1277,18 @@ class FrameRegions {
         }
     }
 
-    // Records that the frame's state is an eigenstate of an unsigned
-    // current-coordinate Pauli with the given eigenvalue bit.
-    void learn(const Pauli& body, AffineBool eigenvalue) {
+    // Return the known eigenvalue, or add the new measurement to the basis.
+    std::optional<AffineBool> learn(const Pauli& body, const AffineBool& eigenvalue) {
         known_.ensure_width(hir_.num_qubits);
-        KnownStabilizerBasis::Row row{0, coordinates_.to_initial(body), std::move(eigenvalue)};
+        KnownStabilizerBasis::Row row{0, coordinates_.to_initial(body), {}};
         size_t products = 0;
         known_.reduce(row, products);
-        if (!KnownStabilizerBasis::identity_axis(row.axis)) {
-            known_.insert_reduced(std::move(row));
+        if (KnownStabilizerBasis::identity_axis(row.axis)) {
+            return row.sign ^ row.axis.sign();
         }
+        row.sign ^= eigenvalue;
+        known_.insert_reduced(std::move(row));
+        return std::nullopt;
     }
 
     // The known stabilizers as physical Paulis with their eigenvalue bits.
