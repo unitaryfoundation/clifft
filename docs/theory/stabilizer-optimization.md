@@ -114,7 +114,14 @@ through affine parity masks over categorical noise variables. Before lowering
 to HIR, independent noise channels whose parity images have identical support
 are convolved into single channels, reducing the number of classical noise
 symbols while preserving the exact joint distribution over all retained
-outputs. Because a detector may read a measurement record before a subsequent
+outputs. Each nonidentity outcome contributes one symbol to every fault
+parity it flips. For example, if one error flips both a postselected
+detector and a logical observable, sampling them independently would change
+the logical error rate among accepted shots. The planner reads these parities
+as classical records, so the quantum register only needs the reconstructed
+qubits.
+
+Because a detector may read a measurement record before a subsequent
 `READOUT_NOISE` instruction flips that record, detector and observable parity
 rows are tracked alongside measurement records rather than recomputed from final
 records alone. Lowering copies the reference parities and postselection mask

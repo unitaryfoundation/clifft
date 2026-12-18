@@ -54,6 +54,7 @@ void DropNonUnitaryPass::run(HirModule& hir) {
     hir.detector_targets.clear();
     hir.observable_targets.clear();
     hir.parity_targets.clear();
+    hir.classical_noise_sites.clear();
     hir.control_tables.clear();
     hir.table_calls.clear();
     hir.conditional_rotation_angles.clear();

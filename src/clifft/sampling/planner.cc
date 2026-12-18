@@ -377,6 +377,7 @@ bool operation_supports_final_state_queries(OpType type) {
 
 PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSigns& noise_signs) {
     PlanningRequirements result;
+    result.supports_final_state_queries = hir.classical_noise_sites.empty();
     auto add = [&](size_t amount) {
         if (amount > std::numeric_limits<uint32_t>::max() - result.symbol_count) {
             throw std::length_error("sampling planner symbol count exceeds uint32 range");
@@ -384,6 +385,14 @@ PlanningRequirements inspect_planning_requirements(const HirModule& hir, NoiseSi
         result.symbol_count += static_cast<uint32_t>(amount);
     };
 
+    // Instrument boundaries defer some noise draws until later segments.
+    // A classical input must already be available at the first record write.
+    if (!hir.classical_noise_sites.empty() && !hir.instrument_sites.empty()) {
+        throw std::invalid_argument("classical noise inputs require a plan without instruments");
+    }
+    for (const auto& site : hir.classical_noise_sites) {
+        add(site.probabilities.size());
+    }
     uint32_t expected_noise_site = 0;
     for (size_t i = 0; i < hir.ops.size(); ++i) {
         const HeisenbergOp& op = hir.ops[i];
@@ -457,6 +466,18 @@ std::vector<uint32_t> initialize_site_metadata(const HirModule& hir, SamplingPla
         plan.presampled_noise_sites[site].source_site = site;
         plan.presampled_noise_sites[site].total_probability =
             hir.noise_sites[site].total_probability;
+    }
+    // Allocate the leading symbols in HIR outcome order. A parity can then
+    // refer to the same categorical draw as any number of other parities.
+    for (const auto& input : hir.classical_noise_sites) {
+        auto& site = plan.presampled_noise_sites.emplace_back();
+        site.total_probability = input.total_probability;
+        site.outcomes.reserve(input.probabilities.size());
+        for (double probability : input.probabilities) {
+            const SymbolId symbol{static_cast<uint32_t>(plan.symbols.size())};
+            plan.symbols.push_back(SymbolKind::Presampled);
+            site.outcomes.push_back({symbol, probability});
+        }
     }
     plan.instrument_distributions.reserve(hir.instrument_sites.size());
     for (uint32_t site = 0; site < hir.instrument_sites.size(); ++site) {
@@ -1765,6 +1786,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     const PlanningRequirements requirements = inspect_planning_requirements(hir, noise_signs);
     plan.symbols.reserve(requirements.symbol_count);
     const std::vector<uint32_t> control_table_max_entries = initialize_site_metadata(hir, plan);
+    const size_t classical_outcomes = plan.symbols.size();
     if (requirements.supports_final_state_queries) {
         plan.final_tableau = hir.final_tableau;
     }
@@ -1819,7 +1841,7 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
     uint32_t detector_index = 0;
     uint32_t next_noise_site = 0;
     uint32_t next_instrument_site = 0;
-    bool supports_final_state_queries = true;
+    bool supports_final_state_queries = hir.classical_noise_sites.empty();
     bool final_coordinates_changed = false;
     for (size_t i = 0; i < hir.ops.size(); ++i) {
         const HeisenbergOp& op = hir.ops[i];
@@ -1916,8 +1938,20 @@ SamplingPlan plan_sampling(const HirModule& hir, SamplingPlanOptions options) {
                 if (targets_index >= hir.parity_targets.size()) {
                     throw std::invalid_argument("sampling planner parity record is out of range");
                 }
-                AffineBool value =
-                    record_parity(hir.parity_targets[targets_index], i) ^ op.is_inverted();
+                const auto& targets = hir.parity_targets[targets_index];
+                AffineBool value = record_parity(targets.records, i) ^ op.is_inverted();
+                if (!targets.noise_outcomes.empty()) {
+                    std::vector<SymbolId> terms;
+                    terms.reserve(targets.noise_outcomes.size());
+                    for (uint32_t outcome : targets.noise_outcomes) {
+                        if (outcome >= classical_outcomes ||
+                            (!terms.empty() && outcome <= index(terms.back()))) {
+                            throw std::invalid_argument("invalid classical noise parity");
+                        }
+                        terms.push_back(SymbolId{outcome});
+                    }
+                    value ^= AffineBool::from_canonical_terms(false, std::move(terms));
+                }
                 append_action(
                     plan, PlannedAction{active_width, active_width, RecordClassical{value, record}},
                     source_lines);

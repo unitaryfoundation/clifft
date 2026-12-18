@@ -599,6 +599,37 @@ TEST_CASE("Global reconstruction lowering preserves reference and rejection mass
     }
 }
 
+TEST_CASE("One classical noise outcome can change both acceptance and logical outputs",
+          "[reconstruction]") {
+    // Both faults flip observable 0. The first rejects the shot. The
+    // second reverses the sign of T_DAG, changing observable 1 as well.
+    const auto circuit = parse(
+        "H 2\nT 2\nE(0.2) X0 X1\nELSE_CORRELATED_ERROR(0.25) X1 X2\nT_DAG 2\n"
+        "MX 2\nM 0 1\nDETECTOR rec[-2]\n"
+        "OBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-3]\n");
+    PostselectionMetadata meta;
+    meta.mask = {1};
+    const auto expected = compute_dense_circuit_distribution(circuit, {meta.mask});
+    for (auto mode : {ReconstructionOutputs::Records, ReconstructionOutputs::Detectors}) {
+        CAPTURE(mode);
+        const auto r = reconstruct_global_sampling(circuit, mode);
+        REQUIRE(r.reconstruction.has_value());
+        auto lowered = lower_global_reconstruction(*r.reconstruction, meta);
+        REQUIRE(lowered.hir.has_value());
+        default_hir_pass_manager().run(*lowered.hir);
+        for (bool frame : {false, true}) {
+            CAPTURE(frame);
+            const auto plan = sampling::plan_sampling(*lowered.hir, {.runtime_frame = frame});
+            REQUIRE(plan.num_qubits == 1);
+            REQUIRE(plan.peak_active_width == (frame ? 0 : 1));
+            REQUIRE(plan.presampled_noise_sites.size() == 1);
+            REQUIRE(plan.presampled_noise_sites.front().outcomes.size() == 2);
+            require_distributions_equal(project_outputs(expected, mode),
+                                        compute_exact_plan_distribution(plan));
+        }
+    }
+}
+
 TEST_CASE("Reconstructed postselection preserves rare accepted logical errors",
           "[reconstruction]") {
     constexpr double p = 0x1p-42;
@@ -883,19 +914,13 @@ TEST_CASE("Global reconstruction lowering omits identity hidden measurements", "
             });
         REQUIRE(identity_ops >= 3);
 
-        const auto noise = compress_reconstruction_noise(*r.reconstruction);
-        REQUIRE(noise.noise.has_value());
         const auto lowered = lower_global_reconstruction(*r.reconstruction);
         REQUIRE(lowered.hir.has_value());
 
-        // Neither output mode emits +I hidden measurements; inverted constants
-        // share a single -I helper record, and detector-only lowering omits the
-        // visible-record carrier wire.
+        // All inverted constants share the same -I record.
         REQUIRE(count_identity_measures(*lowered.hir, false) == 0);
         REQUIRE(count_identity_measures(*lowered.hir, true) == 1);
-        const uint32_t expected_wires = r.reconstruction->num_qubits + noise.noise->num_bits +
-                                        (mode == ReconstructionOutputs::Records ? 1U : 0U);
-        REQUIRE(lowered.hir->num_qubits == expected_wires);
+        REQUIRE(lowered.hir->num_qubits == r.reconstruction->num_qubits);
 
         auto hir = *lowered.hir;
         default_hir_pass_manager().run(hir);
@@ -1246,8 +1271,8 @@ TEST_CASE("Global reconstruction matches dense oracle on random pure-Clifford su
             default_hir_pass_manager().run(*lowered.hir);
             const auto plan = sampling::plan_sampling(*lowered.hir);
             uint64_t realizations = 1;
-            for (const auto& site : lowered.hir->noise_sites) {
-                realizations *= (site.channels.size() + 1);
+            for (const auto& site : plan.presampled_noise_sites) {
+                realizations *= (site.outcomes.size() + 1);
                 if (realizations > 256) {
                     break;
                 }
@@ -1271,9 +1296,8 @@ TEST_CASE("Global reconstruction keeps postselected detector fault records ahead
                text.starts_with("MEASURE_ACTIVE ") || text.starts_with("MEASURE_DORMANT ");
     };
 
-    // Detector 0 is postselected and depends on an inverted output-only fault wire
-    // (exercising both `early_fault` and the constant `one` record), while detector 1
-    // is unpostselected and keeps its output-only fault wire deferred past rotations.
+    // Detector 0 can reject a shot on an inverted fault record alone.
+    // Only detector 1 needs the second fault record, so its write can wait.
     {
         const auto circuit = parse(
             "H 0\nT 0\nH 0\n"
@@ -1374,10 +1398,8 @@ TEST_CASE("Global reconstruction keeps postselected detector fault records ahead
     }
 }
 
-TEST_CASE("Global reconstruction lowering bounds dense frame memory on wide fault domains",
+TEST_CASE("Reconstruction lowering budgets quantum wires and classical fault effects separately",
           "[reconstruction]") {
-    // 4096 independent fault wires use < 200 KB in the sparse mask arena, while
-    // downstream CoordinateFrame / DormantSubspace bit matrices require ~25 MB.
     GlobalReconstruction wide;
     wide.num_qubits = 1;
     wide.num_noise_bits = 4096;
@@ -1389,9 +1411,40 @@ TEST_CASE("Global reconstruction lowering bounds dense frame memory on wide faul
 
     ReconstructionLimits tight;
     tight.max_lowering_bytes = 4 * 1024 * 1024;
+    // Independent faults need one index each and no extra quantum wires.
+    const auto lowered = lower_global_reconstruction(wide, {}, tight);
+    REQUIRE(lowered.hir.has_value());
+    REQUIRE(lowered.hir->num_qubits == 1);
+    REQUIRE(sampling::plan_sampling(*lowered.hir).presampled_noise_sites.size() == 4096);
+
+    // Fewer outcomes, but each flips all except one of the fault bits.
+    wide.noise_channels.clear();
+    for (uint32_t skip = 0; skip < 80; ++skip) {
+        std::vector<uint32_t> bits;
+        for (uint32_t i = 0; i < wide.num_noise_bits; ++i) {
+            if (i != skip)
+                bits.push_back(i);
+        }
+        wide.noise_channels.push_back({{0.5, {}}, {0.5, std::move(bits)}});
+    }
     const auto rejected = lower_global_reconstruction(wide, {}, tight);
     REQUIRE_FALSE(rejected.hir.has_value());
     REQUIRE(rejected.fallback_reason == "lowering memory limit exceeded");
+
+    // Repeating the same parity in many visible records expands its
+    // symbols for each write. Detector checks only need the record index.
+    wide.noise_channels.clear();
+    for (uint32_t i = 1; i <= 256; ++i)
+        wide.noise_channels.push_back({{0.5, {}}, {0.5, {0, i}}});
+    for (uint32_t i = 257; i < wide.operations.size(); ++i)
+        wide.operations[i].sign = make_sign({0});
+    REQUIRE(lower_global_reconstruction(wide, {}, tight).hir.has_value());
+    wide.outputs = {4096, 0, 0};
+    REQUIRE_FALSE(lower_global_reconstruction(wide, {}, tight).hir.has_value());
+
+    GlobalReconstruction quantum;
+    quantum.num_qubits = 4096;
+    REQUIRE_FALSE(lower_global_reconstruction(quantum, {}, tight).hir);
 }
 
 TEST_CASE(

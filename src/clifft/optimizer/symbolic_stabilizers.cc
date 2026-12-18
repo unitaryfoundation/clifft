@@ -27,7 +27,7 @@ std::map<uint32_t, bool> collect_postselected_records(const HirModule& hir) {
     std::vector<uint32_t> write_counts(total_records, 0);
     std::vector<bool> noisy_readout(total_records, false);
     for (const HeisenbergOp& op : hir.ops) {
-        if (op.op_type() == OpType::MEASURE) {
+        if (op.op_type() == OpType::MEASURE || op.op_type() == OpType::RECORD_PARITY) {
             const uint32_t rec = static_cast<uint32_t>(op.meas_record_idx());
             if (rec < total_records) {
                 ++write_counts[rec];
@@ -508,9 +508,19 @@ void SymbolicStabilizers::advance(const HirModule& hir, const HeisenbergOp& op) 
         case OpType::INSTRUMENT:
             forget();
             break;
-        // A computed record has no tracked value, so feedback on it is
-        // treated as feedback on an unknown bit.
-        case OpType::RECORD_PARITY:
+        case OpType::RECORD_PARITY: {
+            // Repeated feedback on the same parity uses the same bit, even
+            // when we know nothing about correlations with other records.
+            const auto id = static_cast<uint32_t>(op.meas_record_idx());
+            if (remaining_uses_.contains(id)) {
+                if (auto it = postselected_records_.find(id); it != postselected_records_.end()) {
+                    assign_record(id, AffineBool(it->second));
+                } else if (auto symbol = fresh_symbol()) {
+                    assign_record(id, std::move(*symbol));
+                }
+            }
+            break;
+        }
         case OpType::RECORD_TABLE:
         case OpType::EXP_VAL:
         case OpType::DETECTOR:
