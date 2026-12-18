@@ -191,6 +191,10 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             }
         }
     }
+    // Joint readout keeps a single range of live lanes unless the caller
+    // requests individual groups.
+    if (plan.joint_measurements_ && share_)
+        initial_states = 1;
     initial_states = std::min(initial_states, max_states_);
     grow_state_pool(initial_states);
     split_factors_.reserve(plan.actions_.size());
@@ -200,7 +204,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                 using T = std::decay_t<decltype(typed)>;
                 if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteRotation> ||
                               std::is_same_v<T, ExecutablePlan::ExecutePromotion>) {
-                    return key_ ? 1 : 2;
+                    return key_ || plan.joint_measurements_ ? 1 : 2;
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteActiveMeasurement>) {
                     return 2;
                 } else if constexpr (std::is_same_v<T,
@@ -950,6 +954,10 @@ void SharingExecutor::sign_action(std::span<const uint64_t> values, F&& apply) n
 }
 
 void SharingExecutor::execute_action(const ExecutablePlan::ExecutePromotion& action) noexcept {
+    if (plan_->joint_measurements_) {
+        joint_signs_ = evaluate(action.sign);
+        return;
+    }
     sign_action(evaluate(action.sign), [&](uint32_t group, bool sign) {
         apply_promotion(states_[group], action.promotion, sign);
     });
@@ -1323,11 +1331,9 @@ void SharingExecutor::sample_joint_measurements(uint32_t length) noexcept {
         a.back() = axis.phase();
     };
 
+    const bool active = joint.active_probabilities.has_value();
     for (uint32_t index = 0; index < group_count_; ++index) {
         const uint32_t group = groups_[index];
-        const auto& state = states_[group];
-        const uint32_t active = state.active_width();
-        assert(active <= 1);
         for (uint32_t shot : lanes(group)) {
             auto& rng = shot_rng_[shot];
             affected.zero_out();
@@ -1398,9 +1404,11 @@ void SharingExecutor::sample_joint_measurements(uint32_t length) noexcept {
                 bool bit = (a.back() >> 1) & 1;
                 if (active && (x.bit_get(0) || z.bit_get(0))) {
                     if (!active_bit) {
-                        const ActivePauli axis{x.bit_get(0), z.bit_get(0)};
-                        const auto measurement = prepare_measurement_unchecked(axis, 1, 0);
-                        const auto p = measurement_probabilities(state, measurement);
+                        const unsigned axis = x.bit_get(0) + 2U * z.bit_get(0);
+                        auto p = (*joint.active_probabilities)[axis - 1];
+                        // Conjugating by the preparation Z negates X and Y.
+                        if (x.bit_get(0) && lane_bit(joint_signs_, shot))
+                            std::swap(p.zero, p.one);
                         const auto kind = classify_measurement_branch(p).kind;
                         active_bit = kind == MeasurementBranchKind::Random
                                          ? rng.next_double() * p.total() >= p.zero

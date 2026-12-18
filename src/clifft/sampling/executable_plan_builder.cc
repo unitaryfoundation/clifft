@@ -506,10 +506,10 @@ ExecutablePlan ExecutablePlanBuilder::compact_outputs(const ExecutablePlan& inpu
         if (early_postselection) {
             prepare_noise_schedule(output, first_actions);
         }
-        // Row-producing packed execution uses the factorized dense noise program.
-        // Count-only sharing prepares its chosen noise strategy lazily.
-        output.batch_presampled_program_ =
-            outputs.rows() ? BatchPresampledProgram::build(output) : std::nullopt;
+        // Frame plans and count-only calls prepare dense noise on demand.
+        output.batch_presampled_program_ = outputs.rows() && !output.uses_runtime_frame()
+                                               ? BatchPresampledProgram::build(output)
+                                               : std::nullopt;
     }
     if (!outputs.syndromes() && !input.has_postselection_) {
         output.num_detectors_ = 0;
@@ -578,7 +578,9 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::compile() {
     build_expression_dependencies();
     output_.trajectory_divergence_ = output_.measure_trajectory_divergence();
     prepare_noise_schedule(output_, symbol_first_actions_);
-    output_.batch_presampled_program_ = BatchPresampledProgram::build(output_);
+    if (!output_.uses_runtime_frame()) {
+        output_.batch_presampled_program_ = BatchPresampledProgram::build(output_);
+    }
     validate_executable_plan();
     output_.prepare_joint_measurements();
 }

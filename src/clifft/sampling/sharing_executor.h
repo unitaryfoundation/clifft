@@ -329,6 +329,8 @@ class SharingExecutor : public BatchClassicalState {
     // One bit per turn of the longest run for every lane: set when the shot
     // applies that turn, after turns about the same Pauli have composed.
     std::vector<uint64_t> run_bits_;
+    // The promotion's expression column is complete by the time the qubit is prepared.
+    std::span<const uint64_t> joint_signs_;
     // Packed outcomes for this batch followed by one shot's elimination scratch.
     std::vector<uint64_t> joint_storage_;
     size_t next_measurement_ = 0;

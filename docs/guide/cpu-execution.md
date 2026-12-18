@@ -105,8 +105,8 @@ workload or machine changes.
 ### Budget and limits
 
 Clifft can compare ordinary and shared execution on static plans with
-`sharing="auto"`. On runtime-frame plans, it tunes shared settings if
-sharing is selected and skips calibration for scalar execution. A numeric
+`sharing="auto"`. On runtime-frame plans, it tunes the selected shared or
+packed executor and skips calibration for scalar execution. A numeric
 `batch_size` fixes the requested capacity but still allows tuning other
 settings left on `"auto"`.
 
@@ -201,16 +201,21 @@ expect many shots to stay together, or `sharing=False` if they quickly diverge
 into separate wide states. [Benchmark both](#benchmark-before-overriding)
 with your target outputs and shot count.
 
-Runtime-frame plans run on the scalar and shared executors. A numeric
-`batch_size` without `sharing=True` selects scalar execution on these plans.
-To specify a noise preparation method on a frame plan, pass `sharing=True`.
-
-Clifft can [sample commuting final measurements together](../theory/runtime-clifford-frame.md#joint-final-measurements)
+On a runtime-frame plan, Clifft can
+[sample commuting final measurements together](../theory/runtime-clifford-frame.md#joint-final-measurements)
 even when different shots need different Clifford corrections. Intervening
 rotations, expectation probes and explicit readout noise such as `MPP(0.01)`
-can prevent joint sampling. If many measurements share qubits or most shots
-are rejected early, [benchmark both executors](#benchmark-before-overriding)
-with your intended outputs and postselection.
+can prevent joint sampling.
+
+Look for `joint_frame_measurements` in the sampling plan's `inspect()` output.
+On these plans, `sharing=False` can still batch independent shots. Set
+`batch_size` above one to request packed execution and choose a noise method
+if needed. Grouping by noise has no effect because each shot handles its
+own sign. When most shots are rejected early or many measurements share
+qubits, [benchmark](#benchmark-before-overriding) against `batch_size=1`,
+which keeps scalar execution and its seeded rows. On other frame plans,
+disabling sharing selects scalar execution and an explicit noise method
+requires `sharing=True`.
 
 Repeated calls with the same `Program` and settings can reuse preparation
 work and idle shared workers. To benchmark a specific configuration, pass
@@ -260,8 +265,8 @@ additional memory. If every lane diverges, the pools together can use up to
 
 Shared workers budget for each state's `peak_active_width`. On runtime-frame
 plans this is an upper bound that few shots may reach. If fewer than two
-states fit, `sharing="auto"` falls back to ordinary execution. For a frame
-plan, that means a single state per scalar worker that grows as needed.
+states fit, `sharing="auto"` falls back to ordinary execution. Frame plans
+can then use packed joint sampling or a single state per scalar worker.
 Forcing `sharing=True` with too little space raises `ValueError`.
 
 If you expect few distinct trajectories, you can request a larger capacity
@@ -345,12 +350,14 @@ packed = clifft.sample(program, 100_000, seed=42, batch_size=1024, sharing=False
 ```
 
 Use an explicit cross-shot layout such as `thread_layout=(4, 1)` when both
-worker count and packed capacity must be fixed. Packed execution is unavailable
-for runtime-frame plans, transition instruments, and WebAssembly.
+worker count and packed capacity must be fixed. Runtime-frame plans need
+joint final measurements to pack shots. Packed execution is unavailable for
+transition instruments and WebAssembly.
 
 #### Automatic noise preparation
 
-On the ordinary packed path, `noise_preparation="auto"` favors `SPARSE` when
+Packed joint sampling defaults to `SITE_SPARSE`. On static plans with sharing
+disabled, `noise_preparation="auto"` favors `SPARSE` when
 few faults are expected per batch. For more frequent faults it uses
 `SITE_SPARSE` with `batch_size="auto"` or `DENSE` with a numeric batch size.
 `DENSE` and `SPARSE` produce the same seeded rows at a fixed capacity.
@@ -375,10 +382,11 @@ Untuned selection depends only on the program and call arguments, including the
 requested outputs and worker layout. Cold, warm, and concurrent first use make
 the same choices.
 
-Scalar, packed, and shared execution use separate random streams, and different
-capacities or noise preparations can produce different rows (`SITE_SPARSE` and
+Changing the executor, capacity or noise preparation can change seeded rows.
+Packed and shared joint sampling use the same random stream at a fixed
+capacity and noise preparation. Across noise methods, `SITE_SPARSE` and
 `SITE_ROWS` share a random stream, and `DENSE` and `SPARSE` share a separate
-random stream). Changing `keep_records` can also change individual seeded rows
+random stream. Changing `keep_records` can also change individual seeded rows
 while preserving the requested output distribution. `bit_packed` only changes
 array storage and preserves the sampled bits. Keep the complete execution
 configuration fixed when exact seeded replay is required.

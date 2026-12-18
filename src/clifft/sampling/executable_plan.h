@@ -8,6 +8,7 @@
 #include "clifft/sampling/plan.h"
 #include "clifft/tableau/pauli_string.h"
 
+#include <array>
 #include <bit>
 #include <cassert>
 #include <cstddef>
@@ -117,7 +118,7 @@ class ExecutablePlan {
     // True when the plan carries a runtime Clifford frame. Such plans run on
     // the scalar Executor or the SharingExecutor.
     [[nodiscard]] bool uses_runtime_frame() const { return frame_width_ != 0; }
-    // Shared sampling can draw commuting measurements without a frame tableau.
+    // Batched sampling can draw commuting measurements without a frame tableau.
     [[nodiscard]] bool has_joint_frame_measurements() const noexcept {
         return joint_measurements_ != nullptr;
     }
@@ -606,6 +607,8 @@ class ExecutablePlan {
     // Index by turn and measurement order, which output compaction and early
     // detector checks preserve. Scalar execution still uses the original actions.
     struct JointMeasurements {
+        // Probabilities on the one promoted qubit for X, Z and Y (x + 2*z = 1, 2, 3).
+        std::optional<std::array<MeasurementProbabilities, 3>> active_probabilities;
         // Signed rows after eliminating shared dormant X pivots.
         std::vector<PauliString> measurements;
         // Each (destination, source) multiplies the source into the destination.

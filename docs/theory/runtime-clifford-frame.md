@@ -210,6 +210,14 @@ the independent outcomes then require only fair bits from dormant qubits
 and at most one measurement of the active qubit. The remaining outcomes
 follow from signed parities.
 
+The active qubit, when present, starts in one of two states
+$\cos(\theta/2)|0\rangle \pm i\sin(\theta/2)|1\rangle$. They differ by $Z$,
+which reverses the signs of $X$ and $Y$ and preserves $Z$. Clifft computes
+the three Pauli measurement distributions once for one sign. Each shot
+uses its own preparation sign to choose the outcome labels, then reuses
+the same sampled bit in every product that needs it. This lets independent
+shots use the same packed readout even when their signs differ.
+
 ## Limitations and Tradeoffs
 
 - **$T$-family rotations only for region synthesis.** Doubling the $\pi/8$

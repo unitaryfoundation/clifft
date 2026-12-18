@@ -1928,6 +1928,36 @@ std::vector<uint64_t> shared_record_patterns(const sampling::SharingExecutor& ex
     return patterns;
 }
 
+TEST_CASE("Frame batches factor repeated noise parities on demand", "[runtime_frame][sampling]") {
+    const bool joint = GENERATE(false, true);
+    FrameProgram program;
+    program.num_qubits = 1;
+    // Each turn depends on the parity of one more fault than the last.
+    std::vector<uint32_t> faults;
+    for (uint32_t i = 0; i < 48; ++i) {
+        program.noise_probabilities.push_back(0.2);
+        faults.push_back(i);
+        program.steps.push_back(rotate(1, 0, 0.5, {}, faults));
+    }
+    program.steps.push_back(measure(0, 1));
+    if (!joint)
+        program.steps.push_back(measure(1, 0));
+    const sampling::ExecutablePlan plan(build_frame_plan(program));
+    REQUIRE(plan.has_joint_frame_measurements() == joint);
+    REQUIRE(plan.num_batch_noise_carriers() == 0);
+    const sampling::EarlyPostselection checks(plan);
+    const auto run = [&](sampling::BatchNoiseMode mode) {
+        const sampling::PreparedBatchNoise noise(plan, mode);
+        REQUIRE((noise.num_carriers() > 0) == (mode == sampling::BatchNoiseMode::Dense));
+        sampling::SharingExecutor executor(plan, noise, checks, 257, 1, true, nullptr,
+                                           sampling::kDefaultSharedWorkerStateBudget,
+                                           sampling::BatchOutputMode::Rows);
+        executor.run_batch(seed_root_from_seed(42), 0, 257);
+        return shared_record_patterns(executor, plan.num_visible_records());
+    };
+    REQUIRE(run(sampling::BatchNoiseMode::Dense) == run(sampling::BatchNoiseMode::Sparse));
+}
+
 TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_frame][sampling]") {
     constexpr uint32_t kCapacity = 500;
     constexpr uint32_t kBatches = 16;
@@ -2009,11 +2039,13 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
         FrameProgram program;
         program.num_qubits = 4;
         program.noise_probabilities = {0.3, 0.45};
+        // The preparation sign flips a Y outcome but leaves a Z outcome alone.
+        const uint64_t x = GENERATE(0U, 1U);
         program.steps = {rotate(0b1110, 0, 0.5, {}, {0}), rotate(0b011, 0, 1.5, {}, {1}),
                          rotate(0b1110, 0, 0.5, {}, {1}), measure(0, 0b010), measure(0, 0b100),
-                         // Y3 times Y0 Y3 leaves Y0 on the active qubit.
-                         measure(0b1000, 0b1000), measure(0b1001, 0b1001), measure(1, 0b111),
-                         measure(1, 1)};
+                         // The product of the next two checks leaves Z0 or Y0.
+                         measure(0b1000, 0b1000), measure(0b1000 | x, 0b1001), measure(x, 0b111),
+                         measure(x, 1)};
         SamplingPlan plan = build_frame_plan(program);
         std::get<sampling::ApplyConditionalClifford>(plan.actions[1].action).sign =
             AffineBool::symbol(SymbolId{0});
@@ -2021,17 +2053,19 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
             step.active_before = step.active_after = 1;
         }
         plan.peak_active_width = 1;
-        plan.actions.insert(plan.actions.begin(),
-                            {0, 1, sampling::PromoteDormantRotation{0.25, AffineBool{}}});
+        plan.actions.insert(
+            plan.actions.begin(),
+            {0, 1, sampling::PromoteDormantRotation{0.25, AffineBool::symbol(SymbolId{0})}});
         const sampling::ExecutablePlan executable(plan);
         REQUIRE(executable.inspect().find("joint_frame_xors=1 ") != std::string::npos);
+        REQUIRE_FALSE(sampling::SharingKey::would_separate_groups(executable));
         REQUIRE(sampling::SharingExecutor::group_storage_bytes(executable, 1) ==
                 sampling::State::storage_bytes(1));
         check_plan(plan);
         REQUIRE(peak_groups == 1);
-        // The final X now anticommutes with the previous Y. Its distribution
+        // A final X anticommutes with both Z and Y. Its distribution
         // depends on the collapse, so the ordinary frame must evolve.
-        std::get<sampling::MeasureFramePauli>(plan.actions.back().action).pauli.z[0] = 0;
+        std::get<sampling::MeasureFramePauli>(plan.actions.back().action).pauli = {{1}, {0}};
         REQUIRE_FALSE(sampling::ExecutablePlan(plan).has_joint_frame_measurements());
         check_plan(plan);
     }
