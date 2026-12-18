@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -114,6 +115,10 @@ class ExecutablePlan {
     // True when the plan carries a runtime Clifford frame. Such plans run on
     // the scalar Executor or the SharingExecutor.
     [[nodiscard]] bool uses_runtime_frame() const { return frame_width_ != 0; }
+    // Shared sampling can draw commuting measurements without a frame tableau.
+    [[nodiscard]] bool has_joint_frame_measurements() const noexcept {
+        return joint_measurements_ != nullptr;
+    }
     // Coefficient capacity an executor allocates up front. For a frame plan
     // this is the peak width outside its live frames; peak_active_width is
     // then an upper bound that few shots may reach.
@@ -531,6 +536,10 @@ class ExecutablePlan {
                      ExecuteFrameMeasurement, ExecuteFrameExpectation, ExecuteFrameRetirement,
                      ExecuteFrameRelease>;
 
+    // A conditional quarter turn the frame fixes. Consecutive ones commute,
+    // so a run of them regroups the shots once.
+    [[nodiscard]] static bool is_run_turn(const Action& action) noexcept;
+
     // Immutable plan metadata and externally visible dimensions.
     uint32_t num_qubits_ = 0;
     uint32_t initial_active_width_ = 0;
@@ -590,6 +599,23 @@ class ExecutablePlan {
     std::vector<PreparedDynamicFusedRotationExecution> dynamic_fused_rotations_;
     std::vector<Action> actions_;
     std::vector<PlanActionRange> action_plan_ranges_;
+
+    // A run of commuting X quarter turns followed by commuting measurements.
+    // Index by turn and measurement order, which output compaction and early
+    // detector checks preserve. Scalar execution still uses the original actions.
+    struct JointMeasurements {
+        struct Axis {
+            uint32_t pauli;
+            uint8_t phase;  // Exponent of i in i^phase X^x Z^z.
+        };
+        std::vector<Axis> measurements;
+        // One bit per measurement. Each turn changes the Paulis in its mask.
+        std::vector<uint64_t> affected;
+        // Measurements that need work even when no turn fires.
+        std::vector<uint64_t> initial;
+    };
+    void prepare_joint_measurements();
+    std::shared_ptr<const JointMeasurements> joint_measurements_;
 
     // Runtime Clifford frame. Frame Paulis are each stored as their X words
     // followed by their Z words.

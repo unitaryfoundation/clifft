@@ -740,6 +740,23 @@ TEST_CASE("Sign flips about one Pauli under one condition compose", "[runtime_fr
     check_exact_equivalent(fixed, frame, rng, 96);
 }
 
+TEST_CASE("A dependent frame measurement supplies its signed parity to feedback",
+          "[runtime_frame][sampling]") {
+    // XX * YY = -ZZ, so the feedback uses the complement of the first two bits' parity.
+    const Circuit circuit = clifft::parse(
+        "H 0 1 2\nT 0 1 2\nX_ERROR(0.19) 0 1 2\nT_DAG 0 1 2\n"
+        "MPP X0*X1 Y0*Y1 Z0*Z1\nCZ rec[-1] 2\nMX 2\n");
+    const SamplingPlan plan =
+        sampling::plan_sampling(clifft::trace(circuit), {.runtime_frame = true});
+    REQUIRE(plan.frame_width > 0);
+    REQUIRE(std::ranges::any_of(plan.actions, [](const PlannedAction& step) {
+        const auto* derived = std::get_if<sampling::RecordClassical>(&step.action);
+        return derived && derived->record == RecordSlot{2};
+    }));
+    require_distributions_equal(compute_dense_circuit_distribution(circuit),
+                                compute_exact_plan_distribution(plan));
+}
+
 TEST_CASE("Quarter-turn phase rotations join a signed region", "[runtime_frame][sampling]") {
     const std::string before = "H 0 2\nCX 0 1\nX_ERROR(0.2) 0\nZ_ERROR(0.3) 2\n";
     const std::string after = "H 0 1 2\nM 0 1 2\n";
@@ -1957,6 +1974,38 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
     };
     const auto check = [&](const FrameProgram& program) { check_plan(build_frame_plan(program)); };
 
+    SECTION("joint measurements preserve products and the remaining active outcome") {
+        FrameProgram program;
+        program.num_qubits = 3;
+        program.noise_probabilities = {0.3, 0.45};
+        program.steps = {rotate(0b110, 0, 0.5, {}, {0}),
+                         rotate(0b011, 0, 1.5, {}, {1}),
+                         rotate(0b110, 0, 0.5, {}, {1}),
+                         measure(0, 0b010),
+                         measure(0, 0b100),
+                         measure(1, 0b111),
+                         measure(1, 1)};
+        SamplingPlan plan = build_frame_plan(program);
+        std::get<sampling::ApplyConditionalClifford>(plan.actions[1].action).sign =
+            AffineBool::symbol(SymbolId{0});
+        for (auto& step : plan.actions) {
+            step.active_before = step.active_after = 1;
+        }
+        plan.peak_active_width = 1;
+        plan.actions.insert(plan.actions.begin(),
+                            {0, 1, sampling::PromoteDormantRotation{0.25, AffineBool{}}});
+        const sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.has_joint_frame_measurements());
+        REQUIRE(sampling::SharingExecutor::group_storage_bytes(executable, 1) ==
+                sampling::State::storage_bytes(1));
+        check_plan(plan);
+        REQUIRE(peak_groups == 1);
+        // The final X now anticommutes with the previous Y. Its distribution
+        // depends on the collapse, so the ordinary frame must evolve.
+        std::get<sampling::MeasureFramePauli>(plan.actions.back().action).pauli.z[0] = 0;
+        REQUIRE_FALSE(sampling::ExecutablePlan(plan).has_joint_frame_measurements());
+        check_plan(plan);
+    }
     SECTION("leading conditional Cliffords") {
         for (const FrameProgram& program : leading_clifford_programs()) {
             check(program);

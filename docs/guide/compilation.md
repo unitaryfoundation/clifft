@@ -259,8 +259,8 @@ absorbs the remaining Clifford correction without any active qubits.
   when the worst-case width suggests little benefit. Benchmark this setting
   if you expect most shots to stay narrow.
 
-Inspect `program.original_plan.uses_runtime_frame` to see whether the plan
-needs per-shot frame updates. If all the corrections cancel or reduce to
+Inspect `program.original_plan.uses_runtime_frame` to see whether the compiler
+chose a frame plan. If all the corrections cancel or reduce to
 Paulis, you can get a narrower static plan instead.
 `program.runtime_frame_fallback_reason` explains why no frame was used.
 

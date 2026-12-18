@@ -580,6 +580,7 @@ CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::compile() {
     prepare_noise_schedule(output_, symbol_first_actions_);
     output_.batch_presampled_program_ = BatchPresampledProgram::build(output_);
     validate_executable_plan();
+    output_.prepare_joint_measurements();
 }
 
 CLIFFT_BUILDER_FORCE_INLINE void ExecutablePlanBuilder::initialize_program() {

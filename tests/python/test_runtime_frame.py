@@ -574,6 +574,34 @@ def test_runtime_frame_plans_a_circuit_too_wide_for_the_ordinary_plan() -> None:
     assert result.detectors.shape == (256, 70)
 
 
+def test_joint_frame_measurements_preserve_parities_after_rejection() -> None:
+    # Measure the product first so the shared executor eliminates a pivot
+    # across two words and the planner derives the last pair's outcome.
+    text = _signed_pairs(pairs=70, plain=0, probability=0.5)
+    start = text.index("MPP")
+    text = text[:start] + "MPP X0*X1*X138*X139\nDETECTOR rec[-1]\n" + text[start:]
+    program = clifft.compile(
+        text,
+        hir_passes=None,
+        reconstruction=False,
+        runtime_frame=True,
+        postselection_mask=[0] * 32 + [1] + [0] * 38,
+    )
+    plan = program.sampling_plan(keep_records="syndromes")
+    assert "joint_frame_measurements=70" in plan.inspect()
+    result = clifft.sample_survivors(
+        program, 8193, seed=2, keep_records="syndromes", sharing=True, batch_size=513
+    )
+    assert result.execution.executor == "shared"
+    assert 0 < result.passed_shots < 8193
+    assert not result.detectors[:, 32].any()
+    # Each unselected pair flips on half the shots with an X fault.
+    rates = result.detectors.mean(axis=0)
+    np.testing.assert_allclose(np.delete(rates, [0, 32]), 0.5 / 2, atol=0.04)
+    product, first, last = result.detectors[:, [0, 1, 70]].T
+    np.testing.assert_array_equal(product, first ^ last)
+
+
 @pytest.mark.parametrize(
     ("text", "width"),
     [

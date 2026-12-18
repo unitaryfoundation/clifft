@@ -88,6 +88,9 @@ std::string ExecutablePlan::inspect() const {
     out << "executable_plan backend=" << backend_name(backend_) << " actions=" << actions_.size();
     if (frame_width_ != 0) {
         out << " frame_width=" << frame_width_;
+        if (joint_measurements_) {
+            out << " joint_frame_measurements=" << joint_measurements_->measurements.size();
+        }
     }
     if (!control_table_entries_.empty()) {
         out << " control_table_entries=" << control_table_entries_.size();

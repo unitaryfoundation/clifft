@@ -205,6 +205,19 @@ Runtime-frame plans run on the scalar and shared executors. A numeric
 `batch_size` without `sharing=True` selects scalar execution on these plans.
 To specify a noise preparation method on a frame plan, pass `sharing=True`.
 
+The shared executor can sample
+[commuting final measurements](../theory/runtime-clifford-frame.md#joint-final-measurements)
+together after one uninterrupted run of conditional quarter turns about
+products of X. This avoids splitting shots by which corrections fire.
+The plan must have at most one active qubit. Additional rotations,
+expectation probes and explicit readout noise such as `MPP(0.01)` use
+ordinary frame execution. Look for
+`joint_frame_measurements` in `program.sampling_plan(keep_records=...).inspect()`
+to see how many measurements qualify. Check that
+`result.execution.executor == "shared"` to confirm the sampler uses this path.
+If you reject many shots early, benchmark both executors because shared
+execution can compute outcomes that rejection discards.
+
 Repeated calls with the same `Program` and settings can reuse preparation
 work and idle shared workers. To benchmark a specific configuration, pass
 the shared settings explicitly.

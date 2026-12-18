@@ -118,21 +118,29 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
         throw std::invalid_argument("max_worker_state_bytes cannot hold one shared state");
     }
     if (plan.uses_runtime_frame()) {
-        sign_stride_ = size_t{2} * plan.frame_words();
-        if (lane_capacity > shot_signs_.max_size() / sign_stride_) {
-            throw std::length_error("frame sign bits exceed addressable storage");
+        if (plan.joint_measurements_) {
+            const uint64_t words = joint_storage_words(plan, word_capacity_);
+            if (words > joint_storage_.max_size()) {
+                throw std::length_error("joint measurement scratch exceeds addressable storage");
+            }
+            joint_storage_.resize(words);
+        } else {
+            sign_stride_ = size_t{2} * plan.frame_words();
+            if (lane_capacity > shot_signs_.max_size() / sign_stride_) {
+                throw std::length_error("frame sign bits exceed addressable storage");
+            }
+            shot_signs_.resize(size_t{lane_capacity} * sign_stride_);
+            frame_random_.resize(word_capacity_);
+            if (std::ranges::any_of(plan.actions_, [](const ExecutablePlan::Action& action) {
+                    return std::holds_alternative<ExecutablePlan::ExecuteFrameRelease>(action);
+                })) {
+                equal_frames_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
+            }
+            frame_of_.resize(lane_capacity);
+            free_frames_.resize(lane_capacity);
+            fired_groups_.resize(lane_capacity);
+            changed_rows_.resize(sign_stride_);
         }
-        shot_signs_.resize(size_t{lane_capacity} * sign_stride_);
-        frame_random_.resize(word_capacity_);
-        if (std::ranges::any_of(plan.actions_, [](const ExecutablePlan::Action& action) {
-                return std::holds_alternative<ExecutablePlan::ExecuteFrameRelease>(action);
-            })) {
-            equal_frames_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
-        }
-        frame_of_.resize(lane_capacity);
-        free_frames_.resize(lane_capacity);
-        fired_groups_.resize(lane_capacity);
-        changed_rows_.resize(sign_stride_);
         // Find the runs of quarter turns the frame fixes, in dispatch order.
         // They commute, so a shot's tableau depends only on the set it fires.
         const auto order = checks.action_order();
@@ -140,7 +148,7 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
         bool any_pauli = false;
         for (size_t begin = 0; begin < order.size();) {
             size_t end = begin;
-            while (end < order.size() && is_run_turn(plan.actions_[order[end]])) {
+            while (end < order.size() && ExecutablePlan::is_run_turn(plan.actions_[order[end]])) {
                 ++end;
             }
             if (end - begin >= 2) {
@@ -162,6 +170,8 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             }
             begin = std::max(end, begin + 1);
         }
+        assert(!plan.joint_measurements_ || plan.joint_measurements_->affected.size() ==
+                                                longest * plan.joint_measurements_->initial.size());
         if (longest != 0) {
             const size_t stride = (size_t{longest} + 63) / 64;
             if (lane_capacity > run_bits_.max_size() / stride) {
@@ -171,11 +181,13 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
             if (any_pauli) {
                 run_paulis_.resize(run_bits_.size());
             }
-            run_table_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
-            for (auto* table :
-                 {&run_class_, &class_source_, &class_frame_, &class_seen_by_, &class_owner_,
-                  &class_size_, &class_group_, &run_stay_, &run_lanes_, &run_leaving_}) {
-                table->resize(lane_capacity);
+            if (!plan.joint_measurements_) {
+                run_table_.resize(std::bit_ceil(size_t{lane_capacity} * 2));
+                for (auto* table :
+                     {&run_class_, &class_source_, &class_frame_, &class_seen_by_, &class_owner_,
+                      &class_size_, &class_group_, &run_stay_, &run_lanes_, &run_leaving_}) {
+                    table->resize(lane_capacity);
+                }
             }
         }
     }
@@ -217,6 +229,8 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
                                ? 2
                                : 1;
                 } else if constexpr (std::is_same_v<T, ExecutablePlan::ExecuteFrameMeasurement>) {
+                    if (plan.joint_measurements_)
+                        return 1;
                     // A collapse splits a group in two, and so does an outcome
                     // that a rotation sign under the sharing key reads later.
                     return key_ && key_->split_symbols_[typed.branch] ? 4 : 2;
@@ -230,15 +244,8 @@ SharingExecutor::SharingExecutor(const ExecutablePlan& plan, const PreparedBatch
     }
 }
 
-bool SharingExecutor::is_run_turn(const ExecutablePlan::Action& action) noexcept {
-    const auto* clifford = std::get_if<ExecutablePlan::ExecuteFrameClifford>(&action);
-    return clifford != nullptr && clifford->fixed_by_frame &&
-           (clifford->rotation == CliffordRotation::SQRT ||
-            clifford->rotation == CliffordRotation::SQRT_DAG);
-}
-
 uint64_t SharingExecutor::frame_storage_bytes(const ExecutablePlan& plan) {
-    if (!plan.uses_runtime_frame()) {
+    if (!plan.uses_runtime_frame() || plan.joint_measurements_) {
         return 0;
     }
     // The frame's tableau and scratch rows in two allocations. The mapped
@@ -253,6 +260,16 @@ uint64_t SharingExecutor::frame_storage_bytes(const ExecutablePlan& plan) {
 
 uint64_t SharingExecutor::group_storage_bytes(const ExecutablePlan& plan, uint32_t width) {
     return saturating_add_u64(State::storage_bytes(width), frame_storage_bytes(plan));
+}
+
+uint64_t SharingExecutor::joint_storage_words(const ExecutablePlan& plan,
+                                              size_t lane_words) noexcept {
+    const auto& joint = *plan.joint_measurements_;
+    // Per measurement: packed outputs, X, Z, phase. Per shot: one pivot per
+    // coordinate, an affected-row mask and an outcome mask. Reuse across shots.
+    const uint64_t words = plan.frame_words();
+    return joint.measurements.size() * (lane_words + 2 * words + 1) + 64 * words +
+           2 * joint.initial.size();
 }
 
 uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
@@ -276,6 +293,22 @@ uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
             saturating_multiply_u64(std::bit_ceil(uint64_t{lane_capacity} * 2), sizeof(uint32_t)));
     }
     if (plan.uses_runtime_frame()) {
+        // Run indices and per-lane bits for turns and residual Pauli signs.
+        bytes = saturating_add_u64(
+            bytes,
+            saturating_multiply_u64(plan.num_actions(), 2 * sizeof(uint32_t) + sizeof(uint8_t)));
+        const uint64_t turns = static_cast<uint64_t>(
+            std::ranges::count_if(plan.actions_, ExecutablePlan::is_run_turn));
+        // The bits are stored twice when a run can leave Pauli sign flips.
+        bytes = saturating_add_u64(
+            bytes,
+            saturating_multiply_u64(lane_capacity, 2 * ((turns + 63) / 64) * sizeof(uint64_t)));
+        if (plan.joint_measurements_) {
+            return saturating_add_u64(
+                bytes,
+                saturating_multiply_u64(joint_storage_words(plan, packed_word_count(lane_capacity)),
+                                        sizeof(uint64_t)));
+        }
         // One sign bit per tableau row for every lane and for the row mask of
         // an action, the packed draws of random frame measurements, and three
         // group tables.
@@ -294,20 +327,7 @@ uint64_t SharingExecutor::classical_storage_bytes(const ExecutablePlan& plan,
                 bytes, saturating_multiply_u64(std::bit_ceil(uint64_t{lane_capacity} * 2),
                                                sizeof(uint32_t)));
         }
-        // Regrouping a run of conditional quarter turns: for every action its
-        // run length, the first turn about its Pauli and a repeat flag; one
-        // bit per turn for every lane; the class table; and ten entries per
-        // lane. The dispatch order decides where a run ends, so the longest
-        // run is bounded here by all the turns a run can hold.
-        bytes = saturating_add_u64(
-            bytes,
-            saturating_multiply_u64(plan.num_actions(), 2 * sizeof(uint32_t) + sizeof(uint8_t)));
-        const uint64_t turns =
-            static_cast<uint64_t>(std::ranges::count_if(plan.actions_, is_run_turn));
-        // The bits are stored twice when a run can leave Pauli sign flips.
-        bytes = saturating_add_u64(
-            bytes,
-            saturating_multiply_u64(lane_capacity, 2 * ((turns + 63) / 64) * sizeof(uint64_t)));
+        // Regrouping needs a class table and ten entries per lane.
         bytes = saturating_add_u64(
             bytes, saturating_multiply_u64(
                        std::bit_ceil(uint64_t{lane_capacity} * 2) + 10 * uint64_t{lane_capacity},
@@ -738,7 +758,13 @@ std::pair<uint32_t, uint32_t> SharingExecutor::dispatch_until_storage_boundary()
         ++frame_stamp_;
         if (const uint32_t run = clifford_runs_.empty() ? 0 : clifford_runs_[action_index_];
             run != 0) {
-            const uint32_t groups = group_count_ + prepare_clifford_run(run);
+            collect_clifford_turns(run);
+            if (plan_->joint_measurements_) {
+                sample_joint_measurements(run);
+                action_index_ += run;
+                continue;
+            }
+            const uint32_t groups = group_count_ + classify_clifford_run(run);
             if (groups > states_.size()) {
                 return {groups, state_width_};
             }
@@ -1213,20 +1239,21 @@ void SharingExecutor::collect_merged_groups() noexcept {
     });
 }
 
-uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
-    const auto order = checks_->action_order();
+const ExecutablePlan::ExecuteFrameClifford& SharingExecutor::run_turn(
+    size_t offset) const noexcept {
+    const auto index = checks_->action_order()[action_index_ + offset];
+    return std::get<ExecutablePlan::ExecuteFrameClifford>(plan_->actions_[index]);
+}
+
+void SharingExecutor::collect_clifford_turns(uint32_t length) noexcept {
     const size_t stride = (size_t{length} + 63) / 64;
     std::fill_n(run_bits_.begin(), size_t{active_lanes()} * stride, uint64_t{0});
     if (run_has_paulis_[action_index_] != 0) {
         std::fill_n(run_paulis_.begin(), size_t{active_lanes()} * stride, uint64_t{0});
     }
     // Collect only the set bits: most shots fire few of the run's turns.
-    const auto turn = [&](uint32_t k) -> const ExecutablePlan::ExecuteFrameClifford& {
-        return std::get<ExecutablePlan::ExecuteFrameClifford>(
-            plan_->actions_[order[action_index_ + k]]);
-    };
     for (uint32_t k = 0; k < length; ++k) {
-        const auto& action = turn(k);
+        const auto& action = run_turn(k);
         const auto fires = evaluate(action.condition);
         const auto signs = action.sign ? evaluate(*action.sign) : std::span<const uint64_t>{};
         const uint32_t first = run_first_[action_index_ + k];
@@ -1252,7 +1279,7 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
         // on the first turn's bit. Quarter turns add: with none held the shot
         // now holds one, and with one held it holds none. Wherever the sum
         // differs from that by a half turn, the Pauli itself is left over.
-        const bool same_base = action.rotation == turn(first).rotation;
+        const bool same_base = action.rotation == run_turn(first).rotation;
         for (size_t word = 0; word < live_words_.size(); ++word) {
             const uint64_t sign_word = action.sign ? signs[word] : uint64_t{0};
             for (uint64_t bits = fires[word] & live_words_[word]; bits != 0; bits &= bits - 1) {
@@ -1267,6 +1294,132 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
             }
         }
     }
+}
+
+void SharingExecutor::sample_joint_measurements(uint32_t length) noexcept {
+    const auto& joint = *plan_->joint_measurements_;
+    const size_t n = plan_->frame_words();
+    const size_t stride = (size_t{length} + 63) / 64;
+    const size_t words = joint.initial.size();
+    const size_t row_size = 2 * n + 1;
+    next_measurement_ = 0;
+    std::span storage(joint_storage_);
+    auto columns = storage.first(joint.measurements.size() * word_capacity_);
+    std::ranges::fill(columns, 0);
+    storage = storage.subspan(columns.size());
+    MutableMaskView affected{storage.first(words)};
+    MutableMaskView outcomes{storage.subspan(words, words)};
+    auto pivots = storage.subspan(2 * words, 64 * n);
+    auto rows = storage.subspan(2 * words + pivots.size());
+    const auto mask = [&](uint32_t turn) {
+        return MaskView{std::span(joint.affected).subspan(turn * words, words)};
+    };
+    const auto row = [&](size_t i) { return rows.subspan(i * row_size, row_size); };
+    const auto load = [&](uint32_t i) {
+        auto a = row(i);
+        const auto& axis = joint.measurements[i];
+        std::ranges::copy(plan_->frame_pauli_x(axis.pauli).words, a.begin());
+        std::ranges::copy(plan_->frame_pauli_z(axis.pauli).words, a.begin() + n);
+        a.back() = axis.phase;
+    };
+
+    for (uint32_t index = 0; index < group_count_; ++index) {
+        const uint32_t group = groups_[index];
+        const auto& state = states_[group];
+        const uint32_t active = state.active_width();
+        assert(active <= 1);
+        for (uint32_t shot : lanes(group)) {
+            auto& rng = shot_rng_[shot];
+            affected.zero_out();
+            outcomes.zero_out();
+            std::ranges::fill(pivots, 0);
+            // Conjugating Q by a fired X quarter turn gives +/-i X Q on
+            // each affected row. A leftover Pauli only flips outcome signs.
+            if (!run_paulis_.empty()) {
+                for_each_set_bit(MaskView{std::span(run_paulis_).subspan(shot * stride, stride)},
+                                 [&](uint32_t t) { outcomes.xor_with(mask(t)); });
+            }
+            for_each_set_bit(MaskView{std::span(run_bits_).subspan(shot * stride, stride)},
+                             [&](uint32_t t) {
+                                 const auto& turn = run_turn(t);
+                                 const auto x = plan_->frame_pauli_x(turn.pauli);
+                                 for_each_set_bit(mask(t), [&](uint32_t i) {
+                                     if (!affected.bit_get(i))
+                                         load(i);
+                                     auto a = row(i);
+                                     MutableMaskView{a.first(n)}.xor_with(x);
+                                     a.back() += turn.rotation == CliffordRotation::SQRT ? 1 : 3;
+                                 });
+                                 affected.or_with(mask(t));
+                             });
+            for (size_t w = 0; w < words; ++w) {
+                uint64_t fresh = joint.initial[w] & ~affected.words[w];
+                for (; fresh; fresh &= fresh - 1) {
+                    load(static_cast<uint32_t>(64 * w + std::countr_zero(fresh)));
+                }
+                affected.words[w] |= joint.initial[w];
+            }
+
+            // A new dormant X pivot contributes one fair bit. Store the
+            // measured eigenvalue in the row sign. Multiplying by that signed
+            // row then removes this pivot without changing other outcomes.
+            std::optional<bool> active_bit;
+            for_each_set_bit(affected, [&](uint32_t i) {
+                auto a = row(i);
+                MutableMaskView x{a.first(n)};
+                MutableMaskView z{a.subspan(n, n)};
+                for (;;) {
+                    const uint32_t k = lowest_bit_at_or_above(x, active);
+                    if (k == pivots.size())
+                        break;
+                    if (pivots[k] == 0) {
+                        pivots[k] = i + 1;
+                        const bool bit = rng() & 1;
+                        a.back() += 2 * bit;
+                        if (bit)
+                            outcomes.bit_xor(i);
+                        return;
+                    }
+                    const auto b = row(pivots[k] - 1);
+                    // i^p X^x Z^z picks up (-1)^(z dot x') in a product.
+                    uint64_t parity = 0;
+                    for (size_t w = 0; w < n; ++w) {
+                        parity ^= z.words[w] & b[w];
+                        x.words[w] ^= b[w];
+                        z.words[w] ^= b[n + w];
+                    }
+                    a.back() += b.back() + 2 * std::popcount(parity);
+                }
+                // Dormant Z factors act as +1. The remaining Paulis commute
+                // on at most one active qubit, so they share one unsigned axis.
+                // Only a residual Y contributes a factor of i. The second
+                // phase bit therefore gives the sign for every residual axis.
+                assert((a.back() & 1) == (active && x.bit_get(0) && z.bit_get(0)));
+                bool bit = (a.back() >> 1) & 1;
+                if (active && (x.bit_get(0) || z.bit_get(0))) {
+                    if (!active_bit) {
+                        const ActivePauli axis{x.bit_get(0), z.bit_get(0)};
+                        const auto measurement = prepare_measurement_unchecked(axis, 1, 0);
+                        const auto p = measurement_probabilities(state, measurement);
+                        const auto kind = classify_measurement_branch(p).kind;
+                        active_bit = kind == MeasurementBranchKind::Random
+                                         ? rng.next_double() * p.total() >= p.zero
+                                         : kind == MeasurementBranchKind::DeterministicOne;
+                    }
+                    bit ^= *active_bit;
+                }
+                if (bit)
+                    outcomes.bit_xor(i);
+            });
+            for_each_set_bit(outcomes, [&](uint32_t i) {
+                columns[i * word_capacity_ + shot / 64] |= uint64_t{1} << (shot % 64);
+            });
+        }
+    }
+}
+
+uint32_t SharingExecutor::classify_clifford_run(uint32_t length) noexcept {
+    const size_t stride = (size_t{length} + 63) / 64;
     std::ranges::fill(run_table_, kNoShot);
     uint32_t added = 0;
     for (uint32_t index = 0; index < group_count_; ++index) {
@@ -1328,7 +1481,6 @@ uint32_t SharingExecutor::prepare_clifford_run(uint32_t length) noexcept {
 }
 
 void SharingExecutor::execute_clifford_run(uint32_t length) noexcept {
-    const auto order = checks_->action_order();
     const size_t stride = (size_t{length} + 63) / 64;
     if (run_has_paulis_[action_index_] != 0) {
         // A Pauli negates the rows a turn about it would change: the X rows
@@ -1343,10 +1495,7 @@ void SharingExecutor::execute_clifford_run(uint32_t length) noexcept {
                 for (size_t word = 0; word < stride; ++word) {
                     for (uint64_t bits = left[word]; bits != 0; bits &= bits - 1) {
                         const size_t k = word * 64 + static_cast<size_t>(std::countr_zero(bits));
-                        const auto rows =
-                            frame_pauli_rows(std::get<ExecutablePlan::ExecuteFrameClifford>(
-                                                 plan_->actions_[order[action_index_ + k]])
-                                                 .pauli);
+                        const auto rows = frame_pauli_rows(run_turn(k).pauli);
                         for (size_t w = 0; w < half; ++w) {
                             signs[w] ^= rows[half + w];
                             signs[half + w] ^= rows[w];
@@ -1364,8 +1513,7 @@ void SharingExecutor::execute_clifford_run(uint32_t length) noexcept {
         for (size_t word = 0; word < stride; ++word) {
             for (uint64_t bits = fired[word]; bits != 0; bits &= bits - 1) {
                 const size_t k = word * 64 + static_cast<size_t>(std::countr_zero(bits));
-                const auto& action = std::get<ExecutablePlan::ExecuteFrameClifford>(
-                    plan_->actions_[order[action_index_ + k]]);
+                const auto& action = run_turn(k);
                 if (action.x_only) {
                     slot.frame.rotate_fixed_x_clifford(plan_->frame_pauli_x(action.pauli),
                                                        action.rotation);
@@ -1713,6 +1861,19 @@ void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameRotation&
 
 void SharingExecutor::execute_action(
     const ExecutablePlan::ExecuteFrameMeasurement& action) noexcept {
+    if (plan_->joint_measurements_) {
+        assert(next_measurement_ < plan_->joint_measurements_->measurements.size());
+        const auto* column = joint_storage_.data() + next_measurement_++ * word_capacity_;
+        for (size_t w = 0; w < word_capacity_; ++w) {
+            scratch_words_[w] = column[w] & live_words_[w];
+        }
+        propagate_symbol(action.branch, scratch_words_);
+        if (records_.num_columns() != 0) {
+            records_.assign_xor(action.record, scratch_words_, evaluate(action.correction),
+                                live_words_);
+        }
+        return;
+    }
     const auto rows = frame_pauli_rows(action.pauli);
     const size_t half = sign_stride_ / 2;
     // Random outcomes of measurements that leave the coefficients alone come
@@ -1971,6 +2132,8 @@ void SharingExecutor::merge_equal_frames() noexcept {
 }
 
 void SharingExecutor::execute_action(const ExecutablePlan::ExecuteFrameRetirement&) noexcept {
+    if (plan_->joint_measurements_)
+        return;
     // Every shot's frame is the identity again, so one tableau serves them
     // all. Each stabilizer the plan relied on came from a measurement that
     // left its coordinate dormant, so no group keeps coefficients.
