@@ -1318,9 +1318,9 @@ void SharingExecutor::sample_joint_measurements(uint32_t length) noexcept {
     const auto load = [&](uint32_t i) {
         auto a = row(i);
         const auto& axis = joint.measurements[i];
-        std::ranges::copy(plan_->frame_pauli_x(axis.pauli).words, a.begin());
-        std::ranges::copy(plan_->frame_pauli_z(axis.pauli).words, a.begin() + n);
-        a.back() = axis.phase;
+        std::ranges::copy(axis.x().words, a.begin());
+        std::ranges::copy(axis.z().words, a.begin() + n);
+        a.back() = axis.phase();
     };
 
     for (uint32_t index = 0; index < group_count_; ++index) {
@@ -1415,6 +1415,13 @@ void SharingExecutor::sample_joint_measurements(uint32_t length) noexcept {
                 columns[i * word_capacity_ + shot / 64] |= uint64_t{1} << (shot % 64);
             });
         }
+    }
+    // Undo each row product before the ordinary record and rejection checks.
+    const size_t lane_words = packed_word_count(active_lanes());
+    for (auto it = joint.products.rbegin(); it != joint.products.rend(); ++it) {
+        const auto [dst, src] = *it;
+        MutableMaskView{columns.subspan(dst * word_capacity_, lane_words)}.xor_with(
+            MaskView{columns.subspan(src * word_capacity_, lane_words)});
     }
 }
 

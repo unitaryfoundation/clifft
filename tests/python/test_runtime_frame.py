@@ -574,6 +574,32 @@ def test_runtime_frame_plans_a_circuit_too_wide_for_the_ordinary_plan() -> None:
     assert result.detectors.shape == (256, 70)
 
 
+def test_joint_frame_recovers_cumulative_parities_across_words() -> None:
+    # The CNOT chain records successive parities of 65 independent Y outcomes.
+    # Each is fair without a fault and negative with a fault.
+    wires = " ".join(map(str, range(65)))
+    text = f"H {wires}\nT {wires}\nX_ERROR(0.5) {wires}\nT_DAG {wires}\nS_DAG {wires}\nH {wires}\n"
+    text += "".join(f"CX {i} {i + 1}\n" for i in range(64))
+    text += f"M {wires}\n" + "".join(f"DETECTOR rec[{-i}]\n" for i in range(65, 0, -1))
+    program = clifft.compile(
+        text,
+        hir_passes=None,
+        reconstruction=False,
+        runtime_frame=True,
+        postselection_mask=[1] + [0] * 64,
+    )
+    plan = program.sampling_plan(keep_records="syndromes")
+    assert "joint_frame_xors=2080 " in plan.inspect()
+    result = clifft.sample_survivors(
+        program, 16385, seed=2, keep_records="syndromes", sharing=True, batch_size=513
+    )
+    assert result.execution.executor == "shared"
+    assert result.passed_shots / 16385 == pytest.approx(0.25, abs=0.02)
+    bits = result.detectors
+    assert not bits[:, 0].any()
+    np.testing.assert_allclose((bits[:, 1:] ^ bits[:, :-1]).mean(axis=0), 0.75, atol=0.04)
+
+
 def test_joint_frame_measurements_preserve_parities_after_rejection() -> None:
     # Measure the product first so the shared executor eliminates a pivot
     # across two words and the planner derives the last pair's outcome.

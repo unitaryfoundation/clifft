@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -71,6 +72,7 @@ void ExecutablePlan::prepare_joint_measurements() {
     auto joint = std::make_shared<JointMeasurements>();
     joint->measurements.reserve(measurements);
     joint->initial.resize(words);
+    std::map<uint32_t, uint32_t> pivots;
     for (const auto& action : actions_) {
         const auto* m = std::get_if<ExecuteFrameMeasurement>(&action);
         if (!m) {
@@ -78,24 +80,60 @@ void ExecutablePlan::prepare_joint_measurements() {
         }
         const auto axis = frame_pauli(m->pauli);
         for (const auto& previous : joint->measurements) {
-            if (!axis.commutes(frame_pauli(previous.pauli))) {
+            if (!axis.commutes(previous.view())) {
                 return;
             }
         }
-        const size_t j = joint->measurements.size();
-        joint->measurements.push_back({m->pauli, axis.phase()});
-        if (!axis.x().is_zero() || (active && axis.z().bit_get(0))) {
+
+        // A product of commuting measurements has the XOR of their outcomes.
+        // Eliminate repeated dormant X pivots here. Conjugation by any fired
+        // turns preserves the product, including its sign.
+        const auto j = static_cast<uint32_t>(joint->measurements.size());
+        const size_t before = joint->products.size();
+        PauliString row(axis);
+        for (;;) {
+            const uint32_t k = lowest_bit_at_or_above(row.x(), active);
+            if (k >= frame_width_) {
+                break;
+            }
+            const auto pivot = pivots.find(k);
+            if (pivot == pivots.end()) {
+                break;
+            }
+            row.right_multiply(joint->measurements[pivot->second].view());
+            joint->products.emplace_back(j, pivot->second);
+        }
+
+        // Keep the original if a turn would start affecting this measurement.
+        // A wide pivot could otherwise spread each fault to many more rows.
+        if (joint->products.size() != before) {
+            for (size_t t = 0; t < turns; ++t) {
+                const auto& turn = std::get<ExecuteFrameClifford>(actions_[start + t]);
+                const auto turn_axis = frame_pauli(turn.pauli);
+                if (!turn_axis.commutes(row.view()) && turn_axis.commutes(axis)) {
+                    row = PauliString(axis);
+                    joint->products.resize(before);
+                    break;
+                }
+            }
+        }
+        const uint32_t k = lowest_bit_at_or_above(row.x(), active);
+        if (k < frame_width_) {
+            pivots.try_emplace(k, j);
+        }
+        if (!row.x().is_zero() || (active && row.z().bit_get(0)) || row.sign()) {
             joint->initial[j / 64] |= uint64_t{1} << (j % 64);
         }
+        joint->measurements.push_back(std::move(row));
     }
-    // All turns fix each other's axes, so which measurements they affect
-    // is independent of which other turns fire on a particular shot.
+
+    // The turns commute, so firing one cannot change which rows another affects.
     joint->affected.resize(words * turns);
     for (size_t t = 0; t < turns; ++t) {
         const auto& turn = std::get<ExecuteFrameClifford>(actions_[start + t]);
         const auto axis = frame_pauli(turn.pauli);
         for (size_t j = 0; j < measurements; ++j) {
-            if (!axis.commutes(frame_pauli(joint->measurements[j].pauli))) {
+            if (!axis.commutes(joint->measurements[j].view())) {
                 joint->affected[t * words + j / 64] |= uint64_t{1} << (j % 64);
             }
         }

@@ -90,6 +90,9 @@ std::string ExecutablePlan::inspect() const {
         out << " frame_width=" << frame_width_;
         if (joint_measurements_) {
             out << " joint_frame_measurements=" << joint_measurements_->measurements.size();
+            if (!joint_measurements_->products.empty()) {
+                out << " joint_frame_xors=" << joint_measurements_->products.size();
+            }
         }
     }
     if (!control_table_entries_.empty()) {

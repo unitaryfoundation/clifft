@@ -6,6 +6,7 @@
 #include "clifft/sampling/kernels.h"
 #include "clifft/sampling/outputs.h"
 #include "clifft/sampling/plan.h"
+#include "clifft/tableau/pauli_string.h"
 
 #include <bit>
 #include <cassert>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -604,11 +606,10 @@ class ExecutablePlan {
     // Index by turn and measurement order, which output compaction and early
     // detector checks preserve. Scalar execution still uses the original actions.
     struct JointMeasurements {
-        struct Axis {
-            uint32_t pauli;
-            uint8_t phase;  // Exponent of i in i^phase X^x Z^z.
-        };
-        std::vector<Axis> measurements;
+        // Signed rows after eliminating shared dormant X pivots.
+        std::vector<PauliString> measurements;
+        // Each (destination, source) multiplies the source into the destination.
+        std::vector<std::pair<uint32_t, uint32_t>> products;
         // One bit per measurement. Each turn changes the Paulis in its mask.
         std::vector<uint64_t> affected;
         // Measurements that need work even when no turn fires.
