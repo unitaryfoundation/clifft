@@ -173,12 +173,13 @@ diverges; see
 [Software Architecture](architecture.md#shared-trajectory-execution) and the
 [Compiler IR Reference](../reference/compiler-ir.md#sampling-plan-actions).
 
-A frame does not have to persist until the end of the circuit. Measurements and
-resets leave stabilizers with known symbolic signs until a later operation
-anticommutes with them. If a later measurement is a product of known
-stabilizers, the planner records its signed parity directly. For example,
-$XX$ and $YY$ commute and their product is $-ZZ$, so the $ZZ$ bit is the
-complement of the XOR of their bits.
+Measurements and resets can leave enough known stabilizers to retire a
+frame. Suppose we measure $XX$ and then $YY$ on the same two qubits,
+obtaining bits $a$ and $b$. The observables commute, so after both measurements
+the state has stabilizers $(-1)^a XX$ and $(-1)^b YY$. Their product is
+$(-1)^{a+b+1} ZZ$. As long as those stabilizers remain valid, a subsequent
+$ZZ$ measurement must return $1 \oplus a \oplus b$. The planner records that
+parity directly.
 
 When such stabilizers pin every coordinate of the
 frame—for instance, after measuring or resetting all qubits of a magic-state
@@ -194,20 +195,20 @@ reused ancilla carries no sign from its reset.
 
 ## Joint Final Measurements
 
-When a frame ends in commuting measurements, the shared executor can sometimes
-sample their joint distribution without evolving a tableau. Consider a single
-run of conditional quarter turns about products of $X$, with at most one active
-qubit at entry. The turns commute, so conjugating a measurement by one turn
-preserves whether it commutes with every other turn. The compiler can list the
-affected measurements for each turn once.
+At the end of a circuit, only the joint distribution of the requested
+outcomes matters. If the final measurements commute, we can choose an
+equivalent set that is easier to sample. For instance, to sample $Y_0$, $Y_0Y_1$
+and $Y_0Y_1Y_2$, measure $Y$ on each qubit. If the bits are $a$, $b$ and
+$c$, return $a$, $a \oplus b$ and $a \oplus b \oplus c$. This preserves
+all correlations, even for entangled inputs.
 
-For each shot, the worker applies the fired turns to the measurement rows.
-A row with an $X$ or $Y$ on a dormant coordinate has zero expectation on
-$|0\rangle$ there. Draw a fair bit and use the signed row to eliminate that
-pivot from the remaining rows. This preserves their conditional distribution
-because the rows commute. Once only dormant $Z$ factors remain, they contribute
-$+1$. The residual Paulis on the active qubit must commute, so a single
-measurement supplies all their nontrivial outcomes.
+A Clifford correction preserves products under conjugation, so the same
+identities hold whichever corrections a shot needs. After a layer of
+conditional quarter turns about products of $X$, Clifft can move the
+measurements back through the corrections. With at most one active qubit,
+the independent outcomes then require only fair bits from dormant qubits
+and at most one measurement of the active qubit. The remaining outcomes
+follow from signed parities.
 
 ## Limitations and Tradeoffs
 

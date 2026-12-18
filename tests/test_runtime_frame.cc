@@ -1974,16 +1974,45 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
     };
     const auto check = [&](const FrameProgram& program) { check_plan(build_frame_plan(program)); };
 
+    SECTION("joint measurements restore overlapping products in record order") {
+        // Y0, Y0 Y1, Y0 Y1 Y2 reduce to Y0, Y1, Y2. Recovering the last
+        // record needs the reduced second bit before its own XOR is undone.
+        const auto plan = build_frame_plan(
+            {3,
+             {0.3, 0.6, 0.8},
+             {rotate(1, 0, 0.5, {}, {0}), rotate(2, 0, 1.5, {}, {1}), rotate(4, 0, 0.5, {}, {2}),
+              measure(1, 1), measure(3, 3), measure(7, 7)}});
+        REQUIRE(sampling::ExecutablePlan(plan).inspect().find("joint_frame_xors=3 ") !=
+                std::string::npos);
+        check_plan(plan);
+    }
+    SECTION("joint measurement products preserve signs and turn dependencies") {
+        // XX times YY is -ZZ. Its negative sign matters even on a shot
+        // where neither turn fires and both qubits stay dormant.
+        FrameProgram program{
+            2,
+            {0.2, 0.4},
+            {rotate(1, 0, 0.5, {}, {0}), rotate(2, 0, 0.5, {}, {1}), measure(3, 0), measure(3, 3)}};
+        auto plan = build_frame_plan(program);
+        REQUIRE(sampling::ExecutablePlan(plan).inspect().find("joint_frame_xors=1 ") !=
+                std::string::npos);
+        check_plan(plan);
+        // Reducing XX against YY instead would make both turns affect XX.
+        std::swap(program.steps[2], program.steps[3]);
+        plan = build_frame_plan(program);
+        const sampling::ExecutablePlan executable(plan);
+        REQUIRE(executable.has_joint_frame_measurements());
+        REQUIRE(executable.inspect().find("joint_frame_xors=") == std::string::npos);
+        check_plan(plan);
+    }
     SECTION("joint measurements preserve products and the remaining active outcome") {
         FrameProgram program;
-        program.num_qubits = 3;
+        program.num_qubits = 4;
         program.noise_probabilities = {0.3, 0.45};
-        program.steps = {rotate(0b110, 0, 0.5, {}, {0}),
-                         rotate(0b011, 0, 1.5, {}, {1}),
-                         rotate(0b110, 0, 0.5, {}, {1}),
-                         measure(0, 0b010),
-                         measure(0, 0b100),
-                         measure(1, 0b111),
+        program.steps = {rotate(0b1110, 0, 0.5, {}, {0}), rotate(0b011, 0, 1.5, {}, {1}),
+                         rotate(0b1110, 0, 0.5, {}, {1}), measure(0, 0b010), measure(0, 0b100),
+                         // Y3 times Y0 Y3 leaves Y0 on the active qubit.
+                         measure(0b1000, 0b1000), measure(0b1001, 0b1001), measure(1, 0b111),
                          measure(1, 1)};
         SamplingPlan plan = build_frame_plan(program);
         std::get<sampling::ApplyConditionalClifford>(plan.actions[1].action).sign =
@@ -1995,7 +2024,7 @@ TEST_CASE("Shared frame execution follows the exact distribution", "[runtime_fra
         plan.actions.insert(plan.actions.begin(),
                             {0, 1, sampling::PromoteDormantRotation{0.25, AffineBool{}}});
         const sampling::ExecutablePlan executable(plan);
-        REQUIRE(executable.has_joint_frame_measurements());
+        REQUIRE(executable.inspect().find("joint_frame_xors=1 ") != std::string::npos);
         REQUIRE(sampling::SharingExecutor::group_storage_bytes(executable, 1) ==
                 sampling::State::storage_bytes(1));
         check_plan(plan);
