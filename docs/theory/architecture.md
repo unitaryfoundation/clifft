@@ -111,7 +111,10 @@ separates shots early by their effects on future rotation signs. Dormant
 measurements and sparse symmetric readout use packed random draws, while active
 measurements and general readout keep per-shot RNG streams.
 
-On runtime-frame plans, shared groups also share their unsigned frame tableau.
+When a runtime-frame plan supports
+[joint final measurements](runtime-clifford-frame.md#joint-final-measurements),
+the worker samples them in preallocated scratch and emits the results in
+record order. Other frame plans share an unsigned tableau across shots.
 Because Clifford conjugation updates depend on row Pauli bodies rather than row
 signs, each shot stores one packed sign bit per row and groups split tableaus
 only where a conditional quarter turn or measurement diverges. Shared workers

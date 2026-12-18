@@ -21,7 +21,8 @@ namespace clifft::sampling {
 // on future rotation signs. SharingExecutor applies prepared actions to each
 // group and splits it when needed.
 //
-// For a plan with a runtime Clifford frame, every group also refers to a frame
+// For commuting final measurements, the plan can describe how each turn
+// affects them directly. Otherwise each frame group refers to a frame
 // tableau, and each shot keeps one sign bit per tableau row: its frame is that
 // tableau with the flagged rows negated. Tableau updates do not depend on row
 // signs, so groups that differ only in their coefficients keep sharing one
@@ -181,10 +182,6 @@ class SharingExecutor : public BatchClassicalState {
 
     // Tableau bytes of one group of a plan with a runtime Clifford frame.
     [[nodiscard]] static uint64_t frame_storage_bytes(const ExecutablePlan& plan);
-    // A conditional quarter turn the frame fixes. Consecutive ones commute,
-    // so a run of them regroups the shots once.
-    [[nodiscard]] static bool is_run_turn(const ExecutablePlan::Action& action) noexcept;
-
     void initialize_groups(const SeedRoot& root, uint32_t first_shot, uint32_t shots);
     void grow_state_pool(uint32_t required);
     // Lays every pooled state out for `width` inside its chunk, which is
@@ -254,11 +251,16 @@ class SharingExecutor : public BatchClassicalState {
     // Frees the groups whose lanes another group took and lays every group
     // out again as a range of order_.
     void collect_merged_groups() noexcept;
-    // For the run of conditional quarter turns that starts at action_index_,
-    // records which of them each live shot fires and names the class of every
-    // shot that fires any: the shots of one tableau that fire the same set.
-    // Returns the number of groups the run adds.
-    [[nodiscard]] uint32_t prepare_clifford_run(uint32_t length) noexcept;
+    [[nodiscard]] const ExecutablePlan::ExecuteFrameClifford& run_turn(
+        size_t offset) const noexcept;
+    // Composes repeated quarter turns for each live shot.
+    void collect_clifford_turns(uint32_t length) noexcept;
+    // Groups shots of one tableau by fired turns and returns the number of new groups.
+    [[nodiscard]] uint32_t classify_clifford_run(uint32_t length) noexcept;
+    // Samples commuting measurements jointly and stores their bits in order.
+    void sample_joint_measurements(uint32_t length) noexcept;
+    [[nodiscard]] static uint64_t joint_storage_words(const ExecutablePlan& plan,
+                                                      size_t lane_words) noexcept;
     // Moves each class of the prepared run to its own group and tableau.
     void execute_clifford_run(uint32_t length) noexcept;
 
@@ -327,7 +329,10 @@ class SharingExecutor : public BatchClassicalState {
     // One bit per turn of the longest run for every lane: set when the shot
     // applies that turn, after turns about the same Pauli have composed.
     std::vector<uint64_t> run_bits_;
-    // The same layout for the Paulis left over. Empty when no run can leave one.
+    // Packed outcomes for this batch followed by one shot's elimination scratch.
+    std::vector<uint64_t> joint_storage_;
+    size_t next_measurement_ = 0;
+    // Residual Paulis use the layout of run_bits_. Empty when no run can leave one.
     std::vector<uint64_t> run_paulis_;
     // A class is named by its first shot, which indexes the class tables.
     std::vector<uint32_t> run_table_;

@@ -154,7 +154,7 @@ rotate through $R_j(s)$.
 
 ## Evolving and Retiring the Frame
 
-Once a frame is live, rotations, measurements, and expectation-value probes
+In ordinary frame execution, rotations, measurements, and expectation-value probes
 touching its $r$ coordinates conjugate their Pauli operator through the shot's
 tableau $R_j(s)$. A mapped measurement supported only on dormant frame
 coordinates is either deterministic (read from a tableau sign) or an unbiased
@@ -175,7 +175,12 @@ diverges; see
 
 A frame does not have to persist until the end of the circuit. Measurements and
 resets leave stabilizers with known symbolic signs until a later operation
-anticommutes with them. When such stabilizers pin every coordinate of the
+anticommutes with them. If a later measurement is a product of known
+stabilizers, the planner records its signed parity directly. For example,
+$XX$ and $YY$ commute and their product is $-ZZ$, so the $ZZ$ bit is the
+complement of the XOR of their bits.
+
+When such stabilizers pin every coordinate of the
 frame—for instance, after measuring or resetting all qubits of a magic-state
 factory—the planner moves their signs back into $P_j(s)$ and resets each shot's
 tableau to the identity so the next $T$ region starts cleanly. When measurements
@@ -186,6 +191,23 @@ reduction can then still apply to later $T$ regions on the released qubits.
 Repeated rounds of ancilla feed-forward, measurement, and reset keep $r_j$
 bounded while data qubits stay in the frame, and a gate conditioned on a
 reused ancilla carries no sign from its reset.
+
+## Joint Final Measurements
+
+When a frame ends in commuting measurements, the shared executor can sometimes
+sample their joint distribution without evolving a tableau. Consider a single
+run of conditional quarter turns about products of $X$, with at most one active
+qubit at entry. The turns commute, so conjugating a measurement by one turn
+preserves whether it commutes with every other turn. The compiler can list the
+affected measurements for each turn once.
+
+For each shot, the worker applies the fired turns to the measurement rows.
+A row with an $X$ or $Y$ on a dormant coordinate has zero expectation on
+$|0\rangle$ there. Draw a fair bit and use the signed row to eliminate that
+pivot from the remaining rows. This preserves their conditional distribution
+because the rows commute. Once only dormant $Z$ factors remain, they contribute
+$+1$. The residual Paulis on the active qubit must commute, so a single
+measurement supplies all their nontrivial outcomes.
 
 ## Limitations and Tradeoffs
 

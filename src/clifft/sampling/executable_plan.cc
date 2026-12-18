@@ -12,6 +12,97 @@
 
 namespace clifft::sampling {
 
+bool ExecutablePlan::is_run_turn(const Action& action) noexcept {
+    const auto* clifford = std::get_if<ExecuteFrameClifford>(&action);
+    return clifford != nullptr && clifford->fixed_by_frame &&
+           (clifford->rotation == CliffordRotation::SQRT ||
+            clifford->rotation == CliffordRotation::SQRT_DAG);
+}
+
+void ExecutablePlan::prepare_joint_measurements() {
+    if (!uses_runtime_frame() || initial_active_width_ != 0 || peak_active_width_ > 1) {
+        return;
+    }
+    // The only quantum work before the run can be preparing one active qubit.
+    // After the run the state is disposable, but all readouts must commute.
+    size_t start = 0;
+    size_t turns = 0;
+    size_t measurements = 0;
+    bool active = false;
+    bool retired = false;
+    for (size_t i = 0; i < actions_.size(); ++i) {
+        const auto& action = actions_[i];
+        if (std::holds_alternative<ExecutePromotion>(action)) {
+            if (active || turns != 0)
+                return;
+            active = true;
+        } else if (const auto* turn = std::get_if<ExecuteFrameClifford>(&action)) {
+            if (turns == 0)
+                start = i;
+            if (!turn->x_only || i != start + turns || !is_run_turn(action))
+                return;
+            ++turns;
+        } else if (std::holds_alternative<ExecuteFrameMeasurement>(action)) {
+            if (turns == 0 || retired)
+                return;
+            ++measurements;
+        } else if (std::holds_alternative<ExecuteFrameRetirement>(action)) {
+            if (measurements == 0)
+                return;
+            retired = true;
+        } else if (!std::holds_alternative<ExecuteClassicalRecord>(action) &&
+                   !std::holds_alternative<ExecuteSymbolDefinition>(action) &&
+                   !std::holds_alternative<ExecuteDormantMeasurement>(action) &&
+                   !std::holds_alternative<ExecuteDetector>(action) &&
+                   !std::holds_alternative<ExecuteObservable>(action)) {
+            return;
+        }
+    }
+    // Shared execution collects runs of at least two turns. Bound both the
+    // commutation work and the mask storage, including padding for short masks.
+    constexpr uint64_t kMaxWordPairs = 16 * 1024 * 1024;
+    const size_t words = (measurements + 63) / 64;
+    if (turns < 2 || measurements == 0 ||
+        turns + measurements > kMaxWordPairs / measurements / frame_words() ||
+        turns > kMaxWordPairs / 64 / words) {
+        return;
+    }
+
+    auto joint = std::make_shared<JointMeasurements>();
+    joint->measurements.reserve(measurements);
+    joint->initial.resize(words);
+    for (const auto& action : actions_) {
+        const auto* m = std::get_if<ExecuteFrameMeasurement>(&action);
+        if (!m) {
+            continue;
+        }
+        const auto axis = frame_pauli(m->pauli);
+        for (const auto& previous : joint->measurements) {
+            if (!axis.commutes(frame_pauli(previous.pauli))) {
+                return;
+            }
+        }
+        const size_t j = joint->measurements.size();
+        joint->measurements.push_back({m->pauli, axis.phase()});
+        if (!axis.x().is_zero() || (active && axis.z().bit_get(0))) {
+            joint->initial[j / 64] |= uint64_t{1} << (j % 64);
+        }
+    }
+    // All turns fix each other's axes, so which measurements they affect
+    // is independent of which other turns fire on a particular shot.
+    joint->affected.resize(words * turns);
+    for (size_t t = 0; t < turns; ++t) {
+        const auto& turn = std::get<ExecuteFrameClifford>(actions_[start + t]);
+        const auto axis = frame_pauli(turn.pauli);
+        for (size_t j = 0; j < measurements; ++j) {
+            if (!axis.commutes(frame_pauli(joint->measurements[j].pauli))) {
+                joint->affected[t * words + j / 64] |= uint64_t{1} << (j % 64);
+            }
+        }
+    }
+    joint_measurements_ = std::move(joint);
+}
+
 uint32_t ExecutablePlan::num_postselected_detectors() const noexcept {
     uint32_t count = 0;
     for (const auto& action : actions_) {
