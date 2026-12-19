@@ -398,9 +398,9 @@ std::vector<uint32_t> ready_ops_snapshot(const SearchFrontier& frontier) {
 // Over GF(2) only the same nonzero form vanishes on that kernel. A unique
 // fingerprint thus proves every other ready op still expands. Collisions
 // leave the decision to the usual closure sweep.
-std::vector<bool> unique_expansions(const HirModule& hir, const DormantSubspace& subspace,
-                                    std::span<const uint32_t> ready) {
-    std::vector<bool> unique(ready.size());
+std::vector<uint8_t> unique_expansions(const HirModule& hir, const DormantSubspace& subspace,
+                                       std::span<const uint32_t> ready) {
+    std::vector<uint8_t> unique(ready.size());
     if (ready.size() < 2 || subspace.frame_coordinates() != 0) {
         return unique;
     }
@@ -446,7 +446,7 @@ std::vector<ScoredCandidate> score_candidates(const HirModule& hir, BeamState& p
     std::vector<uint32_t> newly_ready_log;
 
     const auto ready = ready_ops_snapshot(parent.frontier);
-    std::vector<bool> unique;
+    std::vector<uint8_t> unique;
     for (size_t i = 0; i < ready.size(); ++i) {
         const uint32_t op = ready[i];
         subspace_undo.clear();
