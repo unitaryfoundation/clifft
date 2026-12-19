@@ -253,5 +253,10 @@ shots use the same packed readout even when their signs differ.
   costs $O(r^2)$ bit operations per frame action. On narrow circuits, that
   can cost more than updating a small dense vector. In wide noisy $T$ regions,
   reducing the dense state to $O(2^k)$ amplitudes can more than pay for
-  the extra work. For these regions, `runtime_frame="auto"` favors frames
-  when the static plan is too wide or the estimated savings are substantial.
+  the extra work. For the original circuit, `runtime_frame="auto"` favors
+  frames when the static plan is too wide or the estimated savings are
+  substantial. [Reconstruction](stabilizer-optimization.md) can also expose
+  joint measurements on narrow circuits. With both settings on `"auto"`,
+  Clifft can skip this search when the original static plan looks easy to
+  share. If reconstruction then reduces the width, the resulting static
+  plan may use packed sampling.

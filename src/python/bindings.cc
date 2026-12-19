@@ -125,6 +125,7 @@ struct PyPlanView {
     const clifft::sampling::ExecutablePlan* plan;
     bool reconstruction_selected;
     std::string fallback_reason;
+    std::string selection_reason;
 };
 
 std::optional<uint32_t> parse_positive_uint32_option(
@@ -1705,6 +1706,8 @@ NB_MODULE(_clifft_core, m) {
             "Number of actions in this executable.")
         .def_ro("reconstruction_selected", &PyPlanView::reconstruction_selected,
                 "Whether this view describes a reconstructed executable.")
+        .def_ro("selection_reason", &PyPlanView::selection_reason,
+                "Why the compiler chose this plan for the requested outputs.")
         .def_ro("fallback_reason", &PyPlanView::fallback_reason,
                 "Why sampling uses the original executable. Empty when reconstruction is "
                 "selected or the original_plan view is requested explicitly.")
@@ -1790,7 +1793,9 @@ NB_MODULE(_clifft_core, m) {
             "Diagnostic text for one action in the full-output sampling executable.")
         .def_prop_ro(
             "original_plan",
-            [](const clifft::Program& p) { return PyPlanView{&p.original(), false, {}}; },
+            [](const clifft::Program& p) {
+                return PyPlanView{&p.original(), false, {}, "original plan requested explicitly"};
+            },
             nb::keep_alive<0, 1>(),
             "Read-only view of the original executable used by exact queries and "
             "fixed-fault sampling. Raises OverflowError if the original plan was too wide.")
@@ -1800,7 +1805,8 @@ NB_MODULE(_clifft_core, m) {
                 const bool keep_records = parse_record_option(option).measurements();
                 return PyPlanView{&p.sampling_plan(keep_records),
                                   p.uses_reconstruction(keep_records),
-                                  p.reconstruction_fallback_reason(keep_records)};
+                                  p.reconstruction_fallback_reason(keep_records),
+                                  p.sampling_selection_reason(keep_records)};
             },
             nb::kw_only(), nb::arg("keep_records"), nb::keep_alive<0, 1>(),
             nb::sig("def sampling_plan(self, *, keep_records: bool | "

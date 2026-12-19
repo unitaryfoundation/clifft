@@ -71,6 +71,7 @@ class Program {
     [[nodiscard]] const sampling::ExecutablePlan& sampling_plan(bool keep_records) const;
     [[nodiscard]] bool uses_reconstruction(bool keep_records) const noexcept;
     [[nodiscard]] const std::string& reconstruction_fallback_reason(bool keep_records) const;
+    [[nodiscard]] const std::string& sampling_selection_reason(bool keep_records) const;
     // Why the original plan carries no runtime Clifford frame; empty when it does.
     [[nodiscard]] const std::string& runtime_frame_fallback_reason() const noexcept;
 

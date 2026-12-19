@@ -103,9 +103,21 @@ Starting from the requested measurements, the scheduler works backwards.
 It keeps a rotation if its Pauli axis anticommutes with a retained measurement
 or a later retained rotation. Each discarded rotation commutes past every
 later retained operation and leaves the joint outcome probabilities unchanged,
-even when noise changes its sign. The scheduler uses the remaining axes to
-find commuting hidden measurements and orders the operations to reduce peak
+even when noise changes its sign.
+
+With `runtime_frame=True` or `"auto"`, the compiler can check a commuting
+$T$ layer for
+[joint final measurements](runtime-clifford-frame.md#joint-final-measurements)
+before scheduling splits the layer. Changing a rotation's sign changes its
+coefficient by an even number of $T$ gates, so the non-Clifford part has
+the same binary signature for every fault pattern. If the remaining core
+has at most one independent axis and the reduction removes at least one
+axis, the planner tries the layer intact. Measurements that commute with
+the entire layer can run first. The executable must still certify joint
+readout and fit the width budget. Otherwise the static scheduler finds
+commuting hidden measurements and orders the operations to reduce peak
 active width.
+
 This formulation and scheduling approach were informed by
 [Tsim's reconstruction work](https://github.com/QuEraComputing/tsim/pull/203).
 
@@ -128,7 +140,7 @@ records alone. Lowering copies the reference parities and postselection mask
 from the original pipeline and emits standard HIR operations for the existing
 planner and executor.
 
-Compilation builds up to two reconstructed candidates: one retaining all
+Compilation keeps up to two reconstructed plans, one retaining all
 measurement records, detectors, and observables, and one retaining only
 detectors and observables. Calls retaining measurements select the first;
 syndrome and count-only calls select the second. Output preparation removes

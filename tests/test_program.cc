@@ -489,8 +489,9 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
           "[reconstruction]") {
     // Bell pairs with a signed T pair each. A second T layer on eight of them
     // can promote one coordinate per pair, so the frame plan's bound is 8 and
-    // its shots start at width 0. Reconstruction measures the pairs one at a
-    // time at width 1, which lies between the two.
+    // its shots start at width 0. The second layer matters for full records
+    // but drops out of the detectors, which only read the other half of
+    // those pairs. Their remaining measurements can be sampled jointly.
     std::string text;
     std::string evens;
     constexpr uint32_t kPairs = 20;
@@ -523,14 +524,16 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
     for (bool keep_records : {false, true}) {
         CAPTURE(keep_records);
         REQUIRE(requested.sampling_plan(keep_records).uses_runtime_frame());
-        REQUIRE_FALSE(automatic.sampling_plan(keep_records).uses_runtime_frame());
-        REQUIRE(automatic.sampling_plan(keep_records).peak_active_width() == 1);
+        REQUIRE(automatic.uses_reconstruction(keep_records));
+        const auto& sampled = automatic.sampling_plan(keep_records);
+        REQUIRE(sampled.has_joint_frame_measurements() == !keep_records);
+        REQUIRE(sampled.peak_active_width() == (keep_records ? 1 : 0));
     }
 
     // No shot of this frame plan needs an active qubit: every pair only has
     // its signed T pair, and each check is a product over seven pairs. A
-    // reconstruction of those overlapping checks is narrower than 16 but
-    // holds active qubits, so the frame plan samples under both settings.
+    // static reconstruction needs active qubits, while both frame
+    // settings retain joint sampling at width zero.
     constexpr uint32_t kChecked = 28;
     std::string overlapping;
     for (uint32_t p = 0; p < kChecked; ++p) {
@@ -565,9 +568,29 @@ TEST_CASE("Automatic frame selection takes a reconstruction below its width floo
         REQUIRE(program.original().peak_active_width() == 0);
         for (bool keep_records : {false, true}) {
             CAPTURE(keep_records);
+            REQUIRE(program.original().has_joint_frame_measurements());
             REQUIRE(&program.sampling_plan(keep_records) == &program.original());
         }
     }
+}
+
+TEST_CASE("A small phase core still needs a joint readout proof",
+          "[reconstruction][runtime_frame]") {
+    // One signed pair cancels up to a Clifford, but a single conditional
+    // turn does not qualify for the joint solver. Static scheduling still
+    // drops the last qubit when sampling the detector.
+    const auto source = parse(
+        "H 0 2\nCX 0 1\nX_ERROR(0.1) 0\nT 0 2\nT_DAG 1\n"
+        "MPP X0*X1\nDETECTOR rec[-1]\nH 2\nM 2\n");
+    GlobalSamplingReconstructor reconstructor(source);
+    const auto trial = reconstructor.reconstruct(ReconstructionOutputs::Detectors, true);
+    REQUIRE(trial.reconstruction);
+    REQUIRE_FALSE(trial.reconstruction->peak_active_width.has_value());
+    const auto program = Program::compile(source, trace(source), std::nullopt, {}, std::nullopt);
+    REQUIRE(program.uses_reconstruction(false));
+    REQUIRE_FALSE(program.sampling_plan(false).uses_runtime_frame());
+    REQUIRE(program.sampling_plan(false).peak_active_width() <
+            program.original().peak_active_width());
 }
 
 TEST_CASE("Automatic reconstruction counts only unavoidable frame growth",
@@ -636,9 +659,10 @@ TEST_CASE("An explicitly requested frame yields to reconstruction only up to its
     // basis change, a third. On a frame the pair needs no active qubit and the
     // third T needs one only in shots where the fault fired, which the plan
     // cannot tell: its width bound counts every loose qubit. A plain qubit
-    // needs one active qubit in every shot. Reconstruction measures the qubits
-    // one at a time and runs at width one.
-    const auto circuit = [](uint32_t loose, uint32_t plain) {
+    // needs one active qubit in every shot. Reading Z makes the last T on
+    // each loose qubit irrelevant, so reconstruction exposes a joint readout.
+    // Reading X keeps that T and the static schedule needs one active qubit.
+    const auto circuit = [](uint32_t loose, uint32_t plain, bool read_x) {
         std::string prepare;
         std::string rotate;
         std::string turn;
@@ -649,6 +673,8 @@ TEST_CASE("An explicitly requested frame yields to reconstruction only up to its
             if (q < loose) {
                 rotate += "T " + s + "\nX_ERROR(0.05) " + s + "\nT " + s + "\n";
                 turn += "H_YZ " + s + "\nT " + s + "\n";
+                if (read_x)
+                    measure += "H " + s + "\n";
                 measure += "M " + s + "\nDETECTOR rec[-1]\n";
             } else {
                 rotate += "T " + s + "\n";
@@ -659,11 +685,13 @@ TEST_CASE("An explicitly requested frame yields to reconstruction only up to its
     };
     struct Case {
         uint32_t plain;
+        bool read_x;
         bool reconstructed;
     };
-    for (const Case& c : {Case{0, false}, Case{1, true}}) {
-        CAPTURE(c.plain);
-        const Circuit source = circuit(4, c.plain);
+    for (const Case& c :
+         {Case{0, false, true}, Case{1, false, true}, Case{0, true, false}, Case{1, true, true}}) {
+        CAPTURE(c.plain, c.read_x);
+        const Circuit source = circuit(4, c.plain, c.read_x);
         const HirModule hir = trace(source);
         const Program ordinary = Program::compile(source, hir);
         const Program frame = Program::compile(source, hir, std::nullopt, {}, true);
@@ -675,7 +703,11 @@ TEST_CASE("An explicitly requested frame yields to reconstruction only up to its
             REQUIRE(ordinary.sampling_plan(keep_records).peak_active_width() == 1);
             const auto& sampled = frame.sampling_plan(keep_records);
             REQUIRE((&sampled != &frame.original()) == c.reconstructed);
-            REQUIRE(sampled.uses_runtime_frame() != c.reconstructed);
+            REQUIRE(sampled.has_joint_frame_measurements() == !c.read_x);
+            if (c.reconstructed) {
+                REQUIRE(sampled.peak_active_width() == frame.original().initial_capacity_width());
+                REQUIRE(sampled.uses_runtime_frame() == !c.read_x);
+            }
             REQUIRE(frame.reconstruction_fallback_reason(keep_records).empty() == c.reconstructed);
         }
     }

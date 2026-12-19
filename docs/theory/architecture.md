@@ -177,10 +177,10 @@ for a circuit:
 `Program.peak_active_width`, `num_actions`, and inspection report the
 full-output sampling plan (an upper bound when that plan uses a runtime Clifford
 frame). `program.sampling_plan(keep_records=...)` returns a read-only `PlanView`
-exposing metrics, inspection, `uses_runtime_frame`, and reconstruction
-diagnostics for the selected output mode, while
-`program.runtime_frame_fallback_reason` explains why a requested frame plan was
-not used. `clifft.get_statevector(program)` uses retained final-coordinate
+with a `selection_reason` for that output. The
+`program.runtime_frame_fallback_reason` diagnostic applies to the original
+plan, which can use a different representation.
+`clifft.get_statevector(program)` uses retained final-coordinate
 metadata—unread during ordinary sampling—to expand eligible pure-state programs
 into a normalized $2^n$ statevector up to global phase. See
 [Compiling Circuits](../guide/compilation.md) and

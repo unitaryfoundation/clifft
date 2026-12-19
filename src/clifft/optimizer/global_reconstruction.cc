@@ -1,6 +1,7 @@
 #include "clifft/optimizer/global_reconstruction.h"
 
 #include "clifft/optimizer/active_width_analysis.h"
+#include "clifft/optimizer/phase_region.h"
 #include "clifft/tableau/tableau.h"
 #include "clifft/util/numeric.h"
 #include "clifft/util/symplectic.h"
@@ -9,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2195,7 +2197,8 @@ class SuffixTracker {
     SparseWords scratch_;
 };
 
-void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionLimits& limits) {
+void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionLimits& limits,
+                             bool allow_joint_readout) {
     const uint32_t n = result.num_qubits;
 
     // Separate trivial identity-axis outputs and duplicate-axis commuting
@@ -2279,6 +2282,58 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
         }
     }
 
+    auto& scheduled = result.operations;
+    scheduled.clear();
+    auto emit = [&](uint32_t j) {
+        scheduled.push_back(std::move(quantum_ops[j]));
+        for (auto& op : duplicate_followers[j])
+            scheduled.push_back(std::move(op));
+    };
+
+    // Scheduling can split a commuting T layer and hide cancellations. A
+    // fault changes a phase coefficient by an even amount, so it leaves the
+    // binary core unchanged. The frame planner verifies the actual reduction.
+    const auto small_core = [&] {
+        try {
+            constexpr auto limit = phase_detail::kMaxParityAxes;
+            const KnownStabilizers fixed(n);
+            phase_detail::PhaseRegion<limit> region(0, fixed);
+            phase_detail::WideBudget work;
+            auto add = [&](const ReconstructionOperation& op) {
+                return std::abs(op.half_turns) == kTHalfTurns &&
+                       region.add_rotation(op.axis, (op.half_turns < 0) != op.sign.constant, n,
+                                           fixed, nullptr, limit, work);
+            };
+            // Reconstruction places all rotations before the requested measurements.
+            for (uint32_t j = 0; j < count && quantum_ops[j].half_turns != 0; ++j) {
+                if (is_pending(j) &&
+                    (!add(quantum_ops[j]) || !std::ranges::all_of(duplicate_followers[j], add)))
+                    return false;
+            }
+            const auto width = region.axes.size();
+            const auto core = region.polynomial.core_axes(width, work).size();
+            return core <= 1 && core < width;
+        } catch (const phase_detail::SearchLimit&) {
+            return false;
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    };
+    if (allow_joint_readout && small_core()) {
+        // Draw measurements that commute through the entire layer on the
+        // initial stabilizer state. The planner propagates their signs.
+        each_bit(pending, [&](uint32_t j) {
+            if (quantum_ops[j].half_turns == 0 && predecessors[j].empty()) {
+                emit(j);
+                toggle(pending, j);
+            }
+        });
+        each_bit(pending, emit);
+        for (auto& op : trivial_outputs)
+            scheduled.push_back(std::move(op));
+        return;
+    }
+
     each_bit(pending, [&](uint32_t j) {
         ancestors[j] = predecessors[j];
         each_bit(predecessors[j], [&](uint32_t i) {
@@ -2359,8 +2414,7 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
     // The hidden measurements commute with one another and every retained
     // operation, so they can run first without entering the dependency graph.
     DormantSubspace group(n);
-    auto& scheduled = result.operations;
-    scheduled.clear();
+    uint32_t peak = 0;
     for (auto& cand : candidates) {
         if (xparts.solve(copy(cand.axis.x())))
             continue;
@@ -2390,11 +2444,8 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
             return;
         }
         apply(group, j);
-        result.peak_active_width = std::max(result.peak_active_width, group.active_width());
-        scheduled.push_back(std::move(op));
-        for (auto& follower : duplicate_followers[j]) {
-            scheduled.push_back(std::move(follower));
-        }
+        peak = std::max(peak, group.active_width());
+        emit(j);
     };
     while (highest(pending)) {
         bool progress;
@@ -2445,6 +2496,7 @@ void schedule_reconstruction(GlobalReconstruction& result, const ReconstructionL
         run(*best);
     }
 
+    result.peak_active_width = peak;
     for (auto& op : trivial_outputs) {
         scheduled.push_back(std::move(op));
     }
@@ -2826,7 +2878,7 @@ void fuse_reconstruction_rotations(std::vector<ReconstructionOperation>& operati
 }
 
 GlobalReconstruction reconstruct_variant(const PreparedDilation& prepared,
-                                         ReconstructionOutputs outputs) {
+                                         ReconstructionOutputs outputs, bool allow_joint_readout) {
     // Reduce all requested operations to a basis of their X supports,
     // eliminating fixed-|0> coordinates.
     const bool keep_records = outputs == ReconstructionOutputs::Records;
@@ -2894,7 +2946,7 @@ GlobalReconstruction reconstruct_variant(const PreparedDilation& prepared,
 
     result.noise_channels = prepared.channels;
     fuse_reconstruction_rotations(result.operations);
-    schedule_reconstruction(result, prepared.limits);
+    schedule_reconstruction(result, prepared.limits, allow_joint_readout);
     return result;
 }
 
@@ -3360,12 +3412,13 @@ GlobalSamplingReconstructor::GlobalSamplingReconstructor(GlobalSamplingReconstru
 GlobalSamplingReconstructor& GlobalSamplingReconstructor::operator=(
     GlobalSamplingReconstructor&&) noexcept = default;
 
-ReconstructionResult GlobalSamplingReconstructor::reconstruct(ReconstructionOutputs outputs) {
+ReconstructionResult GlobalSamplingReconstructor::reconstruct(ReconstructionOutputs outputs,
+                                                              bool allow_joint_readout) {
     if (!impl_->prepared) {
         return {std::nullopt, impl_->fallback_reason};
     }
     try {
-        return {reconstruct_variant(*impl_->prepared, outputs), {}};
+        return {reconstruct_variant(*impl_->prepared, outputs, allow_joint_readout), {}};
     } catch (const Ineligible& e) {
         return {std::nullopt, e.reason};
     }
