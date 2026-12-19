@@ -648,6 +648,26 @@ TEST_CASE("DormantSubspace matches a plain generator-list reference across rando
     }
 }
 
+// On |0...0>, each X disturbs a different generator. Keep these rotations
+// distinguishable even when the frontier spans several machine words.
+TEST_CASE("Commutation fingerprints separate independent single-qubit rotations",
+          "[active_width]") {
+    constexpr uint32_t n = 195;
+    const DormantSubspace subspace(n);
+    std::vector<uint64_t> keys;
+    for (uint32_t q = 0; q < n; ++q) {
+        PauliString axis(n);
+        axis.set_pauli(q, true, false);
+        const PauliMask body(axis.x(), axis.z(), false);
+        keys.push_back(subspace.commutation_fingerprint(body));
+        axis.set_pauli((q + 1) % n, false, true);
+        const PauliMask dressed(axis.x(), axis.z(), false);
+        REQUIRE(subspace.commutation_fingerprint(dressed) == keys.back());
+    }
+    std::sort(keys.begin(), keys.end());
+    REQUIRE(std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+}
+
 TEST_CASE("Dormant commutation queries agree across word boundaries", "[active_width]") {
     for (uint32_t n : {0u, 1u, 63u, 64u, 65u, 128u}) {
         Xoshiro256PlusPlus rng(991 + n);

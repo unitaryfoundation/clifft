@@ -58,9 +58,8 @@ class ActiveWidthSchedulePass : public HirPass {
     // replays. Excludes dependence construction, sinking, and final traces.
     [[nodiscard]] size_t swept_ops() const { return swept_ops_; }
 
-    // Closure classification probes, including queries that found an
-    // expansion and executed nothing. Both counters reset on run()
-    // and remain zero on early exit.
+    // Probes charged to the search, including checks skipped by the commutation proof.
+    // Both counters reset on run() and remain zero on early exit.
     [[nodiscard]] size_t classification_probes() const { return classification_probes_; }
 
   private:

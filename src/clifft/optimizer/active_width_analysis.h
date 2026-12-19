@@ -93,6 +93,10 @@ class DormantSubspace {
     [[nodiscard]] bool commutes_with_all(PauliMaskView body,
                                          uint32_t* anticommuting_row = nullptr) const;
 
+    // Fingerprint of the rows anticommuting with body. Compare only in the
+    // same basis. Different values prove different commutation patterns.
+    [[nodiscard]] uint64_t commutation_fingerprint(PauliMaskView body) const;
+
     // True when the unsigned Pauli body belongs to S. For a Pauli commuting
     // with S, this distinguishes a stabilizer from an active operation.
     [[nodiscard]] bool contains(const PauliString& p) const { return contains(body_of(p)); }
@@ -159,9 +163,8 @@ class DormantSubspace {
             rows_z_.data() + static_cast<size_t>(index) * words_per_row_, words_per_row_)};
     }
 
-    // Populates `anti_out[0 .. active_row_words)` with the bitmask of rows
-    // anticommuting with `body`.
-    void compute_anticommuting_rows(PauliMaskView body, std::span<uint64_t> anti_out) const;
+    // Scratch mask of generators anticommuting with body.
+    std::span<uint64_t> anticommuting_rows(PauliMaskView body) const;
 
     void toggle_row_in_cols(uint32_t row_idx, const uint64_t* vx, const uint64_t* vz,
                             uint32_t begin_w, uint32_t end_w);
