@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 636 166" role="img"
+     aria-labelledby="title desc" font-family="sans-serif" font-size="20" fill="#243044">
+  <title id="title">T gate teleportation with an S correction</title>
+  <desc id="desc">Both qubits start in zero. Apply H to both and T to qubit 0.
+  Qubit 1 controls a CNOT on qubit 0. Measure qubit 0 in Z. If the outcome is 1,
+  apply S to qubit 1, leaving qubit 1 in T|+>.</desc>
+  <rect width="636" height="166" rx="10" fill="#f8fafc"/>
+  <text x="20" y="50">Magic (0)</text>
+  <text x="20" y="128">Data (1)</text>
+  <g stroke="#475569" stroke-width="2" fill="none">
+    <path d="M118 43H396 M118 121H540 M310 43V121"/>
+    <circle cx="310" cy="43" r="15" fill="#f8fafc"/>
+    <path d="M295 43H325 M310 28V58"/>
+    <circle cx="310" cy="121" r="5" fill="#475569"/>
+  </g>
+  <g stroke="#3c64b4" stroke-width="2" fill="#e8effc">
+    <rect x="143" y="21" width="44" height="44" rx="5"/>
+    <rect x="143" y="99" width="44" height="44" rx="5"/>
+  </g>
+  <rect x="216" y="21" width="44" height="44" rx="5" stroke="#6d529e" stroke-width="2" fill="#f1ecf9"/>
+  <g stroke="#2b7a69" stroke-width="2" fill="#e6f5f1">
+    <path d="M423 41H484V99 M423 45H480V99" fill="none"/>
+    <rect x="365" y="21" width="58" height="44" rx="5"/>
+    <rect x="460" y="99" width="44" height="44" rx="5"/>
+  </g>
+  <g text-anchor="middle" font-weight="600">
+    <text x="165" y="50">H</text>
+    <text x="165" y="128">H</text>
+    <text x="238" y="50">T</text>
+    <text x="394" y="50">M<tspan dy="5" font-size="15">Z</tspan></text>
+    <text x="482" y="128">S</text>
+  </g>
+  <text x="495" y="78" fill="#226252">if m = 1</text>
+  <text x="552" y="128">T|+&#x27E9;</text>
+</svg>
