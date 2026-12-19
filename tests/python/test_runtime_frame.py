@@ -119,6 +119,53 @@ def _assert_same_survivor_counts(expected: object, actual: object, shots: int) -
         assert abs(a - b) / shots <= 6 * np.sqrt(2 * pooled * (1 - pooled) / shots)
 
 
+@pytest.mark.parametrize("plain", [1, 2])
+def test_reconstruction_finds_joint_measurements_for_the_requested_outputs(plain: int) -> None:
+    # Each pair flips its detector only on a fault, then with probability 1/2.
+    # The extra T gates affect measurement records alone.
+    text = _signed_pairs(2, plain, probability=0.25)
+    program = clifft.compile(text, runtime_frame="auto")
+    syndromes = program.sampling_plan(keep_records="syndromes")
+    records = program.sampling_plan(keep_records=True)
+    assert not program.original_plan.uses_runtime_frame
+    assert syndromes.reconstruction_selected and syndromes.uses_runtime_frame
+    assert syndromes.peak_active_width == 0
+    assert syndromes.selection_reason and not syndromes.fallback_reason
+    assert records.uses_runtime_frame == (plain == 1)
+    assert records.peak_active_width == 1
+    if plain == 2:
+        assert records.fallback_reason and not records.reconstruction_selected
+        assert records.selection_reason == records.fallback_reason
+
+    shots = 32_768
+    result = clifft.sample(program, shots, keep_records="syndromes", seed=47, sharing=False)
+    assert result.execution.executor == "packed"
+    # The two independent errors give probabilities 7/8 and 1/8 for each bit.
+    expected = np.array([49, 7, 7, 1]) / 64
+    sigma = np.sqrt(expected * (1 - expected) / shots)
+    assert np.all(np.abs(_pattern_counts(result.detectors) / shots - expected) < 6 * sigma)
+    if plain == 1:
+        full = clifft.sample(program, shots, keep_records=True, seed=47, sharing=False)
+        assert full.execution.executor == "packed"
+        # H T H followed by a Z measurement gives sin(pi/8)^2.
+        p = np.sin(np.pi / 8) ** 2
+        assert abs(full.measurements[:, -1].mean() - p) < 6 * np.sqrt(p * (1 - p) / shots)
+
+
+def test_explicit_search_can_try_joint_readout_even_if_the_original_can_share() -> None:
+    text = _signed_pairs(2, 1)
+    auto = clifft.compile(text, hir_passes=None, runtime_frame="auto")
+    static = auto.sampling_plan(keep_records=False)
+    assert static.reconstruction_selected and not static.uses_runtime_frame
+    for explicit in (
+        clifft.compile(text, hir_passes=None, runtime_frame=True),
+        clifft.compile(text, hir_passes=None, runtime_frame="auto", reconstruction=True),
+    ):
+        joint = explicit.sampling_plan(keep_records=False)
+        assert joint.reconstruction_selected and joint.uses_runtime_frame
+        assert joint.peak_active_width == 0 < static.peak_active_width
+
+
 def test_frame_plan_needs_no_active_coordinate() -> None:
     fixed, frame = _programs(SIGNED_PAIR)
     assert fixed.peak_active_width == 1

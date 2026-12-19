@@ -535,16 +535,15 @@ def compile(
             ``OverflowError``.
         runtime_frame: Enable runtime Clifford frame planning for commuting
             T rotations whose signs vary across shots. Tracking sign changes
-            in a frame can reduce active width in noisy magic-state factories
-            at the cost of per-shot tableau updates. ``"auto"`` favors frames
-            on wide circuits with substantial savings. ``True`` also tries
-            them on narrower circuits. ``False`` (default) disables them.
-            Non-Pauli conditioned gates such as ``CS rec[-1] 0`` require
-            ``True`` or ``"auto"``. The compiler may reschedule independent
-            operations or simplify away all frame updates. Check
-            ``program.original_plan.uses_runtime_frame`` and
-            ``program.runtime_frame_fallback_reason``. Frame plans support scalar and
-            shared CPU execution, plus packed sampling for joint final
+            in a frame can reduce active width in noisy magic-state factories.
+            ``"auto"`` also considers how much work shots can share. ``True``
+            tries frames even on narrow circuits and on reconstructions
+            where a static plan looks easy to share. ``False`` (default)
+            disables frames. Non-Pauli conditioned gates such as
+            ``CS rec[-1] 0`` require ``True`` or ``"auto"``. Inspect
+            ``program.sampling_plan(keep_records=...).selection_reason``
+            for each output. Frame plans support scalar and shared CPU
+            execution, plus packed sampling for joint final
             measurements. Their ``peak_active_width`` bounds all shots.
     """
     if isinstance(hir_passes, _DefaultPasses):

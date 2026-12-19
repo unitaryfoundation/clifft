@@ -94,7 +94,8 @@ struct GlobalReconstruction {
     uint32_t num_qubits = 0;
     uint32_t dilation_qubits = 0;
     uint32_t num_noise_bits = 0;
-    uint32_t peak_active_width = 0;
+    // Only a static schedule has a known peak before planning.
+    std::optional<uint32_t> peak_active_width;
     ReconstructionOutputLayout outputs;
     std::vector<ReconstructionOperation> operations;
     std::vector<std::vector<ReconstructionNoiseOutcome>> noise_channels;
@@ -134,7 +135,8 @@ class GlobalSamplingReconstructor {
     GlobalSamplingReconstructor(GlobalSamplingReconstructor&&) noexcept;
     GlobalSamplingReconstructor& operator=(GlobalSamplingReconstructor&&) noexcept;
 
-    [[nodiscard]] ReconstructionResult reconstruct(ReconstructionOutputs outputs);
+    [[nodiscard]] ReconstructionResult reconstruct(ReconstructionOutputs outputs,
+                                                   bool allow_joint_readout = false);
 
   private:
     struct Impl;

@@ -599,6 +599,34 @@ TEST_CASE("Global reconstruction lowering preserves reference and rejection mass
     }
 }
 
+TEST_CASE("Reconstruction keeps correlated faults through joint readout and postselection",
+          "[reconstruction][runtime_frame]") {
+    // The first fault changes the rotation signs in both pairs. Accepting on one
+    // pair conditions the other, even though the two checks commute.
+    const auto circuit = parse(
+        "H 0 1 4\nCX 0 2 1 3\nE(0.17) X0 X1\nELSE_CORRELATED_ERROR(0.27) X1\n"
+        "T 0 1 4 2 3\nMPP X0*X2 X1*X3 Y4\nDETECTOR rec[-3]\nDETECTOR rec[-2]\n"
+        "OBSERVABLE_INCLUDE(0) rec[-1]\n");
+    PostselectionMetadata meta;
+    meta.mask = {1, 0};
+    meta.expected_detectors = {1, 0};
+    const auto expected =
+        compute_dense_circuit_distribution(circuit, {meta.mask, meta.expected_detectors});
+    GlobalSamplingReconstructor reconstructor(circuit);
+    for (auto mode : {ReconstructionOutputs::Records, ReconstructionOutputs::Detectors}) {
+        CAPTURE(mode);
+        const auto r = reconstructor.reconstruct(mode, true);
+        REQUIRE(r.reconstruction);
+        REQUIRE_FALSE(r.reconstruction->peak_active_width.has_value());
+        const auto lowered = lower_global_reconstruction(*r.reconstruction, meta);
+        REQUIRE(lowered.hir);
+        const auto plan = sampling::plan_sampling(*lowered.hir, {.runtime_frame = true});
+        REQUIRE(sampling::ExecutablePlan(plan).has_joint_frame_measurements());
+        require_distributions_equal(project_outputs(expected, mode),
+                                    compute_exact_plan_distribution(plan));
+    }
+}
+
 TEST_CASE("One classical noise outcome can change both acceptance and logical outputs",
           "[reconstruction]") {
     // Both faults flip observable 0. The first rejects the shot. The
@@ -1205,7 +1233,7 @@ TEST_CASE("Global reconstruction tracks pure-Clifford memory suffixes without di
     REQUIRE(tail_40.reconstruction.has_value());
     REQUIRE(tail_2.reconstruction->dilation_qubits == 4);
     REQUIRE(tail_40.reconstruction->dilation_qubits == 4);
-    REQUIRE(tail_40.reconstruction->peak_active_width <= 2);
+    REQUIRE(tail_40.reconstruction->peak_active_width.value() <= 2);
 }
 
 TEST_CASE("Global reconstruction matches dense oracle on random pure-Clifford suffixes",
@@ -1556,7 +1584,7 @@ TEST_CASE("Global reconstruction prefers rotation-stabilizing hidden nullspace c
         const auto circuit = parse(wide_resets);
         const auto res = reconstruct_global_sampling(circuit, ReconstructionOutputs::Records);
         REQUIRE(res.reconstruction.has_value());
-        REQUIRE(res.reconstruction->peak_active_width <= 1);
+        REQUIRE(res.reconstruction->peak_active_width.value() <= 1);
     }
 }
 

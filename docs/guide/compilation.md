@@ -93,9 +93,9 @@ output, while `sample_survivors()` defaults to `keep_records=False`.
 Each [PlanView](../reference/python-api.md#clifft.PlanView) is read-only and
 keeps its owning program alive. Getting a view uses the already compiled
 executable; pass the `Program` itself to sampling and exact-query functions.
-The view's `reconstruction_selected` and `fallback_reason` explain whether
-reconstruction was selected for that output mode. An explicitly requested
-`original_plan` has no fallback reason.
+Read `plan.selection_reason` to see why Clifft chose that plan.
+`plan.reconstruction_selected` tells you whether sampling uses reconstruction.
+If it uses the original instead, `plan.fallback_reason` explains why.
 
 These views describe the selected compiled plan before output preparation
 removes unused storage and evaluations. The first sampling call for an output
@@ -245,6 +245,8 @@ frame = clifft.compile(circuit, runtime_frame=True)
 assert ordinary.original_plan.peak_active_width == 1
 assert frame.original_plan.uses_runtime_frame
 assert frame.original_plan.peak_active_width == 0
+plan = frame.sampling_plan(keep_records="syndromes")
+print(plan.uses_runtime_frame, plan.selection_reason)
 result = clifft.sample(frame, shots=1000, seed=42, keep_records="syndromes")
 ```
 
@@ -253,16 +255,18 @@ The ordinary plan needs an active qubit for that case. The frame plan
 absorbs the remaining Clifford correction without any active qubits.
 
 - **`runtime_frame=False`** (default) disables frame planning.
-- **`runtime_frame="auto"`** favors a frame on wide circuits when the savings
-  in dense-state work are likely to outweigh the per-shot tableau updates.
-- **`runtime_frame=True`** also tries frame reduction on narrow circuits and
-  when the worst-case width suggests little benefit. Benchmark this setting
-  if you expect most shots to stay narrow.
+- **`runtime_frame="auto"`** considers the width savings and whether shots
+  can share the work of a static plan.
+- **`runtime_frame=True`** also tries frames on narrow circuits and looks for
+  [joint final measurements](../theory/runtime-clifford-frame.md#joint-final-measurements)
+  even when the original plan looks easy to share. Benchmark your workload
+  before choosing this setting. The extra compilation can outweigh the
+  savings on short runs.
 
-Inspect `program.original_plan.uses_runtime_frame` to see whether the compiler
-chose a frame plan. If all the corrections cancel or reduce to
-Paulis, you can get a narrower static plan instead.
-`program.runtime_frame_fallback_reason` explains why no frame was used.
+The choice can differ by output. For example, a rotation can affect a
+measurement record without changing any detector. Inspect the plan for
+the results you want. For the original circuit,
+`program.runtime_frame_fallback_reason` explains why Clifft skipped a frame.
 
 Key limits and interactions:
 
