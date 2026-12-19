@@ -29,14 +29,14 @@ void ExecutablePlan::prepare_joint_measurements() {
     size_t start = 0;
     size_t turns = 0;
     size_t measurements = 0;
-    bool active = false;
+    const PreparedPromotion* promotion = nullptr;
     bool retired = false;
     for (size_t i = 0; i < actions_.size(); ++i) {
         const auto& action = actions_[i];
-        if (std::holds_alternative<ExecutePromotion>(action)) {
-            if (active || turns != 0)
+        if (const auto* prepare = std::get_if<ExecutePromotion>(&action)) {
+            if (promotion || turns != 0)
                 return;
-            active = true;
+            promotion = &prepare->promotion;
         } else if (const auto* turn = std::get_if<ExecuteFrameClifford>(&action)) {
             if (turns == 0)
                 start = i;
@@ -69,6 +69,7 @@ void ExecutablePlan::prepare_joint_measurements() {
         return;
     }
 
+    const bool active = promotion != nullptr;
     auto joint = std::make_shared<JointMeasurements>();
     joint->measurements.reserve(measurements);
     joint->initial.resize(words);
@@ -136,6 +137,18 @@ void ExecutablePlan::prepare_joint_measurements() {
             if (!axis.commutes(joint->measurements[j].view())) {
                 joint->affected[t * words + j / 64] |= uint64_t{1} << (j % 64);
             }
+        }
+    }
+    if (promotion) {
+        // The two possible preparations differ by Z. Compute the probabilities
+        // once and let each shot exchange the X and Y outcome labels as needed.
+        State state(1);
+        apply_promotion(state, *promotion, false);
+        auto& probabilities = joint->active_probabilities.emplace();
+        for (unsigned i = 1; i <= probabilities.size(); ++i) {
+            const ActivePauli axis{i & 1U, i >> 1};
+            probabilities[i - 1] =
+                measurement_probabilities(state, prepare_measurement_unchecked(axis, 1, 0));
         }
     }
     joint_measurements_ = std::move(joint);
@@ -311,6 +324,10 @@ std::vector<AffineBool> ExecutablePlan::affine_registers() const {
 
 std::vector<uint8_t> ExecutablePlan::rotation_sign_registers(bool frame_signs) const {
     std::vector<uint8_t> required(num_expression_registers());
+    // Joint readout uses the promotion sign as a per-shot outcome flip.
+    // No quantum state needs to be grouped by that sign.
+    if (joint_measurements_ && !frame_signs)
+        return required;
     // One reverse pass tracks whether a frame rotation follows in the same
     // live frame and closes required registers across ordered symbol
     // definitions.
@@ -472,7 +489,7 @@ bool ExecutablePlan::has_bounded_trajectory_divergence(uint32_t lanes) const noe
 uint32_t ExecutablePlan::frame_batch_capacity(uint32_t capacity) const noexcept {
     constexpr double kMaxExpectedSignFaults = 3.0;
     const auto& divergence = trajectory_divergence_;
-    if (!uses_runtime_frame() ||
+    if (!uses_runtime_frame() || joint_measurements_ ||
         (divergence.expected_sign_faults <= kMaxExpectedSignFaults &&
          divergence.branching_measurements() <= kMaxBranchingMeasurements)) {
         return capacity;

@@ -246,14 +246,12 @@ BatchExecutionPolicy resolve_batch_execution_policy(
             saturating_add_u64(
                 additional_worker_bytes,
                 packed_bit_columns_storage_bytes(additional_worker_bit_columns, capacity)));
-        if (worker_bytes <= kDefaultBatchWorkerBudget) {
-            const uint32_t requested_workers = batch_worker_count(shots, shot_workers, capacity);
-            const uint64_t memory_workers = std::max<uint64_t>(
-                1, kDefaultBatchTotalWorkerBudget / std::max<uint64_t>(1, worker_bytes));
-            return {.lane_capacity = capacity,
-                    .worker_count = static_cast<uint32_t>(
-                        std::min<uint64_t>(requested_workers, memory_workers)),
-                    .noise_mode = noise_mode};
+        const auto limit = batch_detail::automatic_worker_limit(worker_bytes);
+        if (limit != 0) {
+            return {
+                .lane_capacity = capacity,
+                .worker_count = std::min(batch_worker_count(shots, shot_workers, capacity), limit),
+                .noise_mode = noise_mode};
         }
         capacity = std::bit_floor(capacity - 1);
     }

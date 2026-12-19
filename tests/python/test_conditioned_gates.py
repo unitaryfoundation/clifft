@@ -142,8 +142,8 @@ def _assert_program_follows(program: object, records: list[str], expected: np.nd
     index_of = {
         sum(int(bit) << i for i, bit in enumerate(record)): k for k, record in enumerate(records)
     }
-    for sharing in (False, True):
-        rows = clifft.sample(program, shots, seed=11 + sharing, sharing=sharing).measurements
+    for seed, controls in enumerate(({"batch_size": 1}, {"sharing": True}), start=11):
+        rows = clifft.sample(program, shots, seed=seed, **controls).measurements
         counts = np.zeros(len(records))
         values, value_counts = np.unique(rows @ weights, return_counts=True)
         for value, count in zip(values, value_counts):

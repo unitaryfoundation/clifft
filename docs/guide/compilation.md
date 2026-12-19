@@ -277,10 +277,10 @@ Key limits and interactions:
   unreduced and may exceed the dense-state limit. Measurements and resets
   can release coordinates so the next round can reduce independently.
   Later $T$ gates on qubits still in the frame run one at a time.
-- **Executors and backends.** Frame plans run on the scalar and
-  [shared CPU executors](cpu-execution.md#shared-trajectory-execution). Circuits
-  with transition instruments keep their ordinary plan, and experimental GPU
-  backends reject runtime-frame plans.
+- **Executors and backends.** Frame plans support scalar and shared
+  [CPU execution](cpu-execution.md#shared-trajectory-execution), plus packed
+  sampling for joint final measurements. Circuits with transition instruments
+  keep their ordinary plan, and experimental GPU backends reject frame plans.
 - **Operation order and seeds.** Optional frame planning starts from source
   order because moving measurements earlier can split commuting $T$ regions.
   Custom `hir_passes` apply only to the ordinary plan. Use

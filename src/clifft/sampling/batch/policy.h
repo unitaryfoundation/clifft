@@ -63,6 +63,14 @@ enum class BatchSamplingMode : uint8_t {
 
 namespace batch_detail {
 
+// Automatic packed execution must fit both the per-worker and total budgets.
+[[nodiscard]] constexpr uint32_t automatic_worker_limit(uint64_t worker_bytes) noexcept {
+    assert(worker_bytes > 0);
+    return worker_bytes > kDefaultBatchWorkerBudget
+               ? 0
+               : static_cast<uint32_t>(kDefaultBatchTotalWorkerBudget / worker_bytes);
+}
+
 // Approximate coefficient visits performed for one lane. Row output can add
 // work, such as expectation-value probes, beyond the common execution path.
 struct BatchLaneWork {

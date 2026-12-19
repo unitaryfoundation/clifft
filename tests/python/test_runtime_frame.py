@@ -2,7 +2,7 @@
 
 These tests compare programs compiled with ``runtime_frame=True`` with
 ordinary ones and with Qiskit Aer through the public sampling functions, on
-the scalar and shared executors.
+the scalar, packed and shared executors.
 """
 
 from typing import Literal
@@ -146,11 +146,13 @@ def test_sample_is_repeatable_and_a_packed_capacity_runs_scalar() -> None:
     first = clifft.sample(frame, 512, seed=5)
     again = clifft.sample(frame, 512, seed=5)
     np.testing.assert_array_equal(first.measurements, again.measurements)
-    # Packed execution cannot run a frame, so a packed capacity runs scalar.
+    # A single turn does not qualify for joint readout.
     scalar = clifft.sample(frame, 512, seed=5, batch_size=1)
     batched = clifft.sample(frame, 512, seed=5, batch_size=64)
     assert batched.execution.executor == "scalar"
     np.testing.assert_array_equal(scalar.measurements, batched.measurements)
+    with pytest.raises(ValueError, match="sharing=True"):
+        clifft.sample(frame, 64, seed=5, noise_preparation=clifft.NoisePreparation.DENSE)
 
 
 @pytest.mark.parametrize("keep_records", [False, True])
@@ -226,8 +228,11 @@ def test_record_probabilities_match_qiskit(
     assert np.all(np.abs(frequencies - expected) <= 6 * sigma + 1e-12)
 
 
-@pytest.mark.parametrize("sharing", [False, True])
-def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
+@pytest.mark.parametrize(
+    "executor,controls",
+    [("scalar", {"batch_size": 1}), ("packed", {"sharing": False}), ("shared", {"sharing": True})],
+)
+def test_noisy_region_matches_qiskit_density_matrix(executor: str, controls: dict) -> None:
     """A bit flip decides whether the CCZ acts as a CZ or as the identity."""
     preparation, gates, flip = "H 0 2\nCX 0 1", "CCZ 0 1 2\nH 0 1 2", 0.3
     fixed, frame = _programs(f"{preparation}\nX_ERROR({flip}) 1\n{gates}\nM 0 1 2")
@@ -241,8 +246,9 @@ def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
     expected = np.asarray(result.data()["probabilities"])
 
     shots = 200_000
-    rows = clifft.sample(frame, shots, seed=7, sharing=sharing).measurements
-    frequencies = _pattern_counts(rows) / shots
+    sample = clifft.sample(frame, shots, seed=7, **controls)
+    assert sample.execution.executor == executor
+    frequencies = _pattern_counts(sample.measurements) / shots
     sigma = np.sqrt(expected * (1 - expected) / shots)
     assert np.all(np.abs(frequencies - expected) <= 6 * sigma)
 
@@ -309,15 +315,63 @@ def test_automatic_selection_shares_postselected_frame_plans(active_qubits: int)
     assert automatic.execution.executor == "shared"
     requested = clifft.sample_survivors(frame, 16384, seed=5, threads=1, sharing=True)
     assert automatic.passed_shots == requested.passed_shots
-    # A short call, an explicit refusal and a packed capacity all run scalar.
-    for controls in ({"shots": 63}, {"sharing": False}, {"batch_size": 96}):
-        shots = controls.pop("shots", 16384)
-        scalar = clifft.sample_survivors(frame, shots, seed=5, threads=1, **controls)
-        assert scalar.execution.executor == "scalar"
-        assert scalar.execution.sharing is False
-    # Packed execution cannot run a frame, so without sharing there is no noise to prepare.
-    with pytest.raises(ValueError, match="sharing=True"):
-        clifft.sample_survivors(frame, 64, seed=5, noise_preparation=clifft.NoisePreparation.DENSE)
+    short = clifft.sample_survivors(frame, 63, seed=5, threads=1)
+    assert short.execution.executor == "scalar"
+    for controls in ({"sharing": False}, {"batch_size": 96}):
+        packed = clifft.sample_survivors(frame, 16384, seed=5, threads=1, **controls)
+        assert packed.execution.executor == "packed"
+        assert not packed.execution.sharing
+        assert packed.execution.batch_size == controls.get("batch_size", 2048)
+
+
+def test_joint_frame_packed_tuning_limits_worker_storage() -> None:
+    # Each observable needs a packed column even when we only return counts.
+    text = _signed_pairs(2, 0) + "OBSERVABLE_INCLUDE(69999) rec[-1]\n"
+    frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
+    result = clifft.sample_survivors(
+        frame, 8192, seed=5, threads=16, sharing=False, execution="tune", tuning_budget_seconds=0.05
+    )
+    assert result.execution.executor == "packed"
+    report = result.batch_tuning
+    assert report.baseline_batch_size <= 512
+    for setting in [result.execution, *report.trials]:
+        columns = 70_000 * ((setting.batch_size + 63) // 64) * 8
+        assert columns <= 8 * 1024**2
+        assert columns * setting.shot_workers <= 64 * 1024**2
+
+
+def test_joint_frame_validates_the_requested_packed_capacity() -> None:
+    # 1536 lanes fit between the 1024 and 2048 lane automatic candidates.
+    text = _signed_pairs(2, 0) + "OBSERVABLE_INCLUDE(249999) rec[-1]\n"
+    frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
+    result = clifft.sample_survivors(frame, 2048, seed=5, sharing=False, batch_size=1536, threads=1)
+    assert result.execution.batch_size == 1536
+    with pytest.raises(ValueError, match="batch_size"):
+        clifft.sample_survivors(frame, 2048, seed=5, sharing=False, batch_size=2048, threads=1)
+
+
+def test_joint_frame_tuning_keeps_short_calls_scalar() -> None:
+    _, frame = _programs(_postselected_pairs(1))
+    short = clifft.sample(frame, 63, seed=1, execution="tune")
+    assert short.execution.executor == "scalar"
+    assert short.batch_tuning.baseline_batch_size == 1
+    packed = clifft.sample(frame, 63, seed=1, batch_size=32)
+    assert packed.execution.executor == "packed"
+
+
+def test_joint_frame_tunes_packed_batches_and_replays_the_selected_settings() -> None:
+    _, frame = _programs(_postselected_pairs(1), postselection_mask=[1] * 8)
+    result = clifft.sample_survivors(
+        frame, 4096, seed=5, sharing=False, execution="tune", tuning_budget_seconds=0.05
+    )
+    assert result.execution.executor == "packed"
+    report = result.batch_tuning
+    assert not report.sharing
+    assert report.trials or report.stop_reason == "budget_exhausted"
+    assert all(not trial.sharing for trial in report.trials)
+    repeated = clifft.sample_survivors(frame, 4096, seed=5, execution=result.execution)
+    assert repeated.passed_shots == result.passed_shots
+    assert repeated.logical_errors == result.logical_errors
 
 
 def test_automatic_selection_without_postselection_sizes_batches_by_divergence() -> None:
@@ -750,14 +804,26 @@ def test_shared_survivor_sampling_follows_the_ordinary_plan(
     assert again.logical_errors == actual.logical_errors
 
 
-def test_shared_frame_sampling_does_not_depend_on_the_worker_count() -> None:
+@pytest.mark.parametrize("mode", list(clifft.NoisePreparation))
+def test_joint_frame_preserves_rows_across_workers_and_sharing(
+    mode: clifft.NoisePreparation,
+) -> None:
     _, frame = _programs(_postselected_pairs(1), postselection_mask=[1] * 8)
     one, three = (
         clifft.sample_survivors(
-            frame, 20_000, seed=9, sharing=True, batch_size=512, threads=threads, keep_records=True
+            frame,
+            4097,
+            seed=9,
+            sharing=sharing,
+            batch_size=513,
+            threads=threads,
+            keep_records=True,
+            noise_preparation=mode,
         )
-        for threads in (1, 3)
+        for threads, sharing in ((1, True), (3, False))
     )
+    assert three.execution.executor == "packed"
+    assert three.execution.noise_preparation == mode
     assert one.passed_shots == three.passed_shots
     np.testing.assert_array_equal(one.measurements, three.measurements)
     np.testing.assert_array_equal(one.observables, three.observables)

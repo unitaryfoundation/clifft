@@ -122,6 +122,9 @@ class SharingExecutor : public BatchClassicalState {
     // tableau.
     [[nodiscard]] static uint64_t group_storage_bytes(const ExecutablePlan& plan, uint32_t width);
 
+    // Metadata for the pool's state slots and allocation slabs.
+    [[nodiscard]] static uint64_t state_pool_overhead(size_t states, size_t slabs) noexcept;
+
     // Classical buffers retained by one worker, excluding its state pool.
     [[nodiscard]] static uint64_t classical_storage_bytes(
         const ExecutablePlan& plan, const PreparedBatchNoise& noise, const SharingKey* key,
@@ -329,6 +332,8 @@ class SharingExecutor : public BatchClassicalState {
     // One bit per turn of the longest run for every lane: set when the shot
     // applies that turn, after turns about the same Pauli have composed.
     std::vector<uint64_t> run_bits_;
+    // The promotion's expression column is complete by the time the qubit is prepared.
+    std::span<const uint64_t> joint_signs_;
     // Packed outcomes for this batch followed by one shot's elimination scratch.
     std::vector<uint64_t> joint_storage_;
     size_t next_measurement_ = 0;

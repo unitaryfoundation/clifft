@@ -543,9 +543,9 @@ def compile(
             ``True`` or ``"auto"``. The compiler may reschedule independent
             operations or simplify away all frame updates. Check
             ``program.original_plan.uses_runtime_frame`` and
-            ``program.runtime_frame_fallback_reason``. Frame plans run on the
-            scalar and shared CPU executors. Their ``peak_active_width`` is an
-            upper bound across shots.
+            ``program.runtime_frame_fallback_reason``. Frame plans support scalar and
+            shared CPU execution, plus packed sampling for joint final
+            measurements. Their ``peak_active_width`` bounds all shots.
     """
     if isinstance(hir_passes, _DefaultPasses):
         hir_passes = default_hir_pass_manager()

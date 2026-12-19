@@ -336,6 +336,21 @@ const sampling::SharingKey& SamplingPreparation::sharing_key() const {
     return sharing_key_.get(*plan_);
 }
 
+uint64_t SamplingPreparation::joint_worker_bytes(uint32_t lanes,
+                                                 sampling::BatchNoiseMode noise_mode,
+                                                 sampling::BatchOutputMode output_mode) const {
+    assert(plan_->has_joint_frame_measurements());
+    const SharedWorkerKey config{
+        .output_mode = output_mode, .noise_mode = noise_mode, .lane_capacity = lanes};
+    const uint64_t classical = shared_worker_classical_bytes(*plan_, noise(noise_mode), nullptr,
+                                                             config, plan_->num_observables());
+    // The pool has one state in a single slab and never splits.
+    const uint64_t pool =
+        sampling::SharingExecutor::group_storage_bytes(*plan_, plan_->peak_active_width()) +
+        sampling::SharingExecutor::state_pool_overhead(1, 1);
+    return saturating_add_u64(classical, pool);
+}
+
 std::vector<std::unique_ptr<SharedWorker>> SamplingPreparation::borrow_shared_workers(
     const SharedWorkerKey& key, uint32_t count) const {
     return shared_worker_cache().borrow(this, key, count);

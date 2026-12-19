@@ -516,21 +516,14 @@ bool validate_runtime_frame_plan(benchmark::State& state, const Program& program
     return true;
 }
 
-// Exercises scalar Executor or shared SharingExecutor execution on a
-// multi-round runtime Clifford frame plan where noise triggers conditional
-// Cliffords and each round measures, retires, and restarts the frame.
-void sample_runtime_frame(benchmark::State& state, bool shared, uint32_t shots) {
-    const auto& program = runtime_frame_program();
-    if (!validate_runtime_frame_plan(state, program, program.sampling_plan(true))) {
-        return;
-    }
+// Time prepared frame sampling after checking the executor at the timed
+// shot count. Disabling sharing alone still permits packed execution.
+void time_runtime_frame(benchmark::State& state, const Program& program, bool shared,
+                        uint32_t shots, uint32_t shared_capacity) {
     const SamplingOptions options{
-        .threads = 1,
-        .batch_size = shared ? std::optional<uint32_t>{kSharedBatchCapacity} : std::nullopt,
-        .sharing = shared};
-    const uint32_t warmup_shots = shared ? shots : 64;
+        .threads = 1, .batch_size = shared ? shared_capacity : 1, .sharing = shared};
     const auto warmup =
-        clifft::sample(program, warmup_shots, 731, sampling::SamplingOutputs(true), options);
+        clifft::sample(program, shots, 731, sampling::SamplingOutputs(true), options);
     const auto expected =
         shared ? sampling::SamplingExecutor::Shared : sampling::SamplingExecutor::Scalar;
     if (warmup.execution.executor != expected) {
@@ -547,6 +540,17 @@ void sample_runtime_frame(benchmark::State& state, bool shared, uint32_t shots) 
         state.counters["capacity"] = warmup.execution.batch_size;
     }
     state.SetItemsProcessed(state.iterations() * shots);
+}
+
+// Exercises scalar Executor or shared SharingExecutor execution on a
+// multi-round runtime Clifford frame plan where noise triggers conditional
+// Cliffords and each round measures, retires, and restarts the frame.
+void sample_runtime_frame(benchmark::State& state, bool shared, uint32_t shots) {
+    const auto& program = runtime_frame_program();
+    if (!validate_runtime_frame_plan(state, program, program.sampling_plan(true))) {
+        return;
+    }
+    time_runtime_frame(state, program, shared, shots, kSharedBatchCapacity);
 }
 
 // Builds a single wide signed T region whose fixed-sign core cancels while
@@ -603,10 +607,8 @@ const Program& runtime_frame_cliffords_program() {
     return program;
 }
 
-// Times conditional Cliffords on a two-word runtime frame tableau where
-// hundreds of turns fire per shot, so every shot ends on its own tableau. The
-// scalar Executor and the SharingExecutor apply the turns with different code;
-// the shared row runs each call as one batch.
+// Scalar shots apply conditional Cliffords on separate two-word tableaus.
+// The shared row samples the final measurements jointly in one batch.
 void sample_runtime_frame_cliffords(benchmark::State& state, bool shared, uint32_t shots) {
     const auto& program = runtime_frame_cliffords_program();
     const auto& plan = program.sampling_plan(true);
@@ -625,31 +627,13 @@ void sample_runtime_frame_cliffords(benchmark::State& state, bool shared, uint32
         state.SkipWithError("heavy conditional-Clifford plan did not reach expected size");
         return;
     }
-    const SamplingOptions options{
-        .threads = 1,
-        .batch_size = shared ? std::optional<uint32_t>{shots} : std::nullopt,
-        .sharing = shared};
-    const uint32_t warmup_shots = shared ? shots : 16;
-    const auto warmup =
-        clifft::sample(program, warmup_shots, 731, sampling::SamplingOutputs(true), options);
-    const auto expected =
-        shared ? sampling::SamplingExecutor::Shared : sampling::SamplingExecutor::Scalar;
-    if (warmup.execution.executor != expected) {
-        state.SkipWithError("unexpected executor on heavy conditional-Clifford plan");
+    if (shared && !plan.has_joint_frame_measurements()) {
+        state.SkipWithError("expected joint frame measurements");
         return;
-    }
-    uint64_t seed = 732;
-    for ([[maybe_unused]] auto _ : state) {
-        auto result =
-            clifft::sample(program, shots, seed++, sampling::SamplingOutputs(true), options);
-        benchmark::DoNotOptimize(result);
     }
     state.counters["active_width"] = plan.peak_active_width();
     state.counters["cliffords"] = cliffords;
-    if (shared) {
-        state.counters["capacity"] = warmup.execution.batch_size;
-    }
-    state.SetItemsProcessed(state.iterations() * shots);
+    time_runtime_frame(state, program, shared, shots, shots);
 }
 
 BENCHMARK(sample_qv10)->Name("sample_qv10_100_shots");
