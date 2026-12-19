@@ -6,6 +6,7 @@
 #include "clifft/optimizer/pass_factory.h"
 #include "clifft/optimizer/peephole.h"
 #include "clifft/sampling/planner.h"
+#include "clifft/sampling/sharing_executor.h"
 #include "clifft/util/numeric.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ namespace clifft {
 struct Program::Data {
     struct SamplingVariant {
         std::optional<sampling::ExecutablePlan> plan;
-        std::string fallback_reason = "reconstruction is disabled";
+        std::string reason = "reconstruction is disabled";
     };
 
     struct EarlyCheckPreparations {
@@ -139,6 +140,27 @@ Program Program::lower(const HirModule& hir, sampling::SamplingPlanOptions optio
         std::string(unsupported.empty()
                         ? "no T region or conditioned gate needs a runtime Clifford frame"
                         : unsupported));
+}
+
+// A small phase core is a search hint. The executable must also prove that
+// the remaining measurements can be sampled jointly.
+static std::optional<sampling::ExecutablePlan> try_joint_readout(
+    const GlobalReconstruction& layer, const PostselectionMetadata& postselection,
+    const ReconstructionLimits& limits) {
+    try {
+        auto lowered = lower_global_reconstruction(layer, postselection, limits);
+        if (lowered.hir) {
+            sampling::ExecutablePlan plan(
+                sampling::plan_sampling(*lowered.hir, {.runtime_frame = true}));
+            if (plan.has_joint_frame_measurements())
+                return plan;
+        }
+    } catch (const std::overflow_error&) {
+        // The static schedule may still fit.
+    } catch (const std::bad_alloc&) {
+        // Release the optional candidate before scheduling.
+    }
+    return std::nullopt;
 }
 
 Program Program::compile(const Circuit& source, const HirModule& original_hir,
@@ -290,6 +312,15 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             std::min(budget.max_schedule_operations, kSmallScheduleBudget);
     }
     const bool compare_cost = !reconstruction.has_value() && data->original.has_value();
+    // Estimate sharing on the original to avoid building a static plan just
+    // to price the search. A narrower reconstruction may use packed execution.
+    const bool favor_sharing =
+        compare_cost && !runtime_frame.has_value() && !frame_original &&
+        data->original->has_bounded_trajectory_divergence(sampling::kMaxAutoSharedBatchShots);
+    const bool try_joint = runtime_frame != false && !favor_sharing;
+    const auto fits_width = [&](uint32_t width) {
+        return width < width_limit || (width == width_limit && (compare_cost || frame_original));
+    };
     const bool has_syndrome_outputs = source.num_detectors != 0 || source.num_observables != 0;
     std::optional<GlobalSamplingReconstructor> reconstructor;
     std::optional<bool> syndrome_actions_inflated;
@@ -299,44 +330,58 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         }
         auto& variant = data->variants[keep_records];
         if (data->num_exp_vals != 0) {
-            variant.fallback_reason = "EXP_VAL requires the original state evolution";
+            variant.reason = "EXP_VAL requires the original state evolution";
             continue;
         }
-        if (data->original && !frame_original && width_limit == 0) {
-            variant.fallback_reason = "original active width is already zero";
+        if (data->original && data->original->peak_active_width() == 0 &&
+            (!frame_original || data->original->has_joint_frame_measurements())) {
+            variant.reason = "original active width is already zero";
             continue;
         }
         if (!has_syndrome_outputs && (!keep_records || source.num_measurements == 0)) {
-            variant.fallback_reason = "no requested sampling outputs";
+            variant.reason = "no requested sampling outputs";
             continue;
         }
         if (!reconstructor) {
             reconstructor.emplace(source, budget);
         }
-        auto result = reconstructor->reconstruct(keep_records ? ReconstructionOutputs::Records
-                                                              : ReconstructionOutputs::Detectors);
+        const auto outputs =
+            keep_records ? ReconstructionOutputs::Records : ReconstructionOutputs::Detectors;
+        auto result = reconstructor->reconstruct(outputs, try_joint);
+        if (result.reconstruction && !result.reconstruction->peak_active_width.has_value()) {
+            variant.plan =
+                try_joint_readout(*result.reconstruction, original_hir.postselection, budget);
+            if (variant.plan && fits_width(variant.plan->peak_active_width())) {
+                variant.reason = "joint readout needs at most one active qubit";
+                continue;
+            }
+            // Rebuild from the prepared dilation only if the proof or width check fails.
+            variant.plan.reset();
+            result.reconstruction.reset();
+            result = reconstructor->reconstruct(outputs);
+        }
         if (keep_records) {
             reconstructor.reset();
         }
         if (!result.reconstruction) {
-            variant.fallback_reason = std::move(result.fallback_reason);
+            variant.reason = std::move(result.fallback_reason);
             continue;
         }
         // A tied schedule can become narrower after HIR optimization. Skip wider
         // schedules when an original plan exists. On overflow, the only viable
         // plan can emerge after lowering even if its schedule is too wide.
-        if (data->original && result.reconstruction->peak_active_width > width_limit) {
-            variant.fallback_reason =
-                frame_original ? "reconstruction schedule is wider than the runtime Clifford "
-                                 "frame plan allows"
-                               : "reconstruction schedule does not reduce peak active width";
+        if (data->original && *result.reconstruction->peak_active_width > width_limit) {
+            variant.reason = frame_original
+                                 ? "reconstruction schedule is wider than the runtime Clifford "
+                                   "frame plan allows"
+                                 : "reconstruction schedule does not reduce peak active width";
             continue;
         }
         auto lowered =
             lower_global_reconstruction(*result.reconstruction, original_hir.postselection, budget);
         result.reconstruction.reset();
         if (!lowered.hir) {
-            variant.fallback_reason = std::move(lowered.fallback_reason);
+            variant.reason = std::move(lowered.fallback_reason);
             continue;
         }
         // Reconstructed HIR is already scheduled; run the remaining default
@@ -346,8 +391,8 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         // Check peak width before plan_sampling(), which enforces the active-width
         // cap and would otherwise throw on a wide candidate.
         const uint32_t width = summarize_active_width(*lowered.hir).peak_width;
-        if (width > width_limit || (width == width_limit && !compare_cost && !frame_original)) {
-            variant.fallback_reason =
+        if (!fits_width(width)) {
+            variant.reason =
                 frame_original   ? "reconstruction is wider than the runtime Clifford frame plan "
                                    "allows"
                 : data->original ? "reconstruction does not reduce peak active width"
@@ -364,14 +409,15 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
         }
         // Under postselection on narrow originals, small width drops whose
         // syndrome plan inflates actions add more trajectory splits than the
-        // narrower state saves. Reuse the syndrome verdict for full records so
-        // record-materialization actions do not trip the guard.
+        // narrower state saves. When both schedules are static, use the
+        // syndrome comparison so record writes alone cannot trip the guard.
+        // A joint readout has no comparable static action count.
         constexpr uint32_t kMinPostselectedWidthReduction = 3;
         if (compare_cost && data->has_postselection && width != 0 && width < width_limit &&
             width_limit <= kSmallOriginalWidth &&
             width_limit - width < kMinPostselectedWidthReduction &&
             syndrome_actions_inflated.value_or(actions_inflated)) {
-            variant.fallback_reason =
+            variant.reason =
                 "postselected reconstruction saves at most two qubits while increasing actions";
             continue;
         }
@@ -383,17 +429,27 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             };
             if (executable.num_actions() > data->original->num_actions() ||
                 work(executable) >= work(*data->original)) {
-                variant.fallback_reason = "original plan has lower or equal estimated work";
+                variant.reason = "original plan has lower or equal estimated work";
                 continue;
             }
         }
+        if (!data->original) {
+            variant.reason = "only reconstruction fits";
+        } else if (width < width_limit) {
+            variant.reason = "static reconstruction reduces the active width";
+        } else {
+            variant.reason = frame_original
+                                 ? "static reconstruction fits the frame width budget"
+                                 : "static reconstruction reduces estimated work at the same width";
+        }
+        if (favor_sharing)
+            variant.reason += " (joint search skipped because the original plan can share work)";
         variant.plan.emplace(std::move(executable));
-        variant.fallback_reason.clear();
     }
 
     if (!data->original && !data->variants[false].plan && !data->variants[true].plan) {
-        const std::string& det_reason = data->variants[false].fallback_reason;
-        const std::string& rec_reason = data->variants[true].fallback_reason;
+        const std::string& det_reason = data->variants[false].reason;
+        const std::string& rec_reason = data->variants[true].reason;
         const std::string detail = (det_reason == rec_reason || !has_syndrome_outputs)
                                        ? rec_reason
                                        : "syndromes: " + det_reason + "; records: " + rec_reason;
@@ -430,9 +486,8 @@ Program Program::compile(const Circuit& source, const HirModule& original_hir,
             }
             if (reconstruction != false) {
                 for (bool keep_records : {false, true}) {
-                    improved->variants[keep_records].fallback_reason =
-                        data->variants[keep_records].fallback_reason +
-                        " (before the frame planning retry)";
+                    improved->variants[keep_records].reason =
+                        data->variants[keep_records].reason + " (before the frame planning retry)";
                 }
             }
             data = std::move(improved);
@@ -473,10 +528,10 @@ const sampling::ExecutablePlan& Program::sampling_plan(bool keep_records) const 
         keep_records ? "full-record sampling plan" : "detector/observable sampling plan";
     const char* alternative = keep_records ? "keep_records=False or keep_records='syndromes'"
                                            : "keep_records=True or keep_records='measurements'";
-    throw std::overflow_error(
-        std::string(variant_name) + " is unavailable: " + data_->original_overflow_reason +
-        " (reconstruction fallback: " + data_->variants[keep_records].fallback_reason + "); use " +
-        alternative);
+    throw std::overflow_error(std::string(variant_name) +
+                              " is unavailable: " + data_->original_overflow_reason +
+                              " (reconstruction fallback: " + data_->variants[keep_records].reason +
+                              "); use " + alternative);
 }
 
 bool Program::uses_reconstruction(bool keep_records) const noexcept {
@@ -484,7 +539,13 @@ bool Program::uses_reconstruction(bool keep_records) const noexcept {
 }
 
 const std::string& Program::reconstruction_fallback_reason(bool keep_records) const {
-    return data_->variants[keep_records].fallback_reason;
+    static const std::string empty;
+    const auto& variant = data_->variants[keep_records];
+    return variant.plan ? empty : variant.reason;
+}
+
+const std::string& Program::sampling_selection_reason(bool keep_records) const {
+    return data_->variants[keep_records].reason;
 }
 
 const std::string& Program::runtime_frame_fallback_reason() const noexcept {
