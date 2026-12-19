@@ -2,198 +2,198 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/acknowledgments/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/building/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/contributing/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/cuda-backend/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/hip-backend/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/hip-kernel-development/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/releasing/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/tableau-conventions/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/development/testing/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/getting-started/choosing-a-workflow/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/getting-started/installation/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/getting-started/quickstart/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/circuit-inputs/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/compilation/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/cpu-execution/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/delayed-loss/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/importance-sampling-tutorial/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/importance-sampling/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/leakage-and-loss/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/neutral-atom-leakage/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/partner-interactions/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/performance/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/simulation/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/sinter/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/strong-simulation/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/surface-code/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/t-gate-teleportation/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/guide/circuits/neutral_atom/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/reference/compiler-ir/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/reference/gates/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/reference/passes/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/reference/python-api/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/architecture/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/basis_probabilities/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/noncomputational/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/overview/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/runtime-clifford-frame/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/theory/stabilizer-optimization/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/less-work-per-shot/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/packed-sampling/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/parallel-sampling/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/runtime-clifford-frames/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/sampling-through-leakage-and-loss/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/smaller-active-states/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/smaller-plans-shared-trajectories/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
     <url>
          <loc>https://unitaryfoundation.github.io/clifft/pr-preview/pr-859/updates/symbolic-sampling/</loc>
-         <lastmod>2026-12-18</lastmod>
+         <lastmod>2026-12-19</lastmod>
     </url>
 </urlset>
