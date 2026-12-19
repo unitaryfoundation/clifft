@@ -90,8 +90,7 @@ std::vector<BatchTuningCandidate> batch_tuning_candidates(
                 saturating_add_u64(
                     additional_worker_bytes,
                     packed_bit_columns_storage_bytes(additional_worker_bit_columns, capacity)));
-            if (bytes > kDefaultBatchWorkerBudget ||
-                saturating_multiply_u64(bytes, workers) > kDefaultBatchTotalWorkerBudget) {
+            if (workers > automatic_worker_limit(bytes)) {
                 continue;
             }
         }

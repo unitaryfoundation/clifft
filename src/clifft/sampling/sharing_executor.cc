@@ -433,11 +433,14 @@ std::vector<batch_detail::BatchTuningCandidate> shared_tuning_candidates(
     return candidates;
 }
 
+uint64_t SharingExecutor::state_pool_overhead(size_t states, size_t slabs) noexcept {
+    return saturating_add_u64(
+        saturating_multiply_u64(states, sizeof(State)),
+        saturating_multiply_u64(slabs, sizeof(PageAlignedAllocation) + sizeof(uint32_t)));
+}
+
 uint64_t SharingExecutor::state_pool_bytes() const noexcept {
-    uint64_t bytes = saturating_add_u64(
-        saturating_multiply_u64(states_.capacity(), sizeof(State)),
-        saturating_multiply_u64(state_chunks_.capacity(),
-                                sizeof(PageAlignedAllocation) + sizeof(uint32_t)));
+    uint64_t bytes = state_pool_overhead(states_.capacity(), state_chunks_.capacity());
     for (const auto& chunk : state_chunks_) {
         bytes = saturating_add_u64(bytes, chunk.size());
     }

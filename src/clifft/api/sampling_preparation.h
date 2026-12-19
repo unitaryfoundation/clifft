@@ -118,6 +118,10 @@ class SamplingPreparation {
     [[nodiscard]] const sampling::PreparedBatchNoise& noise(sampling::BatchNoiseMode mode) const;
     [[nodiscard]] const sampling::SharingKey& sharing_key() const;
 
+    // Joint sampling retains one group regardless of how many lanes it packs.
+    [[nodiscard]] uint64_t joint_worker_bytes(uint32_t lanes, sampling::BatchNoiseMode noise_mode,
+                                              sampling::BatchOutputMode output_mode) const;
+
     // Checks out up to count matching idle workers (all returned entries are non-null).
     // If cached workers belong to a different configuration, they are released
     // immediately before returning empty so replacements do not overlap in memory.

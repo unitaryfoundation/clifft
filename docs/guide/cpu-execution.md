@@ -218,8 +218,8 @@ disabling sharing selects scalar execution and an explicit noise method
 requires `sharing=True`.
 
 Repeated calls with the same `Program` and settings can reuse preparation
-work and idle shared workers. To benchmark a specific configuration, pass
-the shared settings explicitly.
+work. Shared execution and packed joint measurements can also reuse idle
+workers. To benchmark a specific configuration, pass the settings explicitly.
 
 ```python
 import clifft
@@ -338,8 +338,12 @@ execution.
 
 Set `batch_size=1` to require scalar execution. For ordinary packed execution,
 request a larger integer with `sharing=False`. Clifft caps the capacity at the
-shot count or 2048 lanes, whichever is smaller. If the resulting batch exceeds
-the 64 MiB packed-state limit, the call raises `ValueError`.
+shot count or 2048 lanes, whichever is smaller. The call raises `ValueError`
+if the resulting batch exceeds 64 MiB of coefficient storage per worker.
+For packed joint frame measurements, the 64 MiB limit covers the entire
+worker, including packed measurement, detector and observable columns.
+A numeric batch size selects this packed policy with either `sharing=False`
+or the default `sharing="auto"`.
 
 ```python
 import clifft

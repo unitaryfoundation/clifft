@@ -228,8 +228,11 @@ def test_record_probabilities_match_qiskit(
     assert np.all(np.abs(frequencies - expected) <= 6 * sigma + 1e-12)
 
 
-@pytest.mark.parametrize("sharing", [False, True])
-def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
+@pytest.mark.parametrize(
+    "executor,controls",
+    [("scalar", {"batch_size": 1}), ("packed", {"sharing": False}), ("shared", {"sharing": True})],
+)
+def test_noisy_region_matches_qiskit_density_matrix(executor: str, controls: dict) -> None:
     """A bit flip decides whether the CCZ acts as a CZ or as the identity."""
     preparation, gates, flip = "H 0 2\nCX 0 1", "CCZ 0 1 2\nH 0 1 2", 0.3
     fixed, frame = _programs(f"{preparation}\nX_ERROR({flip}) 1\n{gates}\nM 0 1 2")
@@ -243,8 +246,9 @@ def test_noisy_region_matches_qiskit_density_matrix(sharing: bool) -> None:
     expected = np.asarray(result.data()["probabilities"])
 
     shots = 200_000
-    rows = clifft.sample(frame, shots, seed=7, sharing=sharing).measurements
-    frequencies = _pattern_counts(rows) / shots
+    sample = clifft.sample(frame, shots, seed=7, **controls)
+    assert sample.execution.executor == executor
+    frequencies = _pattern_counts(sample.measurements) / shots
     sigma = np.sqrt(expected * (1 - expected) / shots)
     assert np.all(np.abs(frequencies - expected) <= 6 * sigma)
 
@@ -318,6 +322,32 @@ def test_automatic_selection_shares_postselected_frame_plans(active_qubits: int)
         assert packed.execution.executor == "packed"
         assert not packed.execution.sharing
         assert packed.execution.batch_size == controls.get("batch_size", 2048)
+
+
+def test_joint_frame_packed_tuning_limits_worker_storage() -> None:
+    # Each observable needs a packed column even when we only return counts.
+    text = _signed_pairs(2, 0) + "OBSERVABLE_INCLUDE(69999) rec[-1]\n"
+    frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
+    result = clifft.sample_survivors(
+        frame, 8192, seed=5, threads=16, sharing=False, execution="tune", tuning_budget_seconds=0.05
+    )
+    assert result.execution.executor == "packed"
+    report = result.batch_tuning
+    assert report.baseline_batch_size <= 512
+    for setting in [result.execution, *report.trials]:
+        columns = 70_000 * ((setting.batch_size + 63) // 64) * 8
+        assert columns <= 8 * 1024**2
+        assert columns * setting.shot_workers <= 64 * 1024**2
+
+
+def test_joint_frame_validates_the_requested_packed_capacity() -> None:
+    # 1536 lanes fit between the 1024 and 2048 lane automatic candidates.
+    text = _signed_pairs(2, 0) + "OBSERVABLE_INCLUDE(249999) rec[-1]\n"
+    frame = clifft.compile(text, reconstruction=False, runtime_frame=True)
+    result = clifft.sample_survivors(frame, 2048, seed=5, sharing=False, batch_size=1536, threads=1)
+    assert result.execution.batch_size == 1536
+    with pytest.raises(ValueError, match="batch_size"):
+        clifft.sample_survivors(frame, 2048, seed=5, sharing=False, batch_size=2048, threads=1)
 
 
 def test_joint_frame_tuning_keeps_short_calls_scalar() -> None:

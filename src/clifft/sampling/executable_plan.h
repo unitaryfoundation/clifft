@@ -214,7 +214,9 @@ class ExecutablePlan {
     [[nodiscard]] std::vector<AffineBool> affine_registers() const;
     // Flags the expression registers that determine a later rotation or
     // promotion sign, including the registers of symbol definitions those
-    // signs depend on. With frame_signs, the conditions of conditional quarter
+    // signs depend on. Joint measurements handle promotion signs per shot,
+    // so no registers are flagged for grouping once joint readout is prepared.
+    // With frame_signs, the conditions of conditional quarter
     // turns and the signs and conditions of frame rotations count as well, plus
     // quarter-turn axis signs and Pauli-turn conditions when a frame rotation
     // follows in the same live frame.

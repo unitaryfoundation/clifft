@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <chrono>
 #include <stdexcept>
@@ -210,7 +211,7 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     const bool supported = kPackedBatchExecutionAvailable && !unsupported_probes &&
                            options.batch_size != 1 && layout.intra_shot_workers == 1;
 
-    const uint32_t workers = std::max(uint32_t{1}, layout.shot_workers);
+    uint32_t workers = std::max(uint32_t{1}, layout.shot_workers);
     const uint32_t width = compiled.peak_active_width();
     const bool grouped = shares_groups(compiled);
     const auto mode = outputs.rows() ? BatchOutputMode::Rows : BatchOutputMode::AggregateSurvivors;
@@ -239,10 +240,15 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
     // Reuse its batched implementation and tuning even with sharing disabled.
     const bool packed_joint = joint && supported && !shared && shots > 1 &&
                               (options.batch_size || shots >= kDefaultMinAutoBatchShots);
-    const auto state_budget =
-        packed_joint ? kMaxExplicitBatchStateBudget : options.max_worker_state_bytes;
     const auto shared_noise_mode = options.noise_preparation.value_or(BatchNoiseMode::SiteSparse);
     const SamplingPreparation* shared_preparation = nullptr;
+    const auto joint_worker_limit = [&](BatchNoiseMode noise_mode, uint32_t lanes) {
+        const auto bytes = shared_preparation->joint_worker_bytes(lanes, noise_mode, mode);
+        if (options.batch_size) {
+            return bytes <= kMaxExplicitBatchStateBudget ? workers : 0u;
+        }
+        return batch_detail::automatic_worker_limit(bytes);
+    };
     uint32_t safe = 0;
     if (packed_joint || ((shared || compare_executors) && fits_states)) {
         shared_preparation = &program.sampling_preparation(
@@ -250,13 +256,32 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             {.early_postselection = compiled.has_postselection(), .survivor_counts = survivors});
         assert(shared_preparation->plan().peak_active_width() == width &&
                "output preparation must preserve compiled peak active width");
-        const auto& noise = shared_preparation->noise(shared_noise_mode);
-        const auto* key = grouped && options.group_by_noise.value_or(false)
-                              ? &shared_preparation->sharing_key()
-                              : nullptr;
-        safe = max_safe_shared_capacity(shared_preparation->plan(), noise, key, state_budget, mode);
         if (packed_joint) {
-            safe = std::min(safe, kMaxExplicitBatchShots);
+            if (options.batch_size) {
+                safe = std::min({*options.batch_size, shots, kMaxExplicitBatchShots});
+                if (!joint_worker_limit(shared_noise_mode, safe)) {
+                    throw std::invalid_argument(
+                        "explicit batch_size exceeds the 64 MiB per-worker limit for packed joint "
+                        "measurements. Request a smaller batch_size");
+                }
+            } else {
+                // Bound all smaller tuning candidates by the largest batch's footprint.
+                for (auto lanes = std::min(shots, kDefaultMaxAutoBatchShots);
+                     lanes >= kDefaultMinAutoBatchShots; lanes = std::bit_floor(lanes - 1)) {
+                    if (const auto limit = joint_worker_limit(shared_noise_mode, lanes)) {
+                        safe = lanes;
+                        workers = std::min(workers, limit);
+                        break;
+                    }
+                }
+            }
+        } else {
+            const auto& noise = shared_preparation->noise(shared_noise_mode);
+            const auto* key = grouped && options.group_by_noise.value_or(false)
+                                  ? &shared_preparation->sharing_key()
+                                  : nullptr;
+            safe = max_safe_shared_capacity(shared_preparation->plan(), noise, key,
+                                            options.max_worker_state_bytes, mode);
         }
         if (safe < 2) {
             if (options.sharing == true) {
@@ -321,9 +346,9 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
             if (shots == 0) {
                 policy.lane_capacity = *options.batch_size;
             } else {
-                policy.lane_capacity = std::min(*options.batch_size, std::max(shots, uint32_t{2}));
-                if (packed_joint)
-                    policy.lane_capacity = std::min(policy.lane_capacity, safe);
+                policy.lane_capacity =
+                    packed_joint ? safe
+                                 : std::min(*options.batch_size, std::max(shots, uint32_t{2}));
                 policy.worker_count = static_cast<uint32_t>(std::min<uint64_t>(
                     workers, (uint64_t{shots} + policy.lane_capacity - 1) / policy.lane_capacity));
             }
@@ -484,7 +509,8 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                 const auto shared_capacity = [&](BatchNoiseMode noise_mode, bool group) {
                     return max_safe_shared_capacity(
                         shared_preparation->plan(), shared_preparation->noise(noise_mode),
-                        group ? &shared_preparation->sharing_key() : nullptr, state_budget, mode);
+                        group ? &shared_preparation->sharing_key() : nullptr,
+                        options.max_worker_state_bytes, mode);
                 };
                 if (tune_grouping) {
                     auto alternative = leader;
@@ -512,6 +538,10 @@ Result sample_program(const Program& program, uint32_t shots, std::optional<uint
                         if (noise_mode == BatchNoiseMode::SiteRows &&
                             PreparedBatchNoise::outcome_row_bytes(plan) > kMaxTunedNoiseRowBytes) {
                             return false;
+                        }
+                        if (packed_joint) {
+                            return start.worker_count <=
+                                   joint_worker_limit(noise_mode, start.lane_capacity);
                         }
                         if (use_shared_worker) {
                             return start.lane_capacity <=

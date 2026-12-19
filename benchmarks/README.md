@@ -61,8 +61,8 @@ retirement, measures the frame, and runs on the requested scalar or shared
 executor.
 
 `sample_runtime_frame_cliffords_scalar_64_shots` and
-`sample_runtime_frame_cliffords_shared_256_shots` exercise conditional Clifford
-execution on a generated 72-qubit (two-word tableau), single-region circuit
+`sample_runtime_frame_cliffords_shared_256_shots` compare scalar and shared
+sampling on a generated 72-qubit (two-word tableau), single-region circuit
 with eight paired weight-three T/T_DAG layers separated by `X_ERROR(0.15)`
 noise and a final measurement layer. The scalar row uses a batch size of one
 so each shot applies hundreds of conditional Cliffords on its own tableau.

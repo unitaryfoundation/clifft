@@ -122,6 +122,9 @@ class SharingExecutor : public BatchClassicalState {
     // tableau.
     [[nodiscard]] static uint64_t group_storage_bytes(const ExecutablePlan& plan, uint32_t width);
 
+    // Metadata for the pool's state slots and allocation slabs.
+    [[nodiscard]] static uint64_t state_pool_overhead(size_t states, size_t slabs) noexcept;
+
     // Classical buffers retained by one worker, excluding its state pool.
     [[nodiscard]] static uint64_t classical_storage_bytes(
         const ExecutablePlan& plan, const PreparedBatchNoise& noise, const SharingKey* key,
