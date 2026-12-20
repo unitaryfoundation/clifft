@@ -201,7 +201,9 @@ measures elapsed time or guarantees a globally optimal schedule.
 
 `applied` reports whether the order changed. `swept_ops` counts search
 executions, including discarded candidates and replays; `classification_probes`
-counts checks for expanding operations. These counters exclude graph
+counts expansion checks charged to the search budget. When the scheduler
+proves that a group of rotations still increases active width, it counts each
+check even though it skips the individual tests. Both counters exclude graph
 construction and final analysis. For per-operation widths, use
 [`clifft.active_width_trace`](python-api.md#clifft.active_width_trace).
 

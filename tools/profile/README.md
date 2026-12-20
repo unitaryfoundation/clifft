@@ -61,10 +61,11 @@ CLIFFT_ACTIVE_WIDTH_SCHEDULE=1 CLIFFT_COMPILE_ITERATIONS=100 \
 perf report --stdio --no-children -i perf-width.data
 ```
 
-The scheduler reports `swept_ops` and `classification_probes` separately. The
-execution budget does not bound classification probes, which can grow
-quadratically for wide ready sets. The total compile time also includes
-parsing, production passes, planning, and executable preparation.
+The scheduler reports executions (`swept_ops`) and expansion checks charged
+to the search (`classification_probes`). The latter can grow quadratically
+for wide ready sets even when a commutation proof skips the individual tests.
+Use the pass timing to measure the actual cost. Total compile time also
+includes parsing, other passes, planning, and executable preparation.
 
 ## Sampling
 

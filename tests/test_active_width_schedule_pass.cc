@@ -471,6 +471,35 @@ TEST_CASE("Schedule pass reports swept ops through the search", "[schedule_pass]
     }
 }
 
+TEST_CASE("Closure counts independent expansions and runs rotations with matching commutation",
+          "[schedule_pass]") {
+    ActiveWidthScheduleOptions options;
+    options.search_budget = std::nullopt;
+    ActiveWidthSchedulePass pass(options);
+
+    SECTION("neither choice releases the measurement") {
+        HirModule hir = clifft::trace(clifft::parse("H 0 64\nT 0 64\nMPP X0*X64\n"));
+        pass.run(hir);
+        // Two initial probes. Each order checks the other rotation after
+        // the first choice and the measurement after the second.
+        REQUIRE(pass.classification_probes() == 6);
+        REQUIRE(pass.result_peak() == 2);
+    }
+
+    SECTION("distinct axes can disturb the same dormant generators") {
+        // X0 and X0*Z1 both anticommute only with Z0. Either makes the
+        // other neutral, while X64 still expands.
+        HirModule hir = clifft::trace(clifft::parse(
+            "R_PAULI(0.17) X0\nR_PAULI(0.23) X0*Z1\nR_PAULI(0.17) X64\nMPP Z0*Z64\n"));
+        pass.run(hir);
+        REQUIRE(pass.result_peak() == 2);
+        // Three initial probes and two per first choice. The two orders
+        // starting on qubit 0 merge, leaving one measurement probe there
+        // and two probes per remaining choice after starting on qubit 64.
+        REQUIRE(pass.classification_probes() == 3 + 3 * 2 + 1 + 2 * 2);
+    }
+}
+
 // The execution budget does not bound probes of rotations that stay ready.
 TEST_CASE("Search statistics distinguish executions from classification probes",
           "[schedule_pass]") {

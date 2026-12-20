@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -392,6 +393,33 @@ std::vector<uint32_t> ready_ops_snapshot(const SearchFrontier& frontier) {
     return ready;
 }
 
+// With no dormant frame coordinates, each ready expansion defines a nonzero
+// linear form on S by commutation. Choosing one restricts S to its kernel.
+// Over GF(2) only the same nonzero form vanishes on that kernel. A unique
+// fingerprint thus proves every other ready op still expands. Collisions
+// leave the decision to the usual closure sweep.
+std::vector<uint8_t> unique_expansions(const HirModule& hir, const DormantSubspace& subspace,
+                                       std::span<const uint32_t> ready) {
+    std::vector<uint8_t> unique(ready.size());
+    if (ready.size() < 2 || subspace.frame_coordinates() != 0) {
+        return unique;
+    }
+
+    std::vector<std::pair<uint64_t, size_t>> keys;
+    keys.reserve(ready.size());
+    for (size_t i = 0; i < ready.size(); ++i) {
+        const auto axis = hir.mask_view(hir.ops[ready[i]]);
+        keys.emplace_back(subspace.commutation_fingerprint(axis), i);
+    }
+    std::sort(keys.begin(), keys.end());
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto [key, index] = keys[i];
+        unique[index] = (i == 0 || key != keys[i - 1].first) &&
+                        (i + 1 == keys.size() || key != keys[i + 1].first);
+    }
+    return unique;
+}
+
 // A prospective child, scored before cloning the parent's frontier and prefix.
 // The executed bitset supports deduplication; ops contains the expansion and closure.
 struct ScoredCandidate {
@@ -417,7 +445,10 @@ std::vector<ScoredCandidate> score_candidates(const HirModule& hir, BeamState& p
     std::vector<UndoStep> log;
     std::vector<uint32_t> newly_ready_log;
 
-    for (uint32_t op : ready_ops_snapshot(parent.frontier)) {
+    const auto ready = ready_ops_snapshot(parent.frontier);
+    std::vector<uint8_t> unique;
+    for (size_t i = 0; i < ready.size(); ++i) {
+        const uint32_t op = ready[i];
         subspace_undo.clear();
         log.clear();
         newly_ready_log.clear();
@@ -429,6 +460,11 @@ std::vector<ScoredCandidate> score_candidates(const HirModule& hir, BeamState& p
         candidate.first_op = op;
         candidate.ops.push_back(op);
 
+        // If every choice releases a successor, no sweep can be skipped.
+        // Compute the fingerprints only when needed, in the parent's basis.
+        if (newly_ready_log.empty() && unique.empty()) {
+            unique = unique_expansions(hir, subspace, ready);
+        }
         const WidthTransition first_transition =
             classify_and_apply(hir, hir.ops[op], subspace, &subspace_undo);
         assert(first_transition.expands() &&
@@ -439,8 +475,13 @@ std::vector<ScoredCandidate> score_candidates(const HirModule& hir, BeamState& p
                                                                 first_transition.before,
                                                                 first_transition.after);
 
-        run_closure(hir, parent.frontier, subspace, candidate.ops, log, newly_ready_log, work,
-                    candidate.peak, candidate.dense_work, &subspace_undo);
+        if (newly_ready_log.empty() && unique[i]) {
+            // Charge the same probes so the search budget expires at the same point.
+            work.probes += ready.size() - 1;
+        } else {
+            run_closure(hir, parent.frontier, subspace, candidate.ops, log, newly_ready_log, work,
+                        candidate.peak, candidate.dense_work, &subspace_undo);
+        }
 
         candidate.width_after_closure = subspace.active_width();
         candidate.executed_bits = parent.frontier.executed_bits();

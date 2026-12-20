@@ -1,6 +1,7 @@
 #include "clifft/optimizer/active_width_analysis.h"
 
 #include "clifft/util/symplectic.h"
+#include "clifft/util/xoshiro.h"
 
 #include <algorithm>
 #include <bit>
@@ -171,8 +172,12 @@ DormantSubspace::DormantSubspace(uint32_t num_qubits)
     }
 }
 
-void DormantSubspace::compute_anticommuting_rows(PauliMaskView body,
-                                                 std::span<uint64_t> anti_out) const {
+std::span<uint64_t> DormantSubspace::anticommuting_rows(PauliMaskView body) const {
+    assert(body.end_word() <= words_per_row_ && "Pauli body is wider than the subspace");
+    const std::span<uint64_t> anti_out(anti_scratch_.data(), (dimension_ + 63) / 64);
+    if (anti_out.empty()) {
+        return anti_out;
+    }
     if (words_per_row_ == 1) {
         uint64_t anti = 0;
         for (const PauliWord& word : body) {
@@ -184,7 +189,7 @@ void DormantSubspace::compute_anticommuting_rows(PauliMaskView body,
             }
         }
         anti_out[0] = anti;
-        return;
+        return anti_out;
     }
 
     std::ranges::fill(anti_out, uint64_t{0});
@@ -205,14 +210,20 @@ void DormantSubspace::compute_anticommuting_rows(PauliMaskView body,
             }
         }
     }
+    return anti_out;
+}
+
+uint64_t DormantSubspace::commutation_fingerprint(PauliMaskView body) const {
+    uint64_t fingerprint = 0;
+    for (uint64_t word : anticommuting_rows(body)) {
+        uint64_t mixed = fingerprint ^ word;
+        fingerprint = splitmix64(mixed);
+    }
+    return fingerprint;
 }
 
 bool DormantSubspace::commutes_with_all(PauliMaskView body, uint32_t* anticommuting_row) const {
     assert(body.end_word() <= words_per_row_ && "Pauli body is wider than the subspace");
-    if (dimension_ == 0) {
-        return true;
-    }
-
     if (anticommuting_row && *anticommuting_row < dimension_) {
         const uint32_t r = *anticommuting_row;
         if (anti_commute(body, row_x(r), row_z(r))) {
@@ -220,10 +231,8 @@ bool DormantSubspace::commutes_with_all(PauliMaskView body, uint32_t* anticommut
         }
     }
 
-    const uint32_t active_rw = (dimension_ + 63) / 64;
-    const std::span<uint64_t> anti(anti_scratch_.data(), active_rw);
-    compute_anticommuting_rows(body, anti);
-    for (uint32_t rw = 0; rw < active_rw; ++rw) {
+    const auto anti = anticommuting_rows(body);
+    for (uint32_t rw = 0; rw < anti.size(); ++rw) {
         if (anti[rw] != 0) {
             if (anticommuting_row) {
                 *anticommuting_row = rw * 64 + static_cast<uint32_t>(std::countr_zero(anti[rw]));
@@ -439,17 +448,10 @@ void DormantSubspace::reduce_into_scratch(PauliMaskView body) const {
 }
 
 bool DormantSubspace::intersect(PauliMaskView body, UndoLog* undo) {
-    assert(body.end_word() <= words_per_row_ && "Pauli body is wider than the subspace");
-    if (dimension_ == 0) {
-        return false;
-    }
-
-    const uint32_t active_rw = (dimension_ + 63) / 64;
-    const std::span<uint64_t> anti(anti_scratch_.data(), active_rw);
-    compute_anticommuting_rows(body, anti);
+    const auto targets = anticommuting_rows(body);
 
     std::optional<uint32_t> pivot_row;
-    for_each_set_bit(MaskView{anti}, [&](uint32_t i) {
+    for_each_set_bit(MaskView{targets}, [&](uint32_t i) {
         if (!pivot_row.has_value() || pivot_[i] > pivot_[*pivot_row]) {
             pivot_row = i;
         }
@@ -461,8 +463,7 @@ bool DormantSubspace::intersect(PauliMaskView body, UndoLog* undo) {
     // Using the largest pivot preserves the leading bits of all remaining
     // rows when we cancel their anticommutation with the body.
     const uint32_t k = *pivot_row;
-    anti_scratch_[k / 64] &= ~(uint64_t{1} << (k % 64));
-    const std::span<const uint64_t> anti_without_k(anti_scratch_.data(), active_rw);
+    targets[k / 64] &= ~(uint64_t{1} << (k % 64));
 
     const uint64_t* kx = rows_x_.data() + static_cast<size_t>(k) * words_per_row_;
     const uint64_t* kz = rows_z_.data() + static_cast<size_t>(k) * words_per_row_;
@@ -477,15 +478,15 @@ bool DormantSubspace::intersect(PauliMaskView body, UndoLog* undo) {
             .saved_pivot = pivot_[k],
             .saved_begin = kb,
             .saved_end = ke,
-            .active_row_words = active_rw,
+            .active_row_words = static_cast<uint32_t>(targets.size()),
             .word_offset = offset,
         });
         undo->words_.insert(undo->words_.end(), kx + kb, kx + ke);
         undo->words_.insert(undo->words_.end(), kz + kb, kz + ke);
-        undo->words_.insert(undo->words_.end(), anti_without_k.begin(), anti_without_k.end());
+        undo->words_.insert(undo->words_.end(), targets.begin(), targets.end());
     }
 
-    xor_rows(kx, kz, kb, ke, anti_without_k);
+    xor_rows(kx, kz, kb, ke, targets);
     erase_row(k);
     return true;
 }
